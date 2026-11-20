@@ -14,7 +14,14 @@
     },
     "./markdownFileIcon": {
       "types": "./src/markdownFileIcon.ts",
-      "import": "./src/markdownFileIcon.ts"
+      "import": "./src/markdownFileIcon.ts",
+    "./computerAutomationFailure": {
+      "types": "./src/computerAutomationFailure.ts",
+      "import": "./src/computerAutomationFailure.ts"
+    },
+    "./computerTemporalCapture": {
+      "types": "./src/computerTemporalCapture.ts",
+      "import": "./src/computerTemporalCapture.ts"
     },
     "./png": {
       "types": "./src/png.ts",
