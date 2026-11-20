@@ -22,6 +22,8 @@ export interface AgentScopeShape {
    * descendants outside its process group. Preserves systemd OOM diagnosis.
    */
   readonly stop: (unit: string) => Effect.Effect<void>;
+  /** Positive exact-unit cleanup evidence; a submitted stop is not confirmation. */
+  readonly confirmStopped?: ((unit: string) => Effect.Effect<boolean>) | undefined;
   /**
    * Windows has no scope to launch into: once the agent is running, this puts it in a job
    * object that `stop` ends, so background work whose shell has exited ends with it.

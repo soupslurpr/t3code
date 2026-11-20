@@ -367,6 +367,7 @@ export function decodeScanCache(
     // v13 1h cache writes, v14 Codex ledgers, v15 rewound Codex counters,
     // v17 time-keyed Grok turns, v18 Grok modelCalls for per-call context tiers.
     const legacy =
+      (entry.p === "muse" && version < 11) ||
       (entry.p === "claude" && version < 13) ||
       (entry.p === "grok" && version < 18) ||
       (format.state !== undefined &&
