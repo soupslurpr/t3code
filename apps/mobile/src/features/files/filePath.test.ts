@@ -4,16 +4,24 @@ import {
   fileRoutePathSegments,
   resolveFileLinkPath,
   resolveMarkdownFileLinkPath,
+  resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
 } from "./filePath";
 
 describe("resolveFileLinkPath", () => {
-  it.each([
-    ["/home/maria/project", "~/.agents/AGENTS.md", "/home/maria/.agents/AGENTS.md"],
-    ["C:\\Users\\maria\\project", "~\\.agents\\AGENTS.md", "C:\\Users\\maria\\.agents\\AGENTS.md"],
-  ])("expands a home link from %s", (cwd, path, expected) => {
-    expect(resolveFileLinkPath(cwd, path)).toBe(expected);
-    expect(fileRoutePathSegments(expected).join("/")).toBe(expected);
+  it.each(["~/.agents/AGENTS.md", "~\\.agents\\AGENTS.md"])(
+    "preserves %s for the owning host",
+    (path) => {
+      const resolved = resolveFileLinkPath(path);
+      expect(resolved).toBe("~/.agents/AGENTS.md");
+      expect(fileRoutePathSegments(resolved!).join("/")).toBe(resolved);
+      expect(resolveWorkspaceFilePath("/home/another-user/repo", resolved!)).toBe(resolved);
+    },
+  );
+
+  it("preserves the home and filesystem roots through route serialization", () => {
+    for (const root of ["/", "~/", "C:/", "C:\\"])
+      expect(fileRoutePathSegments(root).join("/")).toBe(root);
   });
 });
 
@@ -28,6 +36,13 @@ describe("resolveMarkdownFileLinkPath", () => {
     expect(
       resolveMarkdownFileLinkPath("/repo", "/repo/docs", "/tmp/artifacts/link/../only.txt"),
     ).toBe("/tmp/artifacts/link/../only.txt");
+  });
+
+  it("preserves home links for the owning host and resolves other links from the Markdown folder", () => {
+    const resolve = (path: string) =>
+      resolveMarkdownFileLinkPath("/home/u/repo", "/home/u/repo/docs", path);
+    expect(resolve("~/notes.md")).toBe("~/notes.md");
+    expect(resolve("other.md")).toBe("/home/u/repo/docs/other.md");
   });
 });
 

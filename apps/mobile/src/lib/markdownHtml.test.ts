@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import { renderCodexInlineDirectivesAsMarkdown } from "@t3tools/shared/codexMarkdownDirectives";
 import {
+  prepareNativeMarkdown,
   markdownForNativeParsing,
-  markdownForNativeRendering,
   markdownHtmlContent,
   markdownWithHtml,
   markdownWithFileEmbeds,
@@ -12,9 +12,11 @@ import {
 import { markdownImageSources } from "./markdownImageSources";
 import { markdownFileEmbedLabel, resolveMarkdownMediaPreview } from "./markdownMedia";
 import { resolveMarkdownLinkPresentation } from "./markdownLinks";
-import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { parseEnrichedMarkdown as parseMarkdown } from "./parseEnrichedMarkdown.test-support";
+
+const markdownForNativeRendering = (markdown: string) =>
+  prepareNativeMarkdown(markdownForNativeParsing(markdown), { tableBreaks: true }).render();
 
 describe("HTML in native Markdown", () => {
   it.each([
@@ -28,7 +30,7 @@ describe("HTML in native Markdown", () => {
     const source = `${directive}{prompt="Draft it"}`;
     const markdown = renderCodexInlineDirectivesAsMarkdown(source);
     for (const native of [
-      markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
+      markdownForNativeRendering(markdown),
       markdownForNativeParsing(markdown),
     ]) {
       const tree = await parseMarkdown(native);
@@ -80,7 +82,7 @@ describe("HTML in native Markdown", () => {
     const markdown =
       "| Status | Preview URL |\n| - | - |\n| Done | <a href='https://commit.example.com'>Commit</a><br><a href='https://branch.example.com'>Branch</a> |\n| • One<br/>• Two<BR />**Three** | `<br>` |";
     // md4c decodes the reference to a newline in the cell's text, as remark does.
-    expect(markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX)).toContain(
+    expect(markdownForNativeRendering(markdown)).toContain(
       "| • One&#10;• Two&#10;**Three** | `<br>` |",
     );
     const table = parseMarkdownDocument(markdown).children[0];
@@ -166,9 +168,9 @@ describe("file embeds in native thread and file Markdown", () => {
     const images =
       "![before](./before.png)\n![after light](./after-light.png) \\\n![after dark][dark]";
     const source = `Shots:\n\n${images}\n\n![a](./a.svg) ![b](./b.svg)\n![c](./c.svg)\n\nNext\n\n[dark]: ./after-dark.png`;
-    const paragraphs = (
-      await parseMarkdown(markdownForNativeRendering(source, ENRICHED_INLINE_FILE_LINK_REGEX))
-    ).children?.map((block) => block.children?.map((child) => child.type).join(" "));
+    const paragraphs = (await parseMarkdown(markdownForNativeRendering(source))).children?.map(
+      (block) => block.children?.map((child) => child.type).join(" "),
+    );
     expect(paragraphs).toEqual([
       "Text",
       "Image",
@@ -227,9 +229,7 @@ describe("Windows paths in native Markdown", () => {
       "> ![quoted](\n> " + image + ")",
     ].join("\n\n");
 
-    const native = await parseMarkdown(
-      markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX),
-    );
+    const native = await parseMarkdown(markdownForNativeRendering(markdown));
     const urls: string[] = [];
     const collect = (node: { attributes?: { url?: string }; children?: unknown[] }) => {
       if (node.attributes?.url) urls.push(node.attributes.url);

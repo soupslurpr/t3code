@@ -23,6 +23,7 @@ it("collapses a long plan whose lines end in bare carriage returns", async () =>
   await using screen = await render(
     <ProposedPlanCard
       planMarkdown={plan}
+      isStreaming={false}
       environmentId={EnvironmentId.make("environment-local")}
       cwd="/workspace"
       workspaceRoot="/workspace"

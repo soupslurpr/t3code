@@ -486,7 +486,11 @@ export function collapsedWorkLogHeight(
 
 export type RenderReasoning = (
   text: string,
-  options?: { readonly sourceId?: MessageId; readonly copyThought?: boolean },
+  options?: {
+    readonly sourceId?: MessageId;
+    readonly copyThought?: boolean;
+    readonly isStreaming?: boolean;
+  },
 ) => ReactNode;
 
 interface ThreadWorkLogProps {
@@ -556,7 +560,10 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
         workspaceRoot={props.workspaceRoot}
         markdown={plan.markdown}
         renderMarkdown={(text) =>
-          props.renderReasoning(text, { sourceId: MessageId.make(plan.id) })
+          props.renderReasoning(text, {
+            sourceId: MessageId.make(plan.id),
+            isStreaming: plan.streaming,
+          })
         }
       />
     );
@@ -612,6 +619,10 @@ function ThreadReasoningGroupEntry(props: {
   const fetchedReasoning = fetchedItem?.type === "reasoning" ? fetchedItem : null;
   const text =
     fetchedReasoning !== null ? fetchedReasoning.text : (props.row.workEntry.detail ?? "");
+  const isStreaming =
+    fetchedReasoning !== null
+      ? fetchedReasoning.streaming
+      : props.row.projectedItem.item.type === "reasoning" && props.row.projectedItem.item.streaming;
   const status =
     !props.row.fetchesDetail || fetchedReasoning !== null
       ? null
@@ -622,7 +633,7 @@ function ThreadReasoningGroupEntry(props: {
           : gt`Loading output…`;
   return (
     <View>
-      {text ? props.renderReasoning(text, { copyThought: status === null }) : null}
+      {text ? props.renderReasoning(text, { copyThought: status === null, isStreaming }) : null}
       {status ? (
         <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
           {status}
@@ -1528,7 +1539,11 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           >
             {reasoningText !== null ? (
               <>
-                {reasoningText ? props.renderReasoning(reasoningText) : null}
+                {reasoningText
+                  ? props.renderReasoning(reasoningText, {
+                      isStreaming: reasoning?.streaming ?? false,
+                    })
+                  : null}
                 {reasoningStatus ? (
                   <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
                     {reasoningStatus}
