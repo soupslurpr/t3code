@@ -29,6 +29,7 @@ it("saves the plan once when Enter is pressed in the workspace path field", asyn
   await using screen = await render(
     <ProposedPlanCard
       planMarkdown={"# Migration Plan\n\n- Step 1\n"}
+      isStreaming={false}
       environmentId={environmentId}
       cwd="/workspace"
       workspaceRoot="/workspace"

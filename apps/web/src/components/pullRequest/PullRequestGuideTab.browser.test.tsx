@@ -238,6 +238,7 @@ it("leaves J and K to floating layers, side chats, and IME while stepping inside
         environmentId={EnvironmentId.make("environment")}
         reference={{ ...reference, number: 2 }}
         guide={threeStopGuide}
+        stale={false}
         banner={null}
         active
         commenting={null}
@@ -317,6 +318,7 @@ it("counts a one-line excerpt as one diff line", async () => {
           },
         ],
       }}
+      stale={false}
       banner={null}
       active
       commenting={null}

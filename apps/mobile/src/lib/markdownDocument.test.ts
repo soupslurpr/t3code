@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
 import {
-  markdownForNativeRendering,
+  markdownForNativeParsing,
   markdownWithFileEmbeds,
   markdownWithTextDirection,
   parseMarkdownDocument,
+  prepareNativeMarkdown,
 } from "./markdownDocument";
 
 const BOM = "\uFEFF";
 const render = (markdown: string) =>
-  markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+  prepareNativeMarkdown(markdownForNativeParsing(markdown), {
+    cwd: "/repo",
+    tableBreaks: true,
+    inferInlineFiles: true,
+  }).render(() => "file");
 const embed = (markdown: string) =>
   markdownWithFileEmbeds(markdown, (href) => (href.endsWith(".pdf") ? "report.pdf" : null))
     .markdown;
@@ -40,7 +44,7 @@ describe("a leading byte-order mark", () => {
     expect(rendered).toContain("Intro text\n\n| a | c |");
     const table = parseMarkdownDocument(rendered).children[1];
     expect(table?.type === "table" && table.children[1]?.children).toMatchObject([
-      { children: [{ type: "link", url: "./a|b.ts", children: [{ value: "./a|b.ts" }] }] },
+      { children: [{ type: "link", url: "/repo/a%7Cb.ts", children: [{ value: "./a|b.ts" }] }] },
       { children: [{ type: "text", value: "b" }] },
     ]);
     expect(render(`${BOM}${markdown}`)).toBe(`${BOM}${rendered}`);

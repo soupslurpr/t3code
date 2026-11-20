@@ -216,6 +216,7 @@ describe("resolveCitationPhase", () => {
         runId,
         planMarkdown: "Release checklist",
         status: "active",
+        streaming: false,
         createdAt: at,
         updatedAt: at,
       },
