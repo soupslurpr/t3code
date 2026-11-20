@@ -1,3 +1,4 @@
+import { makePrunableWorktreeProbe, makeWorktreeMembershipProbe } from "./linkedWorktree.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -39,6 +40,8 @@ import { withGitCheckoutLease } from "../workspace/workspaceLease.ts";
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
   {
+    readonly isPrunableWorktree: ReturnType<typeof makePrunableWorktreeProbe>;
+    readonly worktreeMembership: ReturnType<typeof makeWorktreeMembershipProbe>;
     readonly repositoryRoot: (cwd: string) => Effect.Effect<string | null, GitManagerServiceError>;
     readonly hasCommit: (input: {
       readonly cwd: string;
@@ -336,7 +339,10 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     (input: Input) =>
       ensureGit(operation, input.cwd).pipe(Effect.andThen(run(input)));
 
+  const isPrunableWorktree = makePrunableWorktreeProbe(git, fileSystem);
   return GitWorkflowService.of({
+    isPrunableWorktree,
+    worktreeMembership: makeWorktreeMembershipProbe(git, fileSystem),
     repositoryRoot: Effect.fn("GitWorkflowService.repositoryRoot")(function (cwd) {
       return registry.detect({ cwd }).pipe(
         Effect.map((handle) => (handle?.kind === "git" ? handle.repository.rootPath : null)),
@@ -529,10 +535,16 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         ),
       );
     }),
-    createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.createWorktree", input.cwd).pipe(
-        Effect.andThen(gitManager.createWorktree(input, options)),
-      );
+    createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function* (input, options) {
+      yield* ensureGitCommand("GitWorkflowService.createWorktree", input.cwd);
+      if (options?.recoverPrunableRegistration) {
+        const registered = input.path != null && (yield* isPrunableWorktree(input.cwd, input.path));
+        return yield* gitManager.createWorktree(input, {
+          ...options,
+          recoverPrunableRegistration: registered,
+        });
+      }
+      return yield* gitManager.createWorktree(input, options);
     }),
     updateWorktreeSubmodules: Effect.fn("GitWorkflowService.updateWorktreeSubmodules")(
       function (input) {

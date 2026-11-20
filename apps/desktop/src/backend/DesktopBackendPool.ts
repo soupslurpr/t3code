@@ -1,3 +1,4 @@
+import { DesktopExecutionAuthorizationHost } from "../process/DesktopExecutionAuthorizationHost.ts";
 import {
   DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
   DESKTOP_UPDATE_IN_PROGRESS_TTL_MS,
@@ -117,6 +118,7 @@ export type BackendInstanceFactoryRequirements =
   | HttpClient.HttpClient
   | NetService.NetService
   | DesktopObservability.DesktopBackendOutputLogFactory
+  | DesktopExecutionAuthorizationHost
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
   | DesktopWslEnvironment.DesktopWslEnvironment;

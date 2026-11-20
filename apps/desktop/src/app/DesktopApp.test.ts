@@ -1,3 +1,5 @@
+import { DesktopExecution } from "../process/DesktopExecution.ts";
+import { DesktopExecutionAuthorizationHost } from "../process/DesktopExecutionAuthorizationHost.ts";
 import * as DesktopScreenPermissions from "../computer/DesktopScreenPermissions.ts";
 import * as UserDesktopIdentity from "../computer/UserDesktopIdentity.ts";
 import * as DesktopGrants from "../computer/DesktopGrants.ts";
@@ -216,7 +218,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.mock(DesktopCustomFrontend.DesktopCustomFrontend, {
             current: () => undefined,
             start: Effect.void,
+          }),
           Layer.mock(ComputerUseRouter.ComputerUseRouter)({}),
+          Layer.mock(DesktopExecution)({}),
           Layer.mock(DesktopGrants.DesktopGrants)({
             now: () => 0,
             list: () => [],
@@ -273,6 +277,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
           Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
+          Layer.mock(DesktopExecutionAuthorizationHost)({
+            open: Effect.die("Unexpected authorization pipe in this fixture"),
+          }),
           Layer.mock(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {}),
           Layer.mock(DesktopWebLinks.DesktopWebLinks, {}),
           Layer.mock(DesktopWslEnvironment.DesktopWslEnvironment, {}),

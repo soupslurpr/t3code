@@ -23,6 +23,8 @@ import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import * as ProjectStore from "../ProjectStore.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
@@ -366,6 +368,7 @@ export function layerWithRegistry<Error>(
     Layer.mock(ThreadWorktreeRestore)({
       restore: () => Effect.void,
       restoreLeased: () => Effect.void,
+      withBindingLease: (_path, use) => use(true),
       markSetupPending: () => Effect.void,
       pendingSetup: options.worktreeSetup?.pending ?? (() => Effect.undefined),
       setupDone: () => Effect.void,
@@ -393,7 +396,11 @@ export function layerWithRegistry<Error>(
         runForThread: options.worktreeSetup?.run ?? (() => Effect.succeed({ status: "no-script" })),
       }),
     ),
-    Layer.provide(ProviderTurnStartServiceTestkit.layer),
+    Layer.provide(
+      ProviderTurnStartServiceTestkit.layerReplayWorkspaces.pipe(
+        Layer.provide([GitVcsDriver.layer, ProjectStore.layer]),
+      ),
+    ),
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(

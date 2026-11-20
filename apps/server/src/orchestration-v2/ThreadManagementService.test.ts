@@ -238,7 +238,8 @@ it.effect.each([
   const dispatched: Array<string> = [];
   const layerTest = ThreadManagementService.layerWithLegacyImporter.pipe(
     Layer.provide(
-      Layer.succeed(ThreadWorktreeRestore, {
+      Layer.mock(ThreadWorktreeRestore)({
+        withBindingLease: (_worktreePath, use) => use(true),
         markSetupPending: () => Effect.void,
         pendingSetup: () => Effect.undefined,
         setupDone: () => Effect.void,

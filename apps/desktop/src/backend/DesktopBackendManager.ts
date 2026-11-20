@@ -37,6 +37,7 @@ import { manageTailscaleServe } from "@t3tools/tailscale";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
+import * as DesktopExecutionAuthorizationHost from "../process/DesktopExecutionAuthorizationHost.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
 import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 
@@ -222,6 +223,8 @@ type TrackBackendProcess = (pid: number) => Effect.Effect<Effect.Effect<void>>;
 interface RunBackendProcessOptions extends DesktopBackendStartConfig {
   readonly desktopTelemetryStream: Stream.Stream<Uint8Array>;
   readonly desktopBrowserStream?: Stream.Stream<Uint8Array>;
+  readonly desktopAuthorizationStream?: Stream.Stream<Uint8Array> | undefined;
+  readonly onDesktopAuthorizationCommand?: ((line: string) => Effect.Effect<void>) | undefined;
   readonly onDesktopBrowserCommand?: (line: string) => Effect.Effect<void>;
   readonly onDesktopTelemetryControl?: (
     message: DesktopTelemetryControlMessageValue,
@@ -510,6 +513,17 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         stream: options.desktopBrowserStream,
       };
     }
+    if (
+      options.bootstrap.desktopAuthorizationFd !== undefined &&
+      options.desktopAuthorizationStream !== undefined
+    ) {
+      additionalFds[`fd${options.bootstrap.desktopAuthorizationFd}`] = {
+        type: "input",
+        stream: options.desktopAuthorizationStream,
+      };
+      if (options.bootstrap.desktopAuthorizationControlFd !== undefined)
+        additionalFds[`fd${options.bootstrap.desktopAuthorizationControlFd}`] = { type: "output" };
+    }
     if (options.bootstrap.desktopBrowserControlFd !== undefined) {
       additionalFds[`fd${options.bootstrap.desktopBrowserControlFd}`] = { type: "output" };
     }
@@ -599,6 +613,24 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
       Effect.catchCause((cause) =>
         logBackendProcessWarning("desktop browser command stream stopped", {
           fd: browserFd,
+          cause: Cause.pretty(cause),
+        }),
+      ),
+      Effect.forkScoped,
+    );
+  }
+  if (
+    options.bootstrapDelivery === "fd3" &&
+    options.bootstrap.desktopAuthorizationControlFd !== undefined &&
+    options.onDesktopAuthorizationCommand !== undefined
+  ) {
+    yield* handle.getOutputFd(options.bootstrap.desktopAuthorizationControlFd).pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.filter((line) => line.length > 0),
+      Stream.runForEach(options.onDesktopAuthorizationCommand),
+      Effect.catchCause((cause) =>
+        logBackendProcessWarning("desktop authorization stream stopped", {
           cause: Cause.pretty(cause),
         }),
       ),
@@ -786,6 +818,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   | DesktopObservability.DesktopBackendOutputLogFactory
   | DesktopTelemetryPublisher.DesktopTelemetryPublisher
   | DesktopBrowserHost.DesktopBrowserHost
+  | DesktopExecutionAuthorizationHost.DesktopExecutionAuthorizationHost
   | DesktopWslEnvironment.DesktopWslEnvironment
   | Scope.Scope
 > {
@@ -795,6 +828,8 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
   const backendOutputLog = yield* backendOutputLogFactory.forInstance(spec.id);
   const desktopTelemetryPublisher = yield* DesktopTelemetryPublisher.DesktopTelemetryPublisher;
   const desktopBrowserHost = yield* DesktopBrowserHost.DesktopBrowserHost;
+  const authorizationHost =
+    yield* DesktopExecutionAuthorizationHost.DesktopExecutionAuthorizationHost;
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const httpClient = yield* HttpClient.HttpClient;
@@ -1068,7 +1103,15 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
             );
           });
 
-          const program = runBackendProcess({
+          const program = Effect.gen(function* () {
+            const authorization =
+              config.value.bootstrapDelivery === "fd3" &&
+              config.value.bootstrap.desktopAuthorizationFd !== undefined
+                ? yield* authorizationHost.open
+                : undefined;
+            return yield* runBackendProcess({
+              desktopAuthorizationStream: authorization?.events,
+              onDesktopAuthorizationCommand: authorization?.handleCommandLine,
             ...config.value,
             ...(spec.trackProcess === undefined ? {} : { trackProcess: spec.trackProcess }),
             desktopTelemetryStream: desktopTelemetryPublisher.encoded,
@@ -1174,6 +1217,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                 ),
                 Effect.andThen(backendOutputLog.writeOutputChunk(streamName, chunk)),
               ),
+          });
           }).pipe(
             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
             Effect.provideService(HttpClient.HttpClient, httpClient),
