@@ -418,6 +418,11 @@ jobs:
             node apps/server/node_modules/playwright-core/cli.js install-deps chromium
           fi
 
+      - name: Build the native frame encoder
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwebp-dev
+          cargo build --locked --release -p t3-desktop-frame --manifest-path native/desktop-native/Cargo.toml
+
       - name: Test
         run: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
@@ -616,7 +621,7 @@ jobs:
 
       - name: Install browser secret helper build libraries
         if: steps.bundle_build.outputs.script == 'build:desktop'
-        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libwebp-dev libsecret-1-dev pkg-config
 
       # Runs t3#build (which depends on @t3tools/web#build) and the desktop
       # bundle, so apps/server/dist holds the server bundle plus the web client
