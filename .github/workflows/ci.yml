@@ -515,6 +515,12 @@ jobs:
           key: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
+      - name: Build the native frame encoder
+        if: steps.changes.outputs.test_server != 'false'
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwebp-dev
+          cargo build --locked --release -p t3-desktop-frame --manifest-path native/desktop-native/Cargo.toml
+
       - name: Test
         if: steps.changes.outputs.test_server != 'false'
         env:
@@ -592,15 +598,18 @@ jobs:
           toolchain: stable
           components: rustfmt
 
+      - name: Install desktop capture and input development libraries
+        run: sudo apt-get update && sudo apt-get install -y libwebp-dev libei-dev libxkbcommon-dev libgstreamer-plugins-base1.0-dev libgstreamer1.0-dev gstreamer1.0-pipewire gstreamer1.0-tools gstreamer1.0-plugins-base pipewire pipewire-bin libeis-dev ibus dbus-daemon
+
       - name: Check Rust formatting
         run: |
-          for crate in resource-monitor kde-snap-shot hyprland-snap-shot; do
+          for crate in resource-monitor kde-snap-shot hyprland-snap-shot desktop-native; do
             cargo fmt --manifest-path "native/$crate/Cargo.toml" -- --check
           done
 
       - name: Test Rust crates
         run: |
-          for crate in resource-monitor kde-snap-shot hyprland-snap-shot; do
+          for crate in resource-monitor kde-snap-shot hyprland-snap-shot desktop-native; do
             cargo test --locked --manifest-path "native/$crate/Cargo.toml"
           done
 
