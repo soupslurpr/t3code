@@ -1,5 +1,6 @@
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
+import { SIDE_CHAT_HISTORY_UNAVAILABLE_TITLE } from "@t3tools/shared/orchestrationV2ThreadError";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
@@ -1082,7 +1083,6 @@ export const layer: Layer.Layer<
           handoff.delivery === undefined &&
           isPendingForRun(handoff, true),
       );
-      const sideChatHandoff = run.freshContext === true ? undefined : carriedSideChatHandoffs[0];
       const nativeForkTransfer = projection.contextTransfers.find(
         (transfer) =>
           transfer.type === "fork" &&
@@ -2064,6 +2064,13 @@ export const layer: Layer.Layer<
             coveredRunOrdinals: { from, to },
             strategy: "full_thread_summary",
             runs: projection.runs,
+            parentHistory:
+              boundary !== 0
+                ? undefined
+                : yield* ContextHandoffService.readSideChatParentHistory(
+                    projectionStore,
+                    projection.thread,
+                  ),
             items: [
               ...(boundary === 0
                 ? yield* ContextHandoffService.readInheritedHandoffItems(
@@ -2289,15 +2296,34 @@ export const layer: Layer.Layer<
             };
           }
           const nativeForkFailed = nativeForkFailure !== undefined;
-          const sourceItems = yield* ContextHandoffService.readForkHistoryItems(
+          const retainedParent = yield* ContextHandoffService.readSideChatParentHistory(
             projectionStore,
-            sourceProjection,
-            sourceRun,
             projection.thread,
           );
+          const sourceItems =
+            retainedParent !== undefined
+              ? []
+              : yield* ContextHandoffService.readForkHistoryItems(
+                  projectionStore,
+                  sourceProjection,
+                  sourceRun,
+                  projection.thread,
+                );
+          if (
+            retainedParent === undefined &&
+            sourceItems.length === 0 &&
+            sourceProjection.runs.find((candidate) => candidate.id === sourceRun.id)?.status ===
+              "rolled_back"
+          ) {
+            return yield* new ProviderTurnStartError({
+              runId,
+              cause: "The source run was rolled back before the fork could inherit its history.",
+            });
+          }
           const createdAt = yield* DateTime.now;
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
+            sourceThreadId: nativeForkTransfer.sourceThreadId,
             targetRunId: run.id,
             transferId: nativeForkTransfer.id,
             fromProviderThreadIds: [sourceProviderThread.id],
@@ -2309,6 +2335,7 @@ export const layer: Layer.Layer<
               sourceItems,
             ),
             strategy: "full_thread_summary",
+            parentHistory: retainedParent,
             items: sourceItems,
             runs: sourceProjection.runs,
             createdAt,
@@ -2628,6 +2655,8 @@ export const layer: Layer.Layer<
                   : "resume_failed",
           errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
         });
+        // Prepare recovery handoff before abandoning the existing session so missing parent history keeps it intact.
+        yield* recoveryHandoff;
         // Until a replacement starts, a retry must not resume or prompt the abandoned native
         // session, even when opening the replacement fails (an initialize timeout).
         if (providerThread.status !== "error") {
@@ -2716,7 +2745,17 @@ export const layer: Layer.Layer<
         resumeFellBack = true;
         recoveryTurnItem = handoffTurnItem;
         return replacement;
-      });
+      }).pipe(
+        Effect.catchTags({
+          SideChatParentHistoryUnavailable: (error) =>
+            settleStartFailure({
+              signal: "side-chat-parent-history-unavailable",
+              title: SIDE_CHAT_HISTORY_UNAVAILABLE_TITLE,
+              error,
+              message: error.message,
+            }).pipe(Effect.as(undefined)),
+        }),
+      );
       const loadedProviderThread = yield* loadProviderThread;
       if (loadedProviderThread === undefined) return;
       if (!(yield* isCurrentAttemptInStatus("starting"))) {
@@ -2734,6 +2773,23 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
+      const sideChatHandoffs = projection.contextHandoffs.filter(
+        (handoff) =>
+          isSideChatHandoff(handoff) &&
+          handoff.status === "ready" &&
+          (handoff.delivery !== undefined || isPendingForRun(handoff, true)),
+      );
+      const sideChatHandoffFor = (targetThread: OrchestrationV2ProviderThread) =>
+        run.freshContext === true ||
+        sideChatHandoffs.some(
+          (handoff) =>
+            handoff.toProviderThreadId === providerThread.id &&
+            handoff.delivery?.nativeThreadId === targetThread.nativeThreadRef?.nativeId &&
+            handoff.delivery?.status === "inline",
+        )
+          ? undefined
+          : sideChatHandoffs[0];
+      const sideChatHandoff = sideChatHandoffFor(loadedProviderThread);
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
@@ -2988,6 +3044,7 @@ export const layer: Layer.Layer<
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
         function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
+          const activeSideChatHandoff = sideChatHandoffFor(targetThread);
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           const delivery = yield* deliverContextHandoffs({
             handoffs: [...effectiveHandoffs, ...retryHandoff.handoffs],
@@ -3011,9 +3068,9 @@ export const layer: Layer.Layer<
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
-            sideChatHandoff === undefined || compact || slashCommand
+            activeSideChatHandoff === undefined || compact || slashCommand
               ? ""
-              : sideChatHandoff.summaryText;
+              : activeSideChatHandoff.summaryText;
           // Record inline handoffs before startTurn so an immediate dropped terminal can restore them.
           inlineDeliveredHandoffs = [
             ...delivery.inlineHandoffs.map((handoff) =>
@@ -3021,7 +3078,11 @@ export const layer: Layer.Layer<
                 ? { ...handoff, status: "superseded" as const }
                 : handoff,
             ),
-            ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
+            ...(sideChatContext === "" ||
+            activeSideChatHandoff === undefined ||
+            activeSideChatHandoff.delivery !== undefined
+              ? []
+              : [activeSideChatHandoff]),
           ];
           const context = [delivery.context, sideChatContext, restartNote]
             .filter((part) => part !== "")
@@ -3089,19 +3150,40 @@ export const layer: Layer.Layer<
                 [
                   delivery.delivered,
                   ...(sideChatContext === "" ||
-                  sideChatHandoff === undefined ||
+                  activeSideChatHandoff === undefined ||
                   nativeThreadId == null
                     ? []
                     : [
-                        persistHandoff({
-                          ...sideChatHandoff,
-                          toProviderThreadId: targetThread.id,
-                          delivery: {
-                            nativeThreadId,
-                            status: "inline" as const,
-                            runId: run.id,
-                            itemIds: [],
-                          },
+                        Effect.gen(function* () {
+                          // Keep prior native-thread receipts when a provider switch reuses that thread.
+                          const id =
+                            activeSideChatHandoff.delivery === undefined
+                              ? activeSideChatHandoff.id
+                              : yield* idAllocator.allocate.contextHandoff({
+                                  threadId: projection.thread.id,
+                                  fromProviderInstanceId: run.providerInstanceId,
+                                  toProviderInstanceId: run.providerInstanceId,
+                                });
+                          const receipt: OrchestrationV2ContextHandoff = {
+                            ...activeSideChatHandoff,
+                            id,
+                            targetRunId: run.id,
+                            toProviderThreadId: targetThread.id,
+                            delivery: {
+                              nativeThreadId,
+                              status: "inline" as const,
+                              runId: run.id,
+                              itemIds: [],
+                            },
+                          };
+                          yield* persistHandoff(receipt);
+                          if (activeSideChatHandoff.delivery !== undefined) {
+                            const { delivery: _delivery, ...withoutDelivery } = receipt;
+                            inlineDeliveredHandoffs = [
+                              ...inlineDeliveredHandoffs,
+                              { ...withoutDelivery, status: "superseded" as const },
+                            ];
+                          }
                         }),
                       ]),
                 ],
@@ -3155,6 +3237,8 @@ export const layer: Layer.Layer<
             reason: "native_session_lost_on_start",
             errorTag: error._tag,
           });
+          // Validate parent history before allocating a replacement session.
+          yield* recoveryHandoff;
           const replacement = yield* session.ensureThread({
             threadId: projection.thread.id,
             title: projection.thread.title,
