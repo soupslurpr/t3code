@@ -904,10 +904,29 @@ const make = Effect.gen(function* () {
   };
 
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) => {
-    const result = ensureCommandTranscripts(command).pipe(
+    const run = ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
     );
+    const worktreePath =
+      command.type === "thread.create" || command.type === "thread.metadata.update"
+        ? command.worktreePath
+        : undefined;
+    const result =
+      worktreePath == null
+        ? run
+        : worktreeRestore.withBindingLease(worktreePath, (isDirectory) =>
+            Effect.gen(function* () {
+              if (!isDirectory && !(yield* hasReceipt(command.commandId))) {
+                return yield* new Orchestrator.OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: `Cannot bind a thread to an unavailable worktree: ${worktreePath}`,
+                });
+              }
+              return yield* run;
+            }),
+          );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(
       Effect.map((response) => {
@@ -2358,30 +2377,36 @@ const make = Effect.gen(function* () {
   });
 });
 
-const layerThreadWorktreeRestoreNoop = Layer.succeed(ThreadWorktreeRestore, {
-  restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
-    return Effect.void;
+const layerThreadWorktreeRestoreNoop = Layer.succeed(
+  ThreadWorktreeRestore,
+  ThreadWorktreeRestore.of({
+    withBindingLease: Effect.fn("ThreadWorktreeRestore.withBindingLease")((_worktreePath, use) =>
+      use(true),
+    ),
+    restore: Effect.fn("ThreadWorktreeRestore.restore")(function () {
+      return Effect.void;
+    }),
+    restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
+      return Effect.void;
+    }),
+    markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
+      return Effect.void;
+    }),
+    pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function () {
+      return Effect.undefined;
+    }),
+    setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function () {
+      return Effect.void;
+    }),
+    runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
+      _worktreePath: string,
+      setup: Effect.Effect<A, E, R>,
+      _options: { readonly recreated: boolean },
+    ) {
+      return yield* setup;
+    }),
   }),
-  restoreLeased: Effect.fn("ThreadWorktreeRestore.restoreLeased")(function () {
-    return Effect.void;
-  }),
-  markSetupPending: Effect.fn("ThreadWorktreeRestore.markSetupPending")(function () {
-    return Effect.void;
-  }),
-  pendingSetup: Effect.fn("ThreadWorktreeRestore.pendingSetup")(function () {
-    return Effect.undefined;
-  }),
-  setupDone: Effect.fn("ThreadWorktreeRestore.setupDone")(function () {
-    return Effect.void;
-  }),
-  runSetupOnce: Effect.fn("ThreadWorktreeRestore.runSetupOnce")(function* <A, E, R>(
-    _worktreePath: string,
-    setup: Effect.Effect<A, E, R>,
-    _options: { readonly recreated: boolean },
-  ) {
-    return yield* setup;
-  }),
-});
+);
 
 const layerCommandOutputPassThrough = Layer.mock(CommandOutputHub.CommandOutputHub)({
   withLiveOutput: Effect.succeed,
