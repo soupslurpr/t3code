@@ -10,11 +10,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 
+import { inspectForkSchema } from "./ForkSchema.ts";
 import {
-  BUILD_MIGRATION_HEAD,
-  checkMigrations,
   checkDatabaseFile,
   isDatabaseBusy,
+  migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
@@ -103,13 +103,15 @@ const makeLayerSetup = <E, R>(
       openStartedAtMs = undefined;
       // CLI and server write from separate processes; wait rather than fail with SQLITE_BUSY.
       yield* sql`PRAGMA busy_timeout = 5000;`;
-      const { latest } = yield* checkMigrations();
+      const state = yield* inspectForkSchema(migrationManifest);
+      const needsMigration =
+        state.preview || state.upstream.length < migrationManifest.length || !state.installed;
       yield* sql`PRAGMA foreign_keys = ON;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
       yield* sql`PRAGMA synchronous = NORMAL;`;
       if (cli) {
-        if (latest < BUILD_MIGRATION_HEAD) {
+        if (needsMigration) {
           yield* sql`PRAGMA temp_store = FILE;`;
           yield* migrate;
         } else {
@@ -123,12 +125,15 @@ const makeLayerSetup = <E, R>(
           readonly count: number;
         }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
         if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
-        yield* sql`PRAGMA journal_mode = WAL;`;
+        const [journal] = yield* sql<{ journal_mode: string }>`PRAGMA journal_mode`;
+        if (journal?.journal_mode !== "wal") {
+          yield* sql`PRAGMA journal_mode = WAL;`;
+        }
         // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
         yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
         // PASSIVE checkpoints retain peak WAL size until the last connection closes.
         yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-        if (latest < BUILD_MIGRATION_HEAD) {
+        if (needsMigration) {
           // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
           yield* sql`PRAGMA temp_store = FILE;`;
           yield* migrate;
@@ -143,7 +148,7 @@ const makeLayerSetup = <E, R>(
         }
       }
       lastSetup.durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAtMs);
-      lastSetup.migrated = latest < BUILD_MIGRATION_HEAD;
+      lastSetup.migrated = needsMigration;
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
 

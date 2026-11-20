@@ -133,7 +133,7 @@ it.effect("includes committed WAL data and does not publish a failed snapshot", 
     const source = new NodeSqlite.DatabaseSync(sourcePath);
     try {
       source.exec(
-        "PRAGMA journal_mode=WAL; CREATE TABLE messages(text TEXT); INSERT INTO messages VALUES ('committed'); CREATE TABLE dropped(blob BLOB); INSERT INTO dropped VALUES (randomblob(65536)); DROP TABLE dropped; BEGIN; INSERT INTO messages VALUES ('uncommitted');",
+        "PRAGMA journal_mode=WAL; CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY NOT NULL, created_at DATETIME NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL); INSERT INTO effect_sql_migrations (migration_id, name) VALUES (1, 'OrchestrationEvents'); CREATE TABLE messages(text TEXT); INSERT INTO messages VALUES ('committed'); CREATE TABLE dropped(blob BLOB); INSERT INTO dropped VALUES (randomblob(65536)); DROP TABLE dropped; BEGIN; INSERT INTO messages VALUES ('uncommitted');",
       );
       yield* initializeV2Database(destinationPath);
       const copy = new NodeSqlite.DatabaseSync(destinationPath, { readOnly: true });
@@ -166,7 +166,7 @@ it.effect("snapshots a V1 database that already uses incremental auto_vacuum", (
   const destinationPath = NodePath.join(directory, "statev2.sqlite");
   const source = new NodeSqlite.DatabaseSync(sourcePath);
   source.exec(
-    "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; CREATE TABLE messages(text TEXT); INSERT INTO messages VALUES ('kept');",
+    "PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL; CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY NOT NULL, created_at DATETIME NOT NULL DEFAULT current_timestamp, name VARCHAR(255) NOT NULL); INSERT INTO effect_sql_migrations (migration_id, name) VALUES (1, 'OrchestrationEvents'); CREATE TABLE messages(text TEXT); INSERT INTO messages VALUES ('kept');",
   );
   source.close();
   return Effect.gen(function* () {
