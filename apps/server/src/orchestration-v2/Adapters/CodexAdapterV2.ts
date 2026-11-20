@@ -126,7 +126,11 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { resolveAttachmentPath, resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as PortScanner from "../../preview/PortScanner.ts";
-import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
+import {
+  codexCyberAccess,
+  getCodexServiceTierOptionValue,
+  selectedCodexAccessProgram,
+} from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
@@ -981,18 +985,6 @@ const codexLoadPermissions = Effect.fnUntraced(function* (
   };
 });
 
-const isCodexCyberAccessProgram = Schema.is(CodexSchema.V2TurnStartParams__CyberAccessProgram);
-
-function codexCyberAccess(
-  models: ReadonlyArray<ServerProviderModel>,
-  model: string,
-): { readonly defaultProgram: string | undefined } | undefined {
-  const descriptor = models
-    .find((candidate) => candidate.slug === model)
-    ?.capabilities?.optionDescriptors?.find((candidate) => candidate.id === "cyberAccessProgram");
-  return descriptor?.type === "select" ? { defaultProgram: descriptor.currentValue } : undefined;
-}
-
 // Without an explicit effort Codex falls back to config.toml, which may name one the model rejects.
 function codexReasoningEffort(
   models: ReadonlyArray<ServerProviderModel>,
@@ -1007,7 +999,6 @@ function codexReasoningEffort(
     codexDefaultReasoningEffortOverride(modelSelection.model)
   );
 }
-
 export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTurnStartParams")(
   function* (input: {
     readonly nativeThreadId: string;
@@ -1037,14 +1028,10 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       input.subscriptionSharing === true
         ? undefined
         : getCodexServiceTierOptionValue(input.modelSelection);
-    // A chosen program goes as is, even one the model lacks, so Codex rejects it visibly.
-    const cyberAccessProgram =
-      input.cyberAccess === undefined
-        ? undefined
-        : [
-            getModelSelectionStringOptionValue(input.modelSelection, "cyberAccessProgram"),
-            input.cyberAccess.defaultProgram,
-          ].find(isCodexCyberAccessProgram);
+    const cyberAccessProgram = yield* selectedCodexAccessProgram(
+      input.modelSelection,
+      input.cyberAccess,
+    );
     // MCP-written app context must be quoted user input, not developer instructions.
     const appContext = Object.fromEntries(
       (input.appContext ?? []).map((entry) => [
@@ -1095,7 +1082,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
       ...(effort === undefined ? {} : { effort }),
       ...(serviceTier === undefined ? {} : { serviceTier }),
       // Codex keeps no per-thread choice for this, so every turn must carry it.
-      ...(cyberAccessProgram === undefined ? {} : { cyberAccessProgram }),
+      ...(cyberAccessProgram === null ? {} : { cyberAccessProgram }),
       // Codex supplies its own mode instructions; send both modes to clear Plan on exit.
       collaborationMode: {
         mode: input.runtimePolicy.interactionMode,
