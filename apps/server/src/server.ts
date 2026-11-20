@@ -124,6 +124,9 @@ import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
+import * as UserDesktopHosts from "./computer/UserDesktopHosts.ts";
+import * as ComputerAutomationRouter from "./computer/ComputerAutomationRouter.ts";
+import * as ComputerObservationStore from "./computer/ComputerObservationStore.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
@@ -1048,6 +1051,11 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(layerServerSettings),
+  Layer.provide(
+    Layer.mergeAll(ComputerAutomationRouter.layer, ComputerObservationStore.layer).pipe(
+      Layer.provideMerge(UserDesktopHosts.layer),
+    ),
+  ),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),
