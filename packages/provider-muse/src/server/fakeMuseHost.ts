@@ -168,7 +168,10 @@ export const makeFakeMuse = Effect.fn("FakeMuse.make")(function* (options: FakeM
       onServerRequest: () => {},
       closed: closed.promise,
     },
-    initializeResult: { grantedCapabilities: [...(options.grantedCapabilities ?? [])] },
+    initializeResult: {
+      grantedCapabilities: [...(options.grantedCapabilities ?? [])],
+      museHome: "/test/muse",
+    },
     exited: exited.promise,
     close: async () => {
       closeCount += 1;
@@ -264,8 +267,21 @@ export const openMuseHarness = Effect.fn("MuseTest.openHarness")(function* (
     environment: { PATH: "/fake/bin" },
     createHost: async (hostOptions) => {
       const selected = hostCount++ === 0 ? fake : (options.replacement ?? fake);
-      selected.observeProcessExit(hostOptions.onProcessExit);
-      return selected.host;
+      const attempt = await hostOptions.prepareAttempt?.(
+        hostOptions.launch ?? { command: hostOptions.binaryPath, args: [] },
+      );
+      const processExited = pendingPromise<ProcessExit>();
+      selected.observeProcessExit((exit) => {
+        processExited.resolve(exit);
+        attempt?.onProcessExit(exit);
+        hostOptions.onProcessExit?.(exit);
+      });
+      let closing: Promise<void> | undefined;
+      return {
+        ...selected.host,
+        processExited: processExited.promise,
+        close: () => (closing ??= selected.host.close().finally(() => attempt?.close())),
+      };
     },
     ...options.adapterOverrides,
   });

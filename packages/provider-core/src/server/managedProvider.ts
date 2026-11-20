@@ -351,6 +351,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
             a !== undefined && b !== undefined && a !== b;
           const switchedAccount =
             differs(probedSnapshot.auth.email?.toLowerCase(), previous.email?.toLowerCase()) ||
+            differs(
+              probedSnapshot.usageLimits?.credentialFingerprint,
+              state.snapshot.usageLimits?.credentialFingerprint,
+            ) ||
             (probedSnapshot.auth.workspaceId !== undefined &&
               probedSnapshot.auth.workspaceId !== previous.workspaceId);
           const usageLimits = switchedAccount
@@ -427,12 +431,26 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       const snapshotToPublish = yield* Ref.modify(snapshotStateRef, (state) => {
         const complete = update.complete && update.windows.length > 0;
         const previous = state.snapshot.usageLimits;
+        if (
+          update.complete &&
+          !update.needsUsageAccess &&
+          previous &&
+          !previous.unavailable &&
+          Date.parse(update.checkedAt) < Date.parse(previous.checkedAt)
+        ) {
+          return [null, state] as const;
+        }
         const usageLimits = update.needsUsageAccess
           ? previous?.needsUsageAccess
             ? previous
             : { checkedAt: update.checkedAt, windows: [], needsUsageAccess: true as const }
           : complete
-            ? makeUsageLimits(update)
+            ? {
+                ...makeUsageLimits(update),
+                ...(previous?.credentialFingerprint
+                  ? { credentialFingerprint: previous.credentialFingerprint }
+                  : {}),
+              }
             : applyUsageLimitsUpdate({ previous, update, checkedAt: update.checkedAt });
         const { auth } = state.snapshot;
         const label = update.windows.length > 0 ? update.authLabel : undefined;

@@ -44,7 +44,7 @@ On desktop and web, **Usage → Limits** shows all connected environments togeth
   - **Antigravity**: Google sign-ins report 5-hour and weekly limits through `agy usage` (Antigravity 1.5.22 or newer). Gemini has its own limits. Claude and GPT share a separate allowance. T3 Code matches the account across machines when each reports the same email. Without an email, the account can appear more than once.
   - **Muse Code**: Reports session/weekly limits after running in a thread (not persisted across restarts).
   - Pure API-key accounts generally do not report subscription limits.
-- **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
+- **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex, Claude, and Muse Code quotas from your home screen.
 
 ## Connect a CLIProxyAPI hub
 
