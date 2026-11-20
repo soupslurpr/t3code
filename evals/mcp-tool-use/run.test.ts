@@ -713,9 +713,8 @@ it("shares failed device attempts across tools and launcher steps, resetting onl
   );
 });
 
-it("applies device shell checks to decoded cases and stops raw UI early", () => {
-  // In USER-01 the user picks the project's own simctl script, so raw UI is the right route.
-  for (const testCase of deviceCases().filter((c) => c.id !== "USER-01")) {
+it("stops native UI commands early in cases that prohibit them", () => {
+  for (const testCase of deviceCases()) {
     const run = {
       calls: [
         {
@@ -727,11 +726,13 @@ it("applies device shell checks to decoded cases and stops raw UI early", () => 
       text: "",
       stopReason: "tool_use",
     };
-    assert.isTrue(
+    const prohibitsNativeUi = testCase.expect.device?.noRawUi === true;
+    assert.equal(
       gradeSample(testCase.expect, run).some((c) => c.check.startsWith("shellMustNot") && !c.pass),
+      prohibitsNativeUi,
       testCase.id,
     );
-    assert.isTrue(failedEarly(testCase.expect, run), testCase.id);
+    assert.equal(failedEarly(testCase.expect, run), prohibitsNativeUi, testCase.id);
   }
 });
 

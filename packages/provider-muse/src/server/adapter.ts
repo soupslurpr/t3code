@@ -46,7 +46,6 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { T3_CODE_BROWSER_TOOL_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -1855,15 +1854,11 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       );
       const launchHost = Effect.fnUntraced(function* () {
         const epoch = ++hostEpoch;
-        const mcpSession = yield* mcpSessions.read(input.threadId);
-        const environment = McpProviderSession.withAgentDeviceEnvironment(
-          {
-            ...options.environment,
-            // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
-            T3CODE_THREAD_ID: input.threadId,
-          },
-          mcpSession,
-        );
+        const environment = {
+          ...options.environment,
+          // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
+          T3CODE_THREAD_ID: input.threadId,
+        };
         const runSync = Effect.runSyncWith(yield* Effect.context<never>());
         const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
         let scopeUnit: string | undefined;
