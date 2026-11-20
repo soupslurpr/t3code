@@ -11,7 +11,11 @@ import { foldPullRequestCompletionSearch } from "@t3tools/shared/pullRequestComp
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import { environmentSession } from "./session";
 import { useEnvironmentPresentation } from "./presentation";
-import { mergeBranchRefPages, type VcsRefTarget } from "@t3tools/client-runtime/state/vcs";
+import {
+  mergeBranchRefPages,
+  vcsRefPageInput,
+  type VcsRefTarget,
+} from "@t3tools/client-runtime/state/vcs";
 import type {
   EnvironmentId,
   OrchestrationV2ProjectedTurnItem,
@@ -37,7 +41,7 @@ import * as Cause from "effect/Cause";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 
 import { appAtomRegistry } from "./atom-registry";
 import { orchestrationEnvironment } from "./orchestration";
@@ -315,11 +319,14 @@ export function usePaginatedBranches(
   target: VcsRefTarget & { readonly refKind?: VcsListRefsInput["refKind"] },
 ) {
   const resolve = useMessages();
+  const pickerId = useId();
+  const [opening, setOpening] = useState(0);
+  const cacheKey = `${pickerId}:${opening}`;
   const query = trimAsciiWhitespace(target.query ?? "");
   const { refKind } = target;
   const targetKey =
     target.environmentId !== null && target.cwd !== null
-      ? JSON.stringify([target.environmentId, target.cwd, query, refKind])
+      ? JSON.stringify([target.environmentId, target.cwd, query, refKind, cacheKey])
       : null;
   const [pagination, setPagination] = useState<{
     readonly targetKey: string | null;
@@ -335,17 +342,12 @@ export function usePaginatedBranches(
         ? cursors.map((cursor) =>
             vcsEnvironment.listRefs({
               environmentId: target.environmentId!,
-              input: {
-                cwd: target.cwd!,
-                ...(query.length > 0 ? { query } : {}),
-                ...(cursor === undefined ? {} : { cursor }),
-                ...(refKind === undefined ? {} : { refKind }),
-                limit: VCS_REF_LIST_LIMIT,
-              },
+              input: vcsRefPageInput(target.cwd!, query, cursor, VCS_REF_LIST_LIMIT, refKind),
+              cacheKey,
             }),
           )
         : [],
-    [target.environmentId, target.cwd, query, refKind, cursors],
+    [target.environmentId, target.cwd, query, refKind, cursors, cacheKey],
   );
   const pagesAtom = useMemo(
     () =>
@@ -401,13 +403,7 @@ export function usePaginatedBranches(
             : resolve(msg("Failed to load refs."));
         })()
       : null;
-  const refresh = () => {
-    const firstPage = pageAtoms[0];
-    setPagination({ targetKey, cursors: INITIAL_BRANCH_CURSORS });
-    if (firstPage !== undefined) {
-      appAtomRegistry.refresh(firstPage);
-    }
-  };
+  const refresh = () => setOpening((current) => current + 1);
   const loadNext = () => {
     if (targetKey === null || data?.nextCursor === null || data?.nextCursor === undefined) {
       return;

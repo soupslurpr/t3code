@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  VcsListRefsInput,
   VcsListRefsResult,
   VcsRef as ContractVcsRef,
 } from "@t3tools/contracts";
@@ -24,4 +25,21 @@ export function mergeBranchRefPages(pages: ReadonlyArray<VcsListRefsResult>) {
     }
   }
   return [...refs.values()];
+}
+
+export function vcsRefPageInput(
+  cwd: string,
+  query: string,
+  cursor: number | undefined,
+  limit: number,
+  refKind?: VcsListRefsInput["refKind"],
+): VcsListRefsInput {
+  return {
+    cwd,
+    ...(query.length > 0 ? { query } : {}),
+    ...(cursor === undefined ? {} : { cursor }),
+    ...(refKind === undefined ? {} : { refKind }),
+    ...(query.length === 0 && cursor === undefined ? { refresh: true } : {}),
+    limit,
+  };
 }

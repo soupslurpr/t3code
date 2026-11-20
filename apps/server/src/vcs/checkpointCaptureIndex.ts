@@ -265,6 +265,7 @@ export const make = (
         }
       }
 
+      const untrackedPaths: string[] = [];
       if (candidates.length > 0) {
         // Paths HEAD lacks are untracked to a rebuilt index: add -A skips them once ignored,
         // and stages a directory that became a repository as one gitlink.
@@ -318,6 +319,7 @@ export const make = (
           if (ignoredPaths.has(entry.path) || insideRepository(entry.path)) {
             updates.push(`0 ${entry.oid}\t${entry.path}`);
           } else {
+            untrackedPaths.push(entry.path.slice(input.prefix.length));
             kept.add(entry.oid);
           }
         }
@@ -351,7 +353,7 @@ export const make = (
         });
         yield* fileSystem.utimes(input.indexFile, indexTime, indexTime);
       }
-      return meta.tree;
+      return { tree: meta.tree, untrackedPaths };
     },
     Effect.orElseSucceed(() => undefined),
   );
