@@ -1499,6 +1499,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
     const detachViewport = viewport ? onViewportAttach?.(viewport) : undefined;
     const stopRememberingRelease = viewport?.onFollowReleased(rememberReleasedPosition);
+    // Screen-reader heading navigation can interrupt LegendList without a wheel or key event.
+    const stopListeningToFollow = list?.getState().listen("isFollowingEnd", (following) => {
+      if (!following) viewport?.reportScrollAwayFromEnd(list.getState().scroll);
+    });
     let contentSizeFrame: number | null = null;
     // LegendList lays rows out from layout effects; the next frame sees them settled.
     let scheduledData: unknown = null;
@@ -1523,6 +1527,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
     scheduleContentSizeChanged();
     return () => {
+      stopListeningToFollow?.();
       stopListeningToContentSize?.();
       stopListeningToHeaderSize?.();
       stopListeningToViewportNavigation?.();
@@ -1777,7 +1782,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   ? false
                   : maintainVisibleContentPosition
               }
-              maintainScrollAtEndThreshold={1}
+              // A catch-up can add arbitrarily many rows while the reader is following.
+              maintainScrollAtEndThreshold={Infinity}
               onScroll={handleScroll}
               onItemSizeChanged={scheduleMinimapRefresh}
               onMetricsChange={handleListMetricsChange}

@@ -263,7 +263,8 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
         .replace(/[/\\]+$/, "")
         .split(/[\\/]/)
         .at(-1) ?? "";
-    if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
+    if (VERSION_SUFFIX_PATTERN.test(basename) && !/(?:^|\/)s?bin\/[^/]+$/.test(withoutPosition))
+      return null;
     if (!FILE_EXTENSION_PATTERN.test(basename)) {
       if (!hasPosition) return EXTENSIONLESS_FILE_NAMES.has(basename) ? candidate : null;
       // A `:line` suffix alone does not make `I/W217:220` a file reference.
@@ -449,7 +450,7 @@ export function isMarkdownFileLinkLabel(label: string, href: string): boolean {
   );
 }
 
-export function isRelativeFilePath(path: string): boolean {
+function isRelativeFilePath(path: string): boolean {
   return (
     RELATIVE_PATH_PREFIX_PATTERN.test(path) ||
     (!path.startsWith("/") && !isWindowsAbsolutePath(path))
@@ -1060,6 +1061,45 @@ export function extractMarkdownLinkHrefs(text: string): string[] {
     if (href) hrefs.push({ href, offset: from });
   });
   return hrefs.map(({ href }) => href);
+}
+
+/** Inline code names a filesystem path. Only a line anchor has URL semantics here. */
+export function resolveInlineCodeFileTarget(
+  codeText: string,
+  cwd?: string,
+  baseDir: string | undefined = cwd,
+): FilePathPosition | null {
+  const candidate = inlineCodeFilePathCandidate(codeText);
+  if (!candidate) return null;
+  const hash = candidate.match(/#L\d+(?:C\d+|-L?\d+)?$/i)?.[0] ?? "";
+  const path = hash ? candidate.slice(0, -hash.length) : candidate;
+  const source = parseFilePathLink(stripSlashPrefixedWindowsDrive(path), hash);
+  if (
+    !source ||
+    isNetworkPath(source.path) ||
+    (INLINE_CODE_POSITION_PATTERN.test(candidate) && source.line === undefined)
+  )
+    return null;
+  if (isHostPath(source.path)) return source;
+  if (!baseDir || !isHostPath(baseDir) || isNetworkPath(baseDir)) return null;
+  const fromWorkspaceRoot =
+    cwd &&
+    !RELATIVE_PATH_PREFIX_PATTERN.test(path) &&
+    path.includes("/") &&
+    workspaceRelativeFilePath(baseDir, cwd) !== null;
+  return { ...source, path: resolvePathLinkTarget(source.path, fromWorkspaceRoot ? cwd : baseDir) };
+}
+
+export function inlineCodeFileKindMatches(
+  target: { readonly path: string; readonly line?: number | undefined },
+  kind: "file" | "directory" | "other" | null,
+): kind is "file" | "directory" {
+  if (/[\\/]$/.test(target.path)) return target.line === undefined && kind === "directory";
+  return kind === "file" || (target.line === undefined && kind === "directory");
+}
+
+export function markdownHrefForFilePath(path: string): string {
+  return path.replace(/[%?#<>|]/g, encodeURIComponent);
 }
 
 export function resolveMarkdownFileLinkTarget(

@@ -182,6 +182,38 @@ function baseProps(): Omit<TimelineProps, "timelineEntries"> {
   };
 }
 
+function FollowedTimeline(props: TimelineProps) {
+  const follow = useTimelineFollow({
+    legendListRef: props.listRef,
+    composerTimelineInset: 0,
+    routeThreadKey: props.routeThreadKey,
+    activeThreadKey: props.routeThreadKey,
+    isServerThread: false,
+    serverProjection: null,
+    threadStatus: "live",
+    activeActivityRun: null,
+    activeRunningTurnId: null,
+    timelineEntries: props.timelineEntries,
+    timelineAnchorMessageId: null,
+    setTimelineAnchor: () => {},
+  });
+  return (
+    <>
+      <MessagesTimeline
+        {...props}
+        liveFollowEnabled={follow.timelineLiveFollowEnabled}
+        onViewportAttach={follow.attachTimelineViewport}
+        onIsAtEndChange={follow.onIsAtEndChangeStable}
+      />
+      {follow.showScrollToBottom ? (
+        <button style={{ position: "absolute" }} onClick={() => follow.scrollToEnd(false)}>
+          Scroll to bottom
+        </button>
+      ) : null}
+    </>
+  );
+}
+
 function message(
   text: string,
   overrides: Partial<Extract<Entry, { kind: "message" }>["message"]> = {},
@@ -814,6 +846,52 @@ describe("MessagesTimeline messages", () => {
       expect(props.listRef.current!.getState().sizeAtIndex(0)).toBeGreaterThan(0);
     });
     expect(maxNestedCommits).toBeLessThan(20);
+  });
+
+  it("follows a large catch-up and leaves history navigation in control", async () => {
+    setup();
+    const props = baseProps();
+    const entries = Array.from({ length: 80 }, (_, index) =>
+      message(`Catch-up ${index}:\n\n${"line\n\n".repeat(20)}`, {}, `catch-up-${index}`),
+    );
+    await using screen = await renderElement(
+      <FollowedTimeline {...props} timelineEntries={entries.slice(0, 1)} />,
+    );
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const atEnd = () => viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 2;
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("Catch-up 0:");
+      expect(viewport.clientHeight).toBeGreaterThan(0);
+      expect(atEnd()).toBe(true);
+    });
+    await screen.rerender(<FollowedTimeline {...props} timelineEntries={entries} />);
+    await vi.waitFor(() => {
+      expect(viewport.scrollTop).toBeGreaterThan(0);
+      expect(atEnd()).toBe(true);
+      expect(screen.text()).toContain("Catch-up 79:");
+    });
+    const firstHeading = screen.container.querySelector("h3")!;
+    await act(() => firstHeading.scrollIntoView({ block: "start" }));
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("Catch-up 1:");
+      expect(atEnd()).toBe(false);
+    });
+    await expect.element(screen.getByRole("button", { name: "Scroll to bottom" })).toBeVisible();
+    const more = [...entries, message("New live end", {}, "after-catch-up")];
+    await screen.rerender(<FollowedTimeline {...props} timelineEntries={more} />);
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("Catch-up 1:");
+      expect(atEnd()).toBe(false);
+    });
+    const row = firstHeading.parentElement!.getBoundingClientRect();
+    const view = viewport.getBoundingClientRect();
+    expect(row.top).toBeLessThan(view.bottom);
+    expect(row.bottom).toBeGreaterThan(view.top);
+    await screen.getByRole("button", { name: "Scroll to bottom" }).click();
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("New live end");
+      expect(atEnd()).toBe(true);
+    });
   });
 
   it("keeps rows in item order after a reload or thread switch, before any timer runs", async () => {

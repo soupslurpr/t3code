@@ -16,8 +16,6 @@ import {
   isMarkdownFileLinkLabel,
   encodeMarkdownLinkBoundaryWhitespace,
   extractMarkdownLinkHrefs,
-  extractInlineCodeSpans,
-  inlineCodeFilePathCandidate,
   resolveMarkdownFileLink,
   shouldRenderMarkdownImageAsFileLink,
 } from "./markdownLinks.ts";
@@ -106,7 +104,7 @@ interface TextTree {
     readonly className?: unknown;
     readonly href?: unknown;
     readonly alt?: unknown;
-    readonly dataInlineCode?: unknown;
+    readonly src?: unknown;
   };
   readonly children?: ReadonlyArray<TextTree>;
 }
@@ -140,15 +138,12 @@ function markdownThreadFindText(
       : insightProcessor
     : processor;
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
-  const paths = [
-    ...extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true })).map(
-      (href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true),
-    ),
-    ...extractInlineCodeSpans(markdown).flatMap((span) => inlineCodeFilePathCandidate(span) ?? []),
-  ].flatMap((href) => {
-    const resolved = resolveMarkdownFileLink(href, cwd);
-    return resolved ? [resolved.position.path] : [];
-  });
+  const paths = extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true }))
+    .map((href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true))
+    .flatMap((href) => {
+      const resolved = resolveMarkdownFileLink(href, cwd);
+      return resolved ? [resolved.position.path] : [];
+    });
   const parentSuffixes = buildFileLinkParentSuffixByPath(paths);
   const segments: string[] = [];
   let text = "";
@@ -206,13 +201,6 @@ function markdownThreadFindText(
             candidate = authoredSrc;
           }
         }
-      } else if (
-        node.tagName === "code" &&
-        !inPre &&
-        !inAnchor &&
-        (!userMessage || node.properties?.dataInlineCode !== undefined)
-      ) {
-        candidate = inlineCodeFilePathCandidate(labelText(node));
       }
       const resolved = candidate ? resolveMarkdownFileLink(candidate, cwd) : null;
       if (candidate && resolved) {

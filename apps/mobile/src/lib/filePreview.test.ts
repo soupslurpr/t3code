@@ -56,6 +56,7 @@ const audio = vi.hoisted(() => ({
   videoRequestListeners: new Set<(event: { isPlaybackRequested: boolean }) => void>(),
   navigate: vi.fn(),
   query: vi.fn(),
+  renderMarkdown: vi.fn(),
 }));
 vi.mock("../features/read-aloud/ReadAloudButton", () => ({
   ReadAloudButton: () => null,
@@ -72,6 +73,7 @@ vi.mock("../features/read-aloud/playback", () => ({
     stop: vi.fn(),
   },
 }));
+vi.mock("expo-symbols", () => ({ SymbolView: () => null }));
 vi.mock("expo-audio", () => ({
   AudioModule: { setAudioSessionOwner: audio.setSessionOwner },
   useAudioPlayer: () => audio.player,
@@ -217,6 +219,7 @@ vi.mock("../native/SelectableMarkdownText", () => ({
     onLinkPress(href: string): void;
     renderImage?: MarkdownImageRenderer;
   }) => {
+    audio.renderMarkdown(props);
     const embeds = [...props.markdown.matchAll(/!\[([^\]]*)\]\(([^)]+)\)/g)];
     return createElement(
       "div",

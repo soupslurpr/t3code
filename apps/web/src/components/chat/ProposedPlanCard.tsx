@@ -42,6 +42,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 
 export const ProposedPlanCard = memo(function ProposedPlanCard({
   planMarkdown,
+  isStreaming,
   environmentId,
   threadRef,
   cwd,
@@ -50,6 +51,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   citationSource,
 }: {
   planMarkdown: string;
+  isStreaming: boolean;
   environmentId: EnvironmentId;
   threadRef?: ScopedThreadRef | undefined;
   cwd: string | undefined;
@@ -226,7 +228,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
               cwd={cwd}
               environmentId={environmentId}
               threadRef={threadRef}
-              isStreaming={false}
+              isStreaming={isStreaming}
               headingLevelOffset={3}
             />
           ) : citationSource ? (
@@ -236,7 +238,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
                 cwd={cwd}
                 environmentId={environmentId}
                 threadRef={threadRef}
-                isStreaming={false}
+                isStreaming={isStreaming}
                 headingLevelOffset={3}
               />
             </AssistantCitationSource>
@@ -246,7 +248,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
               cwd={cwd}
               environmentId={environmentId}
               threadRef={threadRef}
-              isStreaming={false}
+              isStreaming={isStreaming}
               headingLevelOffset={3}
             />
           )}

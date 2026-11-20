@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
-import { markdownForNativeRendering } from "./markdownDocument";
+import { markdownForNativeParsing, prepareNativeMarkdown } from "./markdownDocument";
 const render = (markdown: string) =>
-  markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+  prepareNativeMarkdown(markdownForNativeParsing(markdown), {
+    cwd: "/repo",
+    tableBreaks: true,
+    inferInlineFiles: true,
+  }).render(() => "file");
 
 describe("bare URLs next to CJK text", () => {
   it.each([
