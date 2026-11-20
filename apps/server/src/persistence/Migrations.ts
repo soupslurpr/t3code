@@ -11,6 +11,7 @@ import {
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
   formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
+import { bootstrapForkSchema, inspectForkSchema } from "./ForkSchema.ts";
 import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
@@ -369,29 +370,9 @@ export function checkMigrationHistory(
   return { history, latest, preview: history !== recorded };
 }
 
-export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
-  const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return { latest: 0, preview: false };
-  const recorded = yield* sql<MigrationRow>`
-    SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
-  `;
-  const result = checkMigrationHistory(recorded, throughId);
-  if (result.reason !== undefined) {
-    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
-  }
-  const divergent = result.history.flatMap(({ id, name }) => {
-    const expected = manifestNames.get(id);
-    return expected === name ? [] : [`${id}:${name} (this build: ${expected ?? "unknown"})`];
-  });
-  if (divergent.length > 0) {
-    yield* Effect.logWarning(
-      "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
-    ).pipe(Effect.annotateLogs({ divergent }));
-  }
-  return { latest: result.latest, preview: result.preview };
+export const checkMigrations = Effect.fn("checkMigrations")(function* () {
+  const state = yield* inspectForkSchema(migrationManifest);
+  return { ...state, latest: state.upstream.at(-1)?.id ?? 0 };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -407,6 +388,11 @@ export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   );
 });
 
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+  const state = yield* inspectForkSchema(migrationManifest);
+  return !state.installed || state.preview || state.upstream.length < migrationEntries.length;
+});
+
 const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
@@ -417,16 +403,29 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  const state = yield* inspectForkSchema(migrationManifest);
+  const includeFork = toMigrationInclusive === undefined;
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
-    yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
-  }
-  const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
+  const hasPending =
+    state.preview ||
+    state.upstream.length < (toMigrationInclusive ?? migrationEntries.length) ||
+    (includeFork && !state.installed);
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const includesV2 =
+    toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
+  const previewMigrations = state.preview && includesV2 ? yield* reconcileV2PreviewMigration() : [];
+  const sql = yield* SqlClient.SqlClient;
+  const latestRecordedId =
+    state.preview && includesV2
+      ? (yield* sql<{ id: number }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`)[0]!
+          .id
+      : (state.upstream.at(-1)?.id ?? 0);
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
+  const needsForkBootstrap = includeFork && !state.installed;
+  const totalSteps = pending.length + (needsForkBootstrap ? 1 : 0);
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
@@ -434,7 +433,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     for (const [index, [id, name]] of pending.entries()) {
       const step = {
         current: index + 1,
-        total: pending.length,
+        total: totalSteps,
         ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
       };
       if (Option.isSome(progress)) {
@@ -444,19 +443,33 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
         yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
-            progress: `${index + 1} of ${pending.length}`,
+            progress: `${index + 1} of ${totalSteps}`,
           }),
         );
       }
       executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
     }
+    if (needsForkBootstrap) {
+      const step = { current: totalSteps, total: totalSteps };
+      if (Option.isSome(progress)) {
+        yield* Ref.set(progress.value.current, step);
+      }
+      if (latestRecordedId > 0) {
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
+          Effect.annotateLogs({
+            migration: "fork_bootstrap",
+            progress: `${totalSteps} of ${totalSteps}`,
+          }),
+        );
+      }
+      executedMigrations.push(...(yield* bootstrapForkSchema(migrationManifest)));
+    }
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
-    ? Effect.logDebug("Database schema is current")
-    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
-
+  yield* hasPending
+    ? Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }))
+    : Effect.logDebug("Database schema is current");
   return executedMigrations;
 });
