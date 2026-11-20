@@ -1,3 +1,4 @@
+import { localizeSideChatHistoryError } from "@t3tools/shared/orchestrationV2ThreadError";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
 import { ThreadSubagentGroup } from "./thread-subagent-group";
@@ -531,7 +532,9 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
         environmentId={props.environmentId}
         workspaceRoot={props.workspaceRoot}
         markdown={plan.markdown}
-        renderMarkdown={(text) => props.renderReasoning(text, plan.streaming, MessageId.make(plan.id))}
+        renderMarkdown={(text) =>
+          props.renderReasoning(text, plan.streaming, MessageId.make(plan.id))
+        }
       />
     );
   }
@@ -1021,17 +1024,16 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           minute: "2-digit",
         })} (${new Intl.DateTimeFormat().resolvedOptions().timeZone})`
       : null;
+    const failureMessage = localizeSideChatHistoryError(failureItem.failure.message, messages);
     const label = warning
       ? resetTime
         ? gt`Usage limit reached. Retry after ${{ resetTime }}.`
         : gt`Usage limit reached.`
-      : row.summary;
+      : localizeSideChatHistoryError(row.summary, messages);
     const errorRow = (
       <WorkLogPressable
         accessibilityLabel={
-          warning
-            ? label
-            : gt`${{ summary: row.summary }}: ${{ message: failureItem.failure.message }}`
+          warning ? label : gt`${{ summary: label }}: ${{ message: failureMessage }}`
         }
         accessibilityHint={gt`Long press to copy.`}
         onLongPress={() => props.onCopyRow(row.id, row.getCopyText())}
@@ -1073,7 +1075,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           </View>
           {!warning ? (
             <Text selectable className="ml-7 text-sm text-foreground">
-              {failureItem.failure.message}
+              {failureMessage}
             </Text>
           ) : null}
           {failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&

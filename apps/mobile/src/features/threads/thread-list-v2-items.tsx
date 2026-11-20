@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { localizeSideChatHistoryError } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Dialog from "../../components/ui/Dialog";
 import type { ThreadRowProviderInstance } from "./thread-provider-instance";
 import {
@@ -1614,7 +1615,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       error={
         showsError
           ? {
-              text: thread.runtime?.lastError ?? "",
+              text: localizeSideChatHistoryError(thread.runtime?.lastError ?? "", m),
               className: selected
                 ? selectedThreadRowColors.mutedForegroundClassName
                 : status === "limited"
