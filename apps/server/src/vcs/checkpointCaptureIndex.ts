@@ -421,6 +421,7 @@ export const make = (
         }
       }
 
+      const untrackedPaths: string[] = [];
       if (candidates.length > 0) {
         const candidatePaths = candidates.map((entry) => entry.path);
         const dropped = yield* noLongerStaged(input.topLevel, candidatePaths);
@@ -435,6 +436,7 @@ export const make = (
           if (dropped.has(entry.path) || renamed.has(entry.path)) {
             updates.push(`0 ${entry.oid}\t${entry.path}`);
           } else {
+            untrackedPaths.push(entry.path.slice(input.prefix.length));
             kept.add(entry.oid);
           }
         }
@@ -468,7 +470,7 @@ export const make = (
         });
         yield* fileSystem.utimes(input.indexFile, indexTime, indexTime);
       }
-      return meta.tree;
+      return { tree: meta.tree, untrackedPaths };
     },
     Effect.orElseSucceed(() => undefined),
   );

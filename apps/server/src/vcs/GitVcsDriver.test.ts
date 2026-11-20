@@ -1559,6 +1559,7 @@ it.effect.each(["committed", "unborn"] as const)(
         ...(head === "committed" ? ["log"] : []),
         "config",
         ...(head === "committed" ? ["read-tree", "ls-files"] : []),
+        "ls-files",
         "add",
         "write-tree",
         "commit-tree",

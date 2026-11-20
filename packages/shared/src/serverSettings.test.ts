@@ -22,6 +22,7 @@ import {
   modelPreferencesMigrationPatch,
   resolveModelFavoriteSlug,
   resolveModelPreferences,
+  supportsServerModelPreferences,
   isModelSelectionProviderEnabled,
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
@@ -32,6 +33,7 @@ const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 const FOLDED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: true };
+const encodeServerSettings = Schema.encodeSync(ServerSettings);
 
 describe("fallbackTextGenerationModelSelection", () => {
   it("uses Big Pickle when only OpenCode is enabled", () => {
@@ -102,7 +104,7 @@ describe("serverSettings helpers", () => {
       worktreeOnMerge: true,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
-      worktreeKeepWhen: "uncommitted-changes",
+      worktreeKeepWhen: "any-local-files",
       browserArtifactsAfterDays: null,
       logsAfterDays: 30,
     });
@@ -583,6 +585,22 @@ describe("synchronized model preferences", () => {
     favorites: [{ provider, model: "sol" }],
     providerModelPreferences: { [provider]: { hiddenModels: ["astra"], modelOrder: ["sol"] } },
   };
+
+  it("uses local preferences for old wire settings but accepts advertised or already migrated servers", () => {
+    const {
+      favorites: _favorites,
+      providerModelPreferences: _preferences,
+      ...oldWireSettings
+    } = encodeServerSettings(DEFAULT_SERVER_SETTINGS);
+    const oldSettings = decodeServerSettings(oldWireSettings);
+    expect(supportsServerModelPreferences(oldSettings, {})).toBe(false);
+    expect(supportsServerModelPreferences(oldSettings, { modelPreferences: true })).toBe(true);
+    expect(supportsServerModelPreferences({ ...oldSettings, favorites: [] }, {})).toBe(true);
+    expect(
+      supportsServerModelPreferences({ ...oldSettings, providerModelPreferences: {} }, {}),
+    ).toBe(true);
+    expect(supportsServerModelPreferences(null, { modelPreferences: true })).toBe(false);
+  });
 
   it("preserves unrelated models and providers during bulk visibility and order edits", () => {
     const otherProvider = ProviderInstanceId.make("claude_work");

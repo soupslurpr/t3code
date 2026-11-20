@@ -28,6 +28,7 @@ export function WorktreeBaseBranchPicker({
   onValueChange,
   startFromOrigin,
   onStartFromOriginChange,
+  hasTrackedFolders = false,
   disabled = false,
   id,
 }: {
@@ -37,6 +38,7 @@ export function WorktreeBaseBranchPicker({
   onValueChange: (branch: string) => void;
   startFromOrigin: boolean;
   onStartFromOriginChange: (checked: boolean) => void;
+  hasTrackedFolders?: boolean;
   disabled?: boolean;
   id?: string;
 }) {
@@ -125,6 +127,12 @@ export function WorktreeBaseBranchPicker({
           : null);
   const handleOpenChange = (next: boolean) => {
     setOpen(next);
+    if (next && !open) {
+      branches.refresh();
+      if (cwd !== null) {
+        void refreshLocalStatusForPicker({ environmentId, input: { cwd } });
+      }
+    }
     if (!next) setQuery("");
   };
   return (
@@ -145,7 +153,11 @@ export function WorktreeBaseBranchPicker({
       onLoadNext={branches.loadNext}
       statusText={statusText}
       isLoadingRefs={branches.isLoadingFirstPage}
-      originControl={{ checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }}
+      originControl={
+        branches.data?.hasPrimaryRemote === true || hasTrackedFolders
+          ? { checked: startFromOrigin, onCheckedChange: onStartFromOriginChange }
+          : undefined
+      }
       popupProps={{ align: "start", side: "bottom", className: "flex w-80 flex-col" }}
       renderItem={(name, index) => {
         const branch = branchByName.get(name);
