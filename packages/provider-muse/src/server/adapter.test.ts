@@ -128,7 +128,10 @@ describe("MuseAdapterV2", () => {
       };
       for (const nativeId of [undefined, "saved-native-session"]) {
         const browser = nativeId === undefined;
-        yield* sessions.set({ ...baseConfig, capabilities: new Set(browser ? ["preview"] : []) });
+        yield* sessions.set({
+          ...baseConfig,
+          capabilities: new Set(browser ? ["preview", "device"] : ["device"]),
+        });
         const fake = yield* makeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
         const { harness, thread } = yield* openMuse(fake, { initialNativeThreadId: nativeId });

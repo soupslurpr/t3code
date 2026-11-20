@@ -5,6 +5,7 @@
  * on it and paired with the server. Everything stops when the caller's scope closes.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { ThreadId } from "@t3tools/contracts";
@@ -118,6 +119,8 @@ export interface SessionOptions {
   readonly targetArgs: ReadonlyArray<string>;
   readonly deviceName: string;
   readonly platform?: "ios" | "android";
+  /** The exact workspace from which this device session was leased. */
+  readonly workspace?: string;
   readonly fold?: "closed" | "open";
   readonly forgetOtherEnvironments: boolean;
   /** Turns in the long settled thread every run seeds. */
@@ -152,6 +155,7 @@ export const startSession = Effect.fn("session.start")(function* (options: Sessi
   });
   const device = makeDevice({
     agentDevice: options.agentDevice,
+    workspace: options.workspace ?? NodeFS.realpathSync(process.cwd()),
     targetArgs: options.targetArgs,
     metro,
     deviceName: options.deviceName,

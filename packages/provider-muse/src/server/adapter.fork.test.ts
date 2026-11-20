@@ -214,6 +214,12 @@ const makeHarness = Effect.fnUntraced(function* (
     settings: museSettings,
     environment: { PATH: "/fake/bin" },
     createHost: async (options) => {
+      assert.strictEqual(options.environment?.PATH, "/fake/bin");
+      assert.isString(options.environment?.T3CODE_THREAD_ID);
+      assert.deepStrictEqual(Object.keys(options.environment ?? {}).toSorted(), [
+        "PATH",
+        "T3CODE_THREAD_ID",
+      ]);
       const selected = hostCount++ === 0 ? fake : (replacement ?? fake);
       const attempt = await options.prepareAttempt?.(options.launch!);
       const processExited = pendingPromise<Awaited<MuseSdkHost["exited"]>>();

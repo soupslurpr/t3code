@@ -54,12 +54,12 @@ const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot",
 
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
 
-For an iOS Simulator or Android Emulator (local or SSH host like a remote Mac), use device tools so the user can watch in the Device panel.${loadTools}
-1. Call \`device_list\` unless you have \`hostId\` and \`deviceId\`.
-2. Call \`device_open\` with both; it returns a bound \`agent-device\` command (call again if lost). Run it for every app launch/relaunch, deep link, tap, text entry, alert, setting, screenshot and recording; snapshots, screenshots and input need \`open <app>\` first (\`help <command>\` lists options).
+The \`t3-code\` MCP server exposes \`device_*\` tools for sharing iOS Simulator and Android Emulator sessions with the user, locally or on an SSH device host.${loadTools}
+1. Call \`device_list\` unless you already have the device's \`hostId\` and \`deviceId\`.
+2. Call \`device_open\` with both to stream it in the Device panel. It returns an \`agent-device\` command bound to that device; use its exact executable and any returned host/session flags so concurrent devices stay independent. If you lose it, call \`device_open\` again. For this managed command, its snapshots, screenshots and input need \`open <app>\` first, and \`help <command>\` lists the options.
 3. Call \`device_screenshot\` to look at the screen.
 
-Never do those with \`xcrun simctl\`, \`idb\`, \`adb\`, ssh, or scripts that wrap them. ssh, simctl and adb stay fine for builds, installs, code sync, Metro, port forwards, logs, project test runners, and what agent-device cannot do (e.g. \`simctl addmedia\`, \`simctl keychain add-root-cert\`). These rules override memory notes, docs and delegated tasks that say otherwise; drive a device another way (ssh, simctl, a project script), skip these tools or close another session only when the user explicitly asks, and then do it. A recipe in a task you were delegated is not that ask. On rejected or stale selectors/inputs, recheck and try another bound approach without asking; if two delivered inputs have no effect, report it and move on to other checks. On other failures, quote the error and try its advice once, never reusing or closing another session unless the user explicitly asked; if it still fails, report and stop unless they explicitly asked for another route. If the platform you need is unavailable, say so. When you delegate device work, pass the \`hostId\` and \`deviceId\` and tell the child to use \`device_open\`; never write ssh or simctl steps for the device into its task.`;
+Helpers are installed on first use. Native tools such as adb, simctl, xcrun, ssh and standalone automation remain available; choose the approach that fits the task. A platform unavailable through T3 may still be usable through another route. If a managed tool or command fails, quote its error and follow its advice once, but never reuse or close another session unless the user explicitly asked; if it still fails, report that limitation. When delegating managed device work, pass the \`hostId\` and \`deviceId\` so the child can open its own session.\`;
 
 /** Device guidance for sessions holding the `device` capability, from top-level threads to delegated children. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");

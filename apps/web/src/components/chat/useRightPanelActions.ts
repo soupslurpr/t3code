@@ -88,8 +88,8 @@ export function needsDeviceSetup(
   serverSettings: Pick<ServerSettings, "enableDeviceSupport" | "deviceOnboardingCompleted"> | null,
 ): boolean {
   return loadedState !== null
-    ? !loadedState.onboardingCompleted || loadedState.hostStatus === "disabled"
-    : !serverSettings?.enableDeviceSupport || !serverSettings.deviceOnboardingCompleted;
+    ? loadedState.hostStatus === "disabled"
+    : !serverSettings?.enableDeviceSupport;
 }
 
 /**
