@@ -24,6 +24,7 @@ import { Argument, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
 import { readBootstrapEnvelope } from "../bootstrap.ts";
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
@@ -285,8 +286,14 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
       preferred: number,
       host: string | undefined,
     ) => Effect.Effect<number, NetService.NetError | CliError.UserError>;
+    readonly requireUpdateCompatibility?: boolean;
   },
 ) {
+  if (options?.requireUpdateCompatibility) {
+    const reason = forkBuildUpdateBlockReason();
+    if (reason !== undefined)
+      return yield* new CliError.UserError({ cause: "fork-update-refused", userMessage: reason });
+  }
   const { findAvailablePort } = yield* NetService.NetService;
   const selectAutomaticPort = options?.selectAutomaticPort ?? findAvailablePort;
   const path = yield* Path.Path;
@@ -569,7 +576,11 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
 export const resolveCliAuthConfig = (
   flags: CliAuthLocationFlags,
   cliLogLevel: Option.Option<LogLevel.LogLevel>,
-  options?: { readonly quietLogs?: boolean; readonly prepareDirectories?: boolean },
+  options?: {
+    readonly quietLogs?: boolean;
+    readonly prepareDirectories?: boolean;
+    readonly requireUpdateCompatibility?: boolean;
+  },
 ) => {
   const resolved = resolveServerConfig(
     {

@@ -447,4 +447,36 @@ it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
       expect(beside.registry).toMatchObject({ path: "C:\\Tools", writes: 0 });
     }),
   );
+
+  it.effect("does not report a foreign file at the launcher path as a verified launcher", () =>
+    Effect.gen(function* () {
+      const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped();
+      const launcher = path.join(home, ".t3", "bin", "t3");
+      yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+      yield* fs.writeFileString(launcher, "#!/bin/sh\necho foreign\n", { mode: 0o755 });
+      const command = yield* commandIn({ home, env });
+
+      expect((yield* command.state).launcherPath).toBeNull();
+
+      // A matching shim with mode 0644 is not reported until install repairs owner execute bits,
+      // without broadening group/other bits or widening an already-executable 0700 shim.
+      const nonExecHome = yield* fs.makeTempDirectoryScoped();
+      const nonExecCommand = yield* commandIn({ home: nonExecHome, env });
+      yield* nonExecCommand.install;
+      const nonExecLauncher = path.join(nonExecHome, ".t3", "bin", "t3");
+      yield* fs.chmod(nonExecLauncher, 0o644);
+      expect((yield* nonExecCommand.state).launcherPath).toBeNull();
+      yield* nonExecCommand.install;
+      expect((yield* nonExecCommand.state).launcherPath).toBe(nonExecLauncher);
+      expect((yield* fs.stat(nonExecLauncher)).mode & 0o777).toBe(0o744);
+
+      yield* fs.chmod(nonExecLauncher, 0o700);
+      yield* nonExecCommand.install;
+      expect((yield* nonExecCommand.state).launcherPath).toBe(nonExecLauncher);
+      expect((yield* fs.stat(nonExecLauncher)).mode & 0o777).toBe(0o700);
+    }),
+  );
 });

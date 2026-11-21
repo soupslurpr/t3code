@@ -214,6 +214,149 @@ const fakeServiceUnit = (
   });
 
 it.layer(NodeServices.layer)("service state persistence", (it) => {
+  it.effect.each([false, true])(
+    "refuses cached pending recovery with existing backup %s without mutation or children",
+    (existingBackup) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        forkGuard.enabled = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            forkGuard.enabled = false;
+          }),
+        );
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-pending-" });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const dbPath = path.join(root, "state.sqlite");
+        for (const version of ["1.0.0", "1.1.0"]) {
+          yield* writeFakeRuntime(
+            fs,
+            path,
+            path.join(root, "runtime", "versions", version),
+            "process.exit(1);",
+          );
+        }
+        yield* fs.writeFileString(dbPath, "untouched database fixture");
+        yield* fs.writeFileString(
+          path.join(root, "runtime", SERVICE_STOP_MARKER_FILE),
+          "preserve stop marker",
+        );
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.0.0",
+            update: {
+              id: "pending-fork",
+              fromVersion: "1.0.0",
+              targetVersion: "1.1.0",
+              dbPath,
+              status: "pending",
+            },
+          }),
+        );
+        const backup = path.join(root, "runtime", "db-backup", "pending-fork");
+        if (existingBackup) {
+          yield* fs.makeDirectory(backup, { recursive: true });
+          yield* fs.writeFileString(path.join(backup, "database"), "preserve previous database");
+          yield* fs.writeFileString(
+            path.join(backup, ".restore-pending"),
+            "preserve restore marker",
+          );
+        }
+        const before = yield* fs.readFileString(statePath);
+        const childrenBefore = spawnedChildren.length;
+        const launcher = new Launcher(
+          root,
+          yield* Effect.promise(() => readServiceState(statePath)),
+        );
+        const failure = yield* Effect.promise(() =>
+          launcher.run().then(
+            () => "unexpected completion",
+            (error: unknown) => (error instanceof Error ? error.message : String(error)),
+          ),
+        );
+        assert.include(failure, "fork");
+        assert.equal(spawnedChildren.length, childrenBefore);
+        assert.equal(yield* fs.readFileString(statePath), before);
+        assert.equal(yield* fs.readFileString(dbPath), "untouched database fixture");
+        assert.equal(
+          yield* fs.readFileString(path.join(root, "runtime", SERVICE_STOP_MARKER_FILE)),
+          "preserve stop marker",
+        );
+        if (existingBackup) {
+          assert.equal(
+            yield* fs.readFileString(path.join(backup, "database")),
+            "preserve previous database",
+          );
+          assert.equal(
+            yield* fs.readFileString(path.join(backup, ".restore-pending")),
+            "preserve restore marker",
+          );
+        } else {
+          assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup")));
+        }
+      }),
+  );
+
+  it.effect("rejects an active child's cached update before pending state or replacement", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      forkGuard.enabled = true;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          forkGuard.enabled = false;
+        }),
+      );
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-request-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const dbPath = path.join(root, "state.sqlite");
+      const receipt = path.join(root, "request-result.json");
+      yield* writeFakeRuntime(
+        fs,
+        path,
+        path.join(root, "runtime", "versions", "1.0.0"),
+        `
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "__ssh-fork-identity") {
+  process.stdout.write("https://github.com/soupslurpr/t3code soupslurpr 1.0.0\\n");
+  process.exit(0);
+}
+process.once("message", (reply) => {
+  writeFileSync(${JSON.stringify(receipt)}, JSON.stringify(reply));
+  process.exit(0);
+});
+process.send({ type: "request-update", targetVersion: "1.1.0", dbPath: ${JSON.stringify(dbPath)} });
+`,
+      );
+      yield* writeFakeRuntime(
+        fs,
+        path,
+        path.join(root, "runtime", "versions", "1.1.0"),
+        "process.exit(1);",
+      );
+      yield* fs.writeFileString(dbPath, "unchanged source");
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+        }),
+      );
+      const before = yield* fs.readFileString(statePath);
+      const childrenBefore = spawnedChildren.length;
+      const launcher = new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)));
+      yield* Effect.promise(() => launcher.run().catch(() => undefined));
+      const result = JSON.parse(yield* fs.readFileString(receipt));
+      assert.equal(result.type, "update-rejected");
+      assert.include(result.reason, "fork");
+      assert.equal(spawnedChildren.length, childrenBefore + 1);
+      assert.equal(yield* fs.readFileString(statePath), before);
+      assert.equal(yield* fs.readFileString(dbPath), "unchanged source");
+      assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup")));
+    }),
+  );
+
   it.effect.each([
     "startup",
     "log write fails",
@@ -2135,4 +2278,198 @@ setInterval(() => {}, 1_000);
       assert.include(blocker ?? "", "The server was not stopped");
     }),
   );
+
+  it.effect("refuses to start an unverified cached runtime when fork guard is enabled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-fork-child-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const startedMarker = path.join(root, "serve-started");
+      const childSource = `
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "__ssh-fork-identity") {
+  process.exit(1);
+}
+writeFileSync(${JSON.stringify(startedMarker)}, "started");
+process.exit(0);
+`;
+      yield* writeFakeRuntime(
+        fs,
+        path,
+        path.join(root, "runtime", "versions", "1.0.0"),
+        childSource,
+      );
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+        }),
+      );
+      forkGuard.enabled = true;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          forkGuard.enabled = false;
+        }),
+      );
+
+      const launcher = new Launcher(root, yield* Effect.promise(() => readServiceState(statePath)));
+      const failure = yield* Effect.promise(() =>
+        launcher.run().then(
+          () => new Error("launcher unexpectedly completed"),
+          (cause: unknown) => cause as Error,
+        ),
+      );
+      assert.include(failure.message, "not verified as this fork build");
+      assert.isFalse(yield* fs.exists(startedMarker));
+    }),
+  );
+
+  it.effect(
+    "does not repoint the service unit when recovery rejects an unverified active runtime",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-service-launcher-fork-repoint-",
+        });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const startedMarker = path.join(root, "serve-started");
+        const childSource = `
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "__ssh-fork-identity") {
+  process.exit(1);
+}
+writeFileSync(${JSON.stringify(startedMarker)}, "started");
+process.exit(0);
+`;
+        yield* writeFakeRuntime(
+          fs,
+          path,
+          path.join(root, "runtime", "versions", "1.1.0"),
+          childSource,
+        );
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.1.0",
+            update: {
+              id: "completed-upstream",
+              fromVersion: "1.0.0",
+              targetVersion: "1.1.0",
+              status: "committed",
+            },
+          }),
+        );
+        const unit = yield* fakeServiceUnit(fs, path, root, "1.0.0");
+        const originalUnit = yield* fs.readFileString(unit.path);
+        forkGuard.enabled = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            forkGuard.enabled = false;
+          }),
+        );
+
+        const launcher = new Launcher(
+          root,
+          yield* Effect.promise(() => readServiceState(statePath)),
+          { serviceUnit: unit },
+        );
+        const failure = yield* Effect.promise(() =>
+          launcher.run().then(
+            () => new Error("launcher unexpectedly completed"),
+            (cause: unknown) => cause as Error,
+          ),
+        );
+        assert.include(failure.message, "not verified as this fork build");
+        assert.isFalse(yield* fs.exists(startedMarker));
+        assert.equal(yield* fs.readFileString(unit.path), originalUnit);
+        assert.equal(unit.reloads, 0);
+      }),
+  );
+
+  it.effect.each(["missing-sentinel", "wrong-version"] as const)(
+    "preserves backup and unit when recovery rejects %s active runtime",
+    (scenario) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: `t3-service-launcher-${scenario}-`,
+        });
+        const statePath = path.join(root, "runtime", "service-state.json");
+        const backupDir = path.join(root, "runtime", "db-backup", "completed-update");
+        const startedMarker = path.join(root, "serve-started");
+        const reportedVersion = scenario === "wrong-version" ? "0.9.0" : "1.1.0";
+        const childSource = `
+import { writeFileSync } from "node:fs";
+if (process.argv[2] === "__ssh-fork-identity") {
+  process.stdout.write("https://github.com/soupslurpr/t3code soupslurpr ${reportedVersion}\\n");
+  process.exit(0);
+}
+writeFileSync(${JSON.stringify(startedMarker)}, "started");
+process.exit(0);
+`;
+        const runtimeDir = path.join(root, "runtime", "versions", "1.1.0");
+        yield* writeFakeRuntime(fs, path, runtimeDir, childSource);
+        if (scenario === "missing-sentinel") {
+          yield* fs.remove(path.join(runtimeDir, ".install-complete"));
+        }
+        yield* fs.makeDirectory(backupDir, { recursive: true });
+        yield* fs.writeFileString(path.join(backupDir, "database"), "backup-bytes");
+        yield* Effect.promise(() =>
+          writeServiceState(statePath, {
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.1.0",
+            update: {
+              id: "completed-update",
+              fromVersion: "1.0.0",
+              targetVersion: "1.1.0",
+              status: "committed",
+            },
+          }),
+        );
+        const unit = yield* fakeServiceUnit(fs, path, root, "1.0.0");
+        const originalUnit = yield* fs.readFileString(unit.path);
+        forkGuard.enabled = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            forkGuard.enabled = false;
+          }),
+        );
+
+        const launcher = new Launcher(
+          root,
+          yield* Effect.promise(() => readServiceState(statePath)),
+          { serviceUnit: unit },
+        );
+        const failure = yield* Effect.promise(() =>
+          launcher.run().then(
+            () => new Error("launcher unexpectedly completed"),
+            (cause: unknown) => cause as Error,
+          ),
+        );
+        assert.include(
+          failure.message,
+          scenario === "missing-sentinel"
+            ? "missing or incomplete"
+            : "not verified as this fork build",
+        );
+        assert.isFalse(yield* fs.exists(startedMarker));
+        assert.isTrue(yield* fs.exists(path.join(backupDir, "database")));
+        assert.equal(yield* fs.readFileString(unit.path), originalUnit);
+        assert.equal(unit.reloads, 0);
+      }),
+  );
 });
+
+// The original rollback fixtures intentionally use opaque database bytes. New fork tests use the real guard.
+const forkGuard = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@t3tools/shared/forkBuildIdentity", () => ({
+  get forkBuildIdentity() {
+    return forkGuard.enabled
+      ? { repository: "https://github.com/soupslurpr/t3code", channel: "soupslurpr" }
+      : undefined;
+  },
+}));

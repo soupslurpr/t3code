@@ -175,7 +175,7 @@
       "generatedNotices": [
         {
           "licenseId": "Apache-2.0",
-          "copyrights": ["Copyright 2009, 2010, 2013 Andr\u00e9 Berg"]
+          "copyrights": ["Copyright 2009, 2010, 2013 André Berg"]
         }
       ]
     },
@@ -253,6 +253,26 @@
           ]
         }
       ]
+    },
+    {
+      "bundles": ["mobile"],
+      "license": "Apache-2.0",
+      "name": "Remend native Markdown repair",
+      "sourceUrl": "https://github.com/pingdotgg/t3code/blob/c959fac84c387613068e5b97c25501e1e0badbd9/apps/mobile/deps/react-native-enriched-markdown-1.2.0-t3.19-9a8bc858.tgz",
+      "generatedNotices": [
+        {
+          "licenseId": "Apache-2.0",
+          "copyrights": ["Copyright 2023 Vercel, Inc."]
+        }
+      ]
+    },
+    {
+      "bundles": ["mobile"],
+      "license": "SEE LICENSE IN third-party/notices/enriched-markdown-native-9a8bc858.md",
+      "name": "enriched-markdown native parser and highlighting",
+      "noticeFile": "third-party/notices/enriched-markdown-native-9a8bc858.md",
+      "sourceUrl": "https://github.com/pingdotgg/enriched-markdown/tree/9a8bc858f99ef7b89626b024dc96d5b76b22806c",
+      "version": "1.2.0-t3.19 (9a8bc858)"
     }
   ],
   "packageOverrides": [
@@ -816,6 +836,27 @@
       "name": "iobuffer",
       "license": "MIT",
       "sourceUrl": "https://github.com/image-js/iobuffer"
+    },
+    {
+      "name": "react-native-screens",
+      "version": "5.0.0-t3.63",
+      "sourceUrl": "https://github.com/pingdotgg/react-native-screens/tree/817fdacc948c5a92458200648b43cf8bd41a1ec7"
+    },
+    {
+      "name": "react-native-enriched-markdown",
+      "version": "1.2.0-t3.19",
+      "sourceUrl": "https://github.com/pingdotgg/enriched-markdown/tree/9a8bc858f99ef7b89626b024dc96d5b76b22806c",
+      "license": "MIT AND Apache-2.0"
+    },
+    {
+      "name": "expo-observe",
+      "version": "58.0.19",
+      "sourceUrl": "https://registry.npmjs.org/expo-observe/-/expo-observe-58.0.19.tgz"
+    },
+    {
+      "name": "expo-sharing",
+      "version": "58.0.23",
+      "sourceUrl": "https://registry.npmjs.org/expo-sharing/-/expo-sharing-58.0.23.tgz"
     }
   ]
 }

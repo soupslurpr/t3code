@@ -50,7 +50,9 @@ const decodeInstallManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(I
  * version to avoid claiming another `t3` invocation is the npm install.
  */
 export const resolveEntryPath = Effect.gen(function* () {
-  const npmLauncher = (yield* HostProcess.Environment).T3CODE_NPM_LAUNCHER_PATH?.trim();
+  const env = yield* HostProcess.Environment;
+  const npmLauncher =
+    env.ELECTRON_RUN_AS_NODE === "1" ? undefined : env.T3CODE_NPM_LAUNCHER_PATH?.trim();
   if (npmLauncher) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -175,6 +177,51 @@ const resolveInstallLauncher = Effect.gen(function* () {
     : Option.none<string>();
 });
 
+export const installedTriageCommand = Effect.fn("invocation.installedTriageCommand")(function* (
+  baseDir: string,
+) {
+  const platform = yield* HostProcess.Platform;
+  const path = yield* Path.Path;
+  const executable = yield* HostProcess.ExecutablePath;
+  if (!path.isAbsolute(executable)) return undefined;
+  const command = (launcher: readonly string[], prefix = platform === "win32" ? "& " : "") =>
+    prefix +
+    [...launcher, "triage", "--base-dir", baseDir]
+      .map((word) => hostShellWord(platform, word))
+      .join(" ");
+  if (yield* HostProcess.IsExecutable) return command([executable]);
+  const entry = (yield* HostProcess.Arguments)[1];
+  if (
+    !entry ||
+    !path.isAbsolute(entry) ||
+    !/^(?:bin\.(?:ts|m?js)|t3\.mjs)$/.test(path.basename(entry))
+  )
+    return undefined;
+  if ((yield* HostProcess.Environment).ELECTRON_RUN_AS_NODE !== "1")
+    return command([executable, entry]);
+  const launcher = yield* resolveInstallLauncher;
+  if (Option.isSome(launcher) && path.isAbsolute(launcher.value)) return command([launcher.value]);
+  return platform === "win32" ? undefined : command([executable, entry], "ELECTRON_RUN_AS_NODE=1 ");
+});
+
+const resolveBundledElectronInvocation = Effect.gen(function* () {
+  const env = yield* HostProcess.Environment;
+  if (env.ELECTRON_RUN_AS_NODE !== "1") return undefined;
+  if (yield* HostProcess.IsExecutable) return undefined;
+  const path = yield* Path.Path;
+  const executable = yield* HostProcess.ExecutablePath;
+  const entry = (yield* HostProcess.Arguments)[1];
+  if (
+    !path.isAbsolute(executable) ||
+    !entry ||
+    !path.isAbsolute(entry) ||
+    !/^(?:bin\.(?:ts|m?js)|t3\.mjs)$/.test(path.basename(entry))
+  ) {
+    return undefined;
+  }
+  return { executable, entry } as const;
+});
+
 /**
  * Uses this install's `t3` on PATH, the originating runner, or its absolute launcher path.
  * Arguments are quoted for POSIX shells or PowerShell on Windows.
@@ -190,6 +237,7 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
     [prefix.trimEnd(), ...args.map((arg) => hostShellWord(platform, arg))].join(" ");
   const command = yield* resolveCliCommand(subcommand);
   if (command !== `t3 ${subcommand}`) return { command: withArgs(command), launcher: false };
+  const electronBundled = yield* resolveBundledElectronInvocation;
   const onPath = yield* resolveCommandPath("t3");
   if (onPath !== null) {
     const shim = (yield* HostProcess.Environment).T3CODE_CLI_PATH?.trim();
@@ -205,7 +253,11 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
             ),
           )
         : null;
-    if (own === null || own === (yield* real(onPath))) {
+    const pathMatchesThisInstall =
+      electronBundled !== undefined
+        ? own !== null && own === (yield* real(onPath))
+        : own === null || own === (yield* real(onPath));
+    if (pathMatchesThisInstall) {
       const path = yield* Path.Path;
       const searchPath = (yield* HostProcess.Environment).PATH ?? "";
       // With an empty or relative PATH entry, plain `t3` depends on the directory it runs from.
@@ -222,11 +274,21 @@ export const resolveHostCliCommand = Effect.fn("invocation.resolveHostCliCommand
     }
   }
   const launcher = yield* resolveInstallLauncher;
-  if (Option.isNone(launcher)) return { command: withArgs(command), launcher: false };
-  // PowerShell runs a quoted path only through the call operator.
-  const quoted = hostShellWord(platform, launcher.value);
-  const call = platform === "win32" ? `& ${quoted}` : quoted;
-  return { command: withArgs(`${call} ${subcommand}`), launcher: true };
+  if (Option.isSome(launcher)) {
+    // PowerShell runs a quoted path only through the call operator.
+    const quoted = hostShellWord(platform, launcher.value);
+    const call = platform === "win32" ? `& ${quoted}` : quoted;
+    return { command: withArgs(`${call} ${subcommand}`), launcher: true };
+  }
+  if (electronBundled !== undefined) {
+    const bundledCall = `${hostShellWord(platform, electronBundled.executable)} ${hostShellWord(platform, electronBundled.entry)}`;
+    const prefix =
+      platform === "win32"
+        ? `$env:ELECTRON_RUN_AS_NODE='1'; & ${bundledCall}`
+        : `ELECTRON_RUN_AS_NODE=1 ${bundledCall}`;
+    return { command: withArgs(`${prefix} ${subcommand}`), launcher: true };
+  }
+  return { command: withArgs(command), launcher: false };
 });
 
 /** A hint's command, run against the caller's `--base-dir` when one was given. */
@@ -255,7 +317,12 @@ export const resolveRootCliCommand = Effect.fn("invocation.resolveRootCliCommand
     executablePath.startsWith(`${directory}/`),
   );
   const { command, launcher } = yield* resolveHostCliCommand(subcommand, args, systemNode);
-  return launcher || systemNode ? `sudo ${command}` : `sudo env "PATH=$PATH" ${command}`;
+  if (launcher) {
+    return command.startsWith("ELECTRON_RUN_AS_NODE=1 ")
+      ? `sudo env ${command}`
+      : `sudo ${command}`;
+  }
+  return systemNode ? `sudo ${command}` : `sudo env "PATH=$PATH" ${command}`;
 });
 
 const ROOT_PATH_DIRECTORIES = [
