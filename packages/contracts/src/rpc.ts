@@ -69,9 +69,11 @@ import {
   NonNegativeInt,
   ProjectId,
   ThreadId,
+  ThreadMonitorId,
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
+import { ThreadMonitorError, ThreadMonitorSummaryList } from "./threadMonitor.ts";
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -706,6 +708,9 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+
+  threadMonitorsSubscribe: "threadMonitors.subscribe",
+  threadMonitorsCancel: "threadMonitors.cancel",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2569,6 +2574,19 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsThreadMonitorsSubscribeRpc = Rpc.make(WS_METHODS.threadMonitorsSubscribe, {
+  payload: Schema.Struct({ threadId: ThreadId }),
+  success: ThreadMonitorSummaryList,
+  error: Schema.Union([ThreadMonitorError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsThreadMonitorsCancelRpc = Rpc.make(WS_METHODS.threadMonitorsCancel, {
+  payload: Schema.Struct({ threadId: ThreadId, monitorId: ThreadMonitorId }),
+  success: Schema.Void,
+  error: Schema.Union([ThreadMonitorError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2770,6 +2788,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsThreadMonitorsSubscribeRpc,
+  WsThreadMonitorsCancelRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
