@@ -1,4 +1,6 @@
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts";
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -43,9 +45,14 @@ import {
   decodeServiceUnit,
   disabledServiceTask,
   encodeServiceTask,
+  parseVerifiedLaunchdPlist,
+  parseVerifiedWindowsTaskLauncherArgs,
+  serviceTaskExecActionOf,
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf as bootServiceBaseDirOf,
   serviceUnitEnvironmentValueOf,
+  serviceUnitProgramOf as bootServiceProgramOf,
+  parseLegacyServiceState,
   parseServiceState,
   serviceStateActiveVersion,
   serviceStateHasPendingUpdate,
@@ -65,6 +72,8 @@ export const BOOT_SERVICE_UNIT_FILE = `${BOOT_SERVICE_NAME}.service`;
 export const BOOT_SERVICE_LAUNCHD_LABEL = "com.t3tools.t3code.service";
 export const BOOT_SERVICE_PLIST_FILE = `${BOOT_SERVICE_LAUNCHD_LABEL}.plist`;
 export const BOOT_SERVICE_LOG_FILE = "boot-service.log";
+const BOOT_SERVICE_PROTECT_DROP_IN_FILE = "90-t3code-protect.conf";
+const BOOT_SERVICE_PROTECT_DROP_IN_CONTENTS = "[Service]\nOOMScoreAdjust=-900";
 /** `schtasks /Query /HRESULT` exits with this when the task is not registered. */
 const WINDOWS_TASK_NOT_FOUND = 0x80070002;
 /** Task Scheduler keeps its own copy; this one lets status and repair read the task back. */
@@ -758,7 +767,17 @@ export class BootServiceBaseDirUnsupportedError extends Schema.TaggedError<BootS
   }
 }
 
+export class BootServiceForkUpdateRefusedError extends Schema.TaggedError<BootServiceForkUpdateRefusedError>()(
+  "BootServiceForkUpdateRefusedError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export type BootServiceError =
+  | BootServiceForkUpdateRefusedError
   | BootServiceUnsupportedError
   | BootServiceBaseDirUnsupportedError
   | BootServiceOtherBaseDirError
@@ -1065,12 +1084,270 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     };
     return { manager, unitPath, plan };
   };
-  let systemdUnitDir = platform === "linux" ? yield* readSystemdUnitDirectory(runner) : undefined;
-  let { manager: detectedManager, unitPath, plan } = resolveTarget(systemdUnitDir);
+  let systemdUnitDir: string | undefined;
+  let { manager: detectedManager, unitPath, plan } = resolveTarget(undefined);
+  const discoverManager = yield* Effect.cached(
+    Effect.gen(function* () {
+      if (platform !== "linux") return;
+      systemdUnitDir = yield* readSystemdUnitDirectory(runner);
+      ({ manager: detectedManager, unitPath, plan } = resolveTarget(systemdUnitDir));
+    }),
+  );
   const statePath = path.join(input.baseDir, "runtime", SERVICE_STATE_FILE);
   const restartPendingPath = path.join(input.baseDir, "runtime", SERVICE_RESTART_PENDING_FILE);
   const isThisHome = (dir: string) =>
     Effect.zipWith(canonicalPath(dir), canonicalPath(input.baseDir), (a, b) => a === b);
+  const checkPendingUpdate = Effect.fn("cloud.boot_service.check_pending_update")(
+    function* () {
+      if (!(yield* fs.exists(statePath))) return;
+      const text = yield* fs.readFileString(statePath);
+      if (!serviceStateHasPendingUpdate(text)) return;
+      const reason = forkBuildUpdateBlockReason();
+      if (reason !== undefined) return yield* new BootServiceForkUpdateRefusedError({ reason });
+    },
+    Effect.mapError((cause) =>
+      cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
+    ),
+  );
+  const verifyForkRuntime = Effect.fn("cloud.boot_service.verify_fork_runtime")(function* (
+    program: string,
+    expectedVersion?: string,
+  ) {
+    if (forkBuildIdentity === undefined) return;
+    const result = yield* probe(program, ["__ssh-fork-identity"]);
+    const expectedPrefix = `${forkBuildIdentity.repository} ${forkBuildIdentity.channel} `;
+    const output =
+      Option.isSome(result) && result.value.code === 0 ? result.value.stdout.trim() : "";
+    const matches =
+      expectedVersion === undefined
+        ? output.startsWith(expectedPrefix)
+        : output === `${expectedPrefix}${expectedVersion}`;
+    if (!matches) {
+      return yield* new BootServiceForkUpdateRefusedError({
+        reason:
+          "Refusing to start a background service whose runtime is not verified as this fork build. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly.",
+      });
+    }
+  });
+  const isVerifiedProtectDropIn = Effect.fn("cloud.boot_service.is_verified_protect_drop_in")(
+    function* (dropInPath: string) {
+      const expectedPath = path.join(`${unitPath}.d`, BOOT_SERVICE_PROTECT_DROP_IN_FILE);
+      if ((yield* canonicalPath(dropInPath)) !== (yield* canonicalPath(expectedPath))) {
+        return false;
+      }
+      const contents = yield* fs.readFileString(dropInPath).pipe(Effect.option);
+      return (
+        Option.isSome(contents) &&
+        contents.value.replaceAll("\r\n", "\n").trim() === BOOT_SERVICE_PROTECT_DROP_IN_CONTENTS
+      );
+    },
+  );
+  const verifyForkUnit = Effect.fn("cloud.boot_service.verify_fork_unit")(
+    function* (
+      unit: string,
+      managerKind: BootServiceManager["kind"],
+      options?: { readonly reloadSystemd?: boolean },
+    ) {
+      if (forkBuildIdentity === undefined) return;
+      yield* checkPendingUpdate();
+      let program: string | undefined;
+      let verifiedWindowsTask:
+        | {
+            readonly savedAction: NonNullable<ReturnType<typeof serviceTaskExecActionOf>>;
+            readonly expectedConhost: string;
+          }
+        | undefined;
+      if (managerKind === "launchd") {
+        const verifiedPlist = parseVerifiedLaunchdPlist(unit);
+        if (verifiedPlist === undefined || !(yield* isThisHome(verifiedPlist.baseDir))) {
+          return yield* new BootServiceForkUpdateRefusedError({
+            reason:
+              "Refusing to start a launchd agent whose plist executable or arguments cannot be verified as this fork build. Uninstall the inherited service with `t3 service uninstall`.",
+          });
+        }
+        program = verifiedPlist.program;
+      } else if (managerKind === "schtasks") {
+        const savedAction = serviceTaskExecActionOf(unit);
+        const expectedConhost = path.join(windowsSession.systemRoot, "System32", "conhost.exe");
+        const parsedArgs =
+          savedAction === undefined
+            ? undefined
+            : parseVerifiedWindowsTaskLauncherArgs(savedAction.arguments);
+        if (
+          savedAction === undefined ||
+          parsedArgs === undefined ||
+          savedAction.command.toLowerCase() !== expectedConhost.toLowerCase() ||
+          !(yield* isThisHome(parsedArgs.baseDir))
+        ) {
+          return yield* new BootServiceForkUpdateRefusedError({
+            reason:
+              "Refusing to start a Windows scheduled task whose registered action cannot be verified as this fork build. Uninstall the inherited service with `t3 service uninstall`.",
+          });
+        }
+        program = parsedArgs.program;
+        verifiedWindowsTask = { savedAction, expectedConhost };
+      } else {
+        program = /^\uFEFF?\s*</.test(unit) ? undefined : bootServiceProgramOf(unit);
+      }
+      if (program === undefined) {
+        return yield* new BootServiceForkUpdateRefusedError({
+          reason:
+            "Refusing to start a background service whose runtime cannot be verified as this fork build. Uninstall the inherited service with `t3 service uninstall`.",
+        });
+      }
+      yield* verifyForkRuntime(program);
+      if (!(yield* fs.exists(statePath))) {
+        return yield* new BootServiceForkUpdateRefusedError({
+          reason:
+            "Refusing to start a background service without a verified fork service state. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly.",
+        });
+      }
+      const text = yield* fs.readFileString(statePath);
+      const activeVersion = (parseServiceState(text) ?? parseLegacyServiceState(text))
+        ?.activeVersion;
+      if (activeVersion === undefined) {
+        return yield* new BootServiceForkUpdateRefusedError({
+          reason:
+            "Refusing to start a background service without a verified active fork version. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly.",
+        });
+      }
+      const activeRuntime = pinnedRuntimePaths(path, input.baseDir, activeVersion, platform);
+      const activeProgram = activeRuntime.entryPath;
+      const activeSentinel = yield* fs
+        .readFileString(activeRuntime.sentinelPath)
+        .pipe(Effect.option);
+      if (
+        !(yield* fs.exists(activeProgram)) ||
+        Option.isNone(activeSentinel) ||
+        activeSentinel.value.trim() !== activeVersion
+      ) {
+        return yield* new BootServiceForkUpdateRefusedError({
+          reason:
+            "Refusing to start a background service whose selected fork runtime is missing or incomplete. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly.",
+        });
+      }
+      yield* verifyForkRuntime(activeProgram, activeVersion);
+      if (managerKind === "systemd") {
+        const dropInDir = `${unitPath}.d`;
+        const diskDropIns = yield* fs
+          .readDirectory(dropInDir)
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+        for (const entry of diskDropIns) {
+          if (!entry.endsWith(".conf")) continue;
+          if (!(yield* isVerifiedProtectDropIn(path.join(dropInDir, entry)))) {
+            return yield* new BootServiceForkUpdateRefusedError({
+              reason:
+                "Refusing to start a systemd service with unverified drop-in overrides on a fork build. Remove the drop-ins or uninstall the service with `t3 service uninstall`.",
+            });
+          }
+        }
+        if (options?.reloadSystemd === true) {
+          const reloaded = yield* probe("systemctl", ["--user", "daemon-reload"]);
+          if (Option.isNone(reloaded) || reloaded.value.code !== 0) {
+            return yield* new BootServiceForkUpdateRefusedError({
+              reason:
+                "Refusing to start a systemd service whose unit definitions could not be reloaded for fork verification. Uninstall the inherited service with `t3 service uninstall`.",
+            });
+          }
+        }
+        const shown = yield* probe("systemctl", [
+          "--user",
+          "show",
+          "--property=FragmentPath,DropInPaths,ExecStart,ExecStartPre,ExecStartPost,ExecReload,ExecStop,ExecStopPost,ExecCondition,NeedDaemonReload",
+          BOOT_SERVICE_UNIT_FILE,
+        ]);
+        if (Option.isNone(shown) || shown.value.code !== 0) {
+          return yield* new BootServiceForkUpdateRefusedError({
+            reason:
+              "Refusing to start a systemd service whose effective unit definition cannot be verified as this fork build. Uninstall the inherited service with `t3 service uninstall`.",
+          });
+        }
+        const lines = shown.value.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
+        const needReloadValues = lines
+          .filter((line) => line.startsWith("NeedDaemonReload="))
+          .map((line) => line.slice("NeedDaemonReload=".length).trim());
+        const fragmentPaths = lines
+          .filter((line) => line.startsWith("FragmentPath="))
+          .map((line) => line.slice("FragmentPath=".length).trim());
+        const dropInPaths = lines
+          .filter((line) => line.startsWith("DropInPaths="))
+          .map((line) => line.slice("DropInPaths=".length).trim())
+          .filter((value) => value.length > 0);
+        const execStarts = lines
+          .filter((line) => line.startsWith("ExecStart="))
+          .map((line) => line.slice("ExecStart=".length).trim())
+          .filter((value) => value.length > 0);
+        const unexpectedHooks = lines.filter((line) =>
+          /^(?:ExecStartPre|ExecStartPost|ExecReload|ExecStop|ExecStopPost|ExecCondition)=.+/.test(
+            line,
+          ),
+        );
+        const execPath =
+          execStarts.length === 1
+            ? /^\{\s*path=([^;]+?)\s*;/.exec(execStarts[0]!)?.[1]?.trim()
+            : undefined;
+        const execArgv =
+          execStarts.length === 1
+            ? /;\s*argv\[\]=([^;]+?)\s*;/.exec(execStarts[0]!)?.[1]?.trim()
+            : undefined;
+        const needsReload = needReloadValues.length !== 1 || needReloadValues[0] !== "no";
+        const fragmentMatches =
+          fragmentPaths.length === 1 && fragmentPaths[0]!.length > 0
+            ? (yield* canonicalPath(fragmentPaths[0]!)) === (yield* canonicalPath(unitPath))
+            : false;
+        const dropInsVerified =
+          dropInPaths.length === 0 ||
+          (dropInPaths.length === 1 && (yield* isVerifiedProtectDropIn(dropInPaths[0]!)));
+        const execMatches =
+          execPath !== undefined &&
+          execArgv === `${execPath} __service-launcher` &&
+          (yield* canonicalPath(execPath)) === (yield* canonicalPath(program));
+        if (
+          needsReload ||
+          !fragmentMatches ||
+          !dropInsVerified ||
+          !execMatches ||
+          unexpectedHooks.length > 0
+        ) {
+          return yield* new BootServiceForkUpdateRefusedError({
+            reason:
+              "Refusing to start a systemd service whose effective ExecStart or unit definition differs from the verified fork unit. Uninstall the inherited service with `t3 service uninstall`.",
+          });
+        }
+      }
+      if (managerKind === "schtasks" && verifiedWindowsTask !== undefined) {
+        const registered = yield* probe(schtasks, [
+          "/Query",
+          "/TN",
+          windowsSession.taskName,
+          "/XML",
+        ]);
+        const registeredXml =
+          Option.isSome(registered) && registered.value.code === 0
+            ? registered.value.stdout
+            : undefined;
+        const registeredAction =
+          registeredXml === undefined ? undefined : serviceTaskExecActionOf(registeredXml);
+        if (
+          registeredAction === undefined ||
+          registeredAction.command.toLowerCase() !==
+            verifiedWindowsTask.expectedConhost.toLowerCase() ||
+          registeredAction.arguments !== verifiedWindowsTask.savedAction.arguments
+        ) {
+          return yield* new BootServiceForkUpdateRefusedError({
+            reason:
+              "Refusing to start a Windows scheduled task whose registered action cannot be verified as this fork build. Uninstall the inherited service with `t3 service uninstall`.",
+          });
+        }
+      }
+    },
+    Effect.mapError((cause) =>
+      cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
+    ),
+  );
   const otherBaseDirOf = (unit: string) => {
     const installedBaseDir = bootServiceBaseDirOf(unit);
     return installedBaseDir === undefined
@@ -1103,11 +1380,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       installBinDir || serviceUnitEnvironmentValueOf(unit, "T3CODE_INSTALL_BIN_DIR");
     return effectiveInstallBinDir ? { ...plan, installBinDir: effectiveInstallBinDir } : plan;
   };
-  const requireManager = Effect.suspend(() =>
-    detectedManager === undefined
-      ? new BootServiceUnsupportedError({ platform })
-      : Effect.succeed(detectedManager),
-  );
+  const requireManager = Effect.gen(function* () {
+    yield* discoverManager;
+    if (detectedManager === undefined) return yield* new BootServiceUnsupportedError({ platform });
+    return detectedManager;
+  });
 
   const logFailure = (error: { readonly message: string }) =>
     DateTime.now.pipe(
@@ -1320,6 +1597,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     readonly allowDowngrade?: boolean;
     readonly start?: boolean;
   }) {
+    const forkReason = forkBuildUpdateBlockReason();
+    if (forkReason !== undefined)
+      return yield* new BootServiceForkUpdateRefusedError({ reason: forkReason });
     let manager = yield* requireManager;
     if (manager.kind === "systemd" && systemdUnsafeValue(plan)) {
       return yield* new BootServiceBaseDirUnsupportedError({ baseDir: input.baseDir });
@@ -1407,6 +1687,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           : new BootServiceInstallError({ cause: error }),
       ),
     );
+    const handoffReason = forkBuildUpdateBlockReason();
+    if (handoffReason !== undefined)
+      return yield* new BootServiceForkUpdateRefusedError({ reason: handoffReason });
     const installed = yield* fs
       .exists(unitPath)
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
@@ -1564,14 +1847,33 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     if (installedBaseDir === undefined || !(yield* isThisHome(installedBaseDir))) {
       return "skipped" as const;
     }
-    // Writes no state, and the launcher lets an update transition in flight
-    // finish before the queued stop tears it down.
+    yield* verifyForkUnit(unit.value, manager.kind, { reloadSystemd: true });
+    // verifyForkUnit already ran daemon-reload before inspecting the loaded systemd unit.
+    const withoutSystemdReload = (steps: ReadonlyArray<BootServiceStep>) =>
+      forkBuildIdentity !== undefined && manager.kind === "systemd"
+        ? steps.flatMap((step) => {
+            if (!("command" in step) || step.command !== "systemctl") return [step];
+            if (step.args.includes("daemon-reload")) return [];
+            if (step.args[1] === "enable" && !step.args.includes("--no-reload")) {
+              return [
+                {
+                  ...step,
+                  args: [step.args[0]!, "enable", "--no-reload", ...step.args.slice(2)],
+                },
+              ];
+            }
+            return [step];
+          })
+        : steps;
     if (runningInsideService && manager.handoff !== undefined) {
-      yield* handOffRestart(manager.handoff);
+      yield* handOffRestart({
+        ...manager.handoff,
+        prepare: withoutSystemdReload(manager.handoff.prepare),
+      });
       return "queued" as const;
     }
     yield* stopForRestart(manager.stop);
-    yield* runSteps(manager.activate).pipe(
+    yield* runSteps(withoutSystemdReload(manager.activate)).pipe(
       Effect.tapError(() => runSteps(manager.restart).pipe(Effect.ignore)),
     );
     yield* fs.remove(restartPendingPath, { force: true });
@@ -1586,6 +1888,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const withStopped = Effect.fn("cloud.boot_service.with_stopped")(function* <A, E, R>(
     operation: Effect.Effect<A, E, R>,
   ): Effect.fn.Return<A, E | BootServiceError, R> {
+    yield* discoverManager;
     if (detectedManager === undefined) return yield* operation;
     const manager = detectedManager;
     const unit = yield* readUnit().pipe(Effect.option);
@@ -1594,6 +1897,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     if (installedBaseDir === undefined || !(yield* isThisHome(installedBaseDir))) {
       return yield* operation;
     }
+    yield* verifyForkUnit(unit.value, manager.kind);
     // `is-active` misses crash-looping systemd units; launchd can be loaded without a pid.
     // Always stop; restore only if previously active, enabled, or loaded,
     // so disabled crash loops stay stopped.
@@ -1651,6 +1955,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   }).pipe(Effect.withSpan("cloud.boot_service.uninstall"));
 
   const status: BootService["Service"]["status"] = Effect.gen(function* () {
+    yield* discoverManager;
     const manager = detectedManager;
     if (manager === undefined) {
       return { supported: false, installed: false, current: false, unitPath, logPath };

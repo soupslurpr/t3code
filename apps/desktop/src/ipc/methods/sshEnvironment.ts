@@ -34,6 +34,7 @@ import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import * as SshOnboardingClaims from "../SshOnboardingClaims.ts";
 import * as DesktopSshEnvironment from "../../ssh/DesktopSshEnvironment.ts";
+import * as UserDesktopIdentity from "../../computer/UserDesktopIdentity.ts";
 import * as DesktopSshPasswordPrompts from "../../ssh/DesktopSshPasswordPrompts.ts";
 
 const DesktopSshEnvironmentRequestOperation = Schema.Literals([
@@ -144,7 +145,10 @@ export const ensureSshEnvironment = DesktopIpc.makeIpcMethod({
       options?.claimTunnel === true && renderer !== undefined
         ? SshOnboardingClaims.watchDocument(renderer)
         : undefined;
-    return yield* sshEnvironment.ensureEnvironment(target, options).pipe(
+    const userDesktopId = options?.issuePairingToken
+      ? (yield* UserDesktopIdentity.UserDesktopIdentity).registration.desktopId
+      : undefined;
+    return yield* sshEnvironment.ensureEnvironment(target, { ...options, userDesktopId }).pipe(
       Effect.tap((bootstrap) => {
         const token = bootstrap.tunnelClaim;
         if (token === undefined) return Effect.void;

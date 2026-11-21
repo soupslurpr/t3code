@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Tests use Node's glob matcher to verify electron-builder exclusions.
+import { linuxPtyExclusions } from "./lib/linux-computer-resources.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
@@ -27,6 +28,8 @@ import {
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  StaleDesktopBuildInputError,
+  verifyForkServerBundleIdentity,
   resolveMergedStageDependencies,
   stageWslRuntimeArchive,
   validateLinuxPackagedPayload,
@@ -889,6 +892,41 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
+  it.effect(
+    "prefers a target-matched Linux PTY prebuild over an addon compiled against the host glibc",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped();
+          const binaries = path.join(root, "node_modules/node-pty/prebuilds/linux-x64");
+          yield* fs.makeDirectory(binaries, { recursive: true });
+          yield* fs.writeFileString(path.join(binaries, "pty.node"), "target prebuild");
+          const prebuildExclusions = yield* linuxPtyExclusions(root, "x64");
+          const config = yield* createBuildConfig(
+            "linux",
+            "AppImage",
+            "1.2.3",
+            false,
+            false,
+            undefined,
+            undefined,
+            false,
+            "x64",
+            prebuildExclusions,
+          );
+          assert.includeMembers(config.files as string[], [
+            "!**/node_modules/node-pty/build/**/*",
+            "!apps/desktop/prod-resources/agent-desktop/**/*",
+            "!apps/desktop/prod-resources/desktop-native/**/*",
+          ]);
+          assert.notNestedProperty(config, "linux.files");
+          assert.deepEqual(yield* linuxPtyExclusions(root, "arm64"), []);
+        }),
+      ),
+  );
+
   it("derives macOS passkey signing configuration from the Clerk publishable key", () => {
     const configuration = resolveMacPasskeySigningConfiguration({
       T3CODE_APPLE_TEAM_ID: "abc1234567",
@@ -1062,3 +1100,84 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 });
+
+it.effect("verifies prebuilt server bundle identity matches expected fork commit and version", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-bundle-id-" });
+    const commitA = "a".repeat(40);
+    const commitB = "b".repeat(40);
+    const serverEntryPath = path.join(root, "bin.mjs");
+    yield* fs.writeFileString(
+      serverEntryPath,
+      [
+        `if (process.argv[2] !== "__ssh-fork-identity" || process.argv[3] !== ${JSON.stringify(commitA)}) {`,
+        "  process.exit(1);",
+        "}",
+        'process.stdout.write("https://github.com/soupslurpr/t3code soupslurpr 1.2.3\\n");',
+        "",
+      ].join("\n"),
+    );
+
+    const stale = yield* verifyForkServerBundleIdentity({
+      serverEntryPath,
+      appVersion: "1.2.3",
+      commitHash: commitB,
+    }).pipe(Effect.flip);
+    assert.instanceOf(stale, StaleDesktopBuildInputError);
+
+    const desktopBuildInfoPath = path.join(root, "desktop-build-info.json");
+    const webBuildInfoPath = path.join(root, "web-build-info.json");
+    yield* fs.writeFileString(
+      desktopBuildInfoPath,
+      JSON.stringify({ version: "1.2.3", commitHash: commitB }),
+    );
+    yield* fs.writeFileString(
+      webBuildInfoPath,
+      JSON.stringify({ version: "1.2.3", commitHash: commitA }),
+    );
+    const staleDesktop = yield* verifyForkServerBundleIdentity({
+      serverEntryPath,
+      desktopBuildInfoPath,
+      webBuildInfoPath,
+      appVersion: "1.2.3",
+      commitHash: commitA,
+    }).pipe(Effect.flip);
+    assert.instanceOf(staleDesktop, StaleDesktopBuildInputError);
+
+    yield* fs.writeFileString(
+      desktopBuildInfoPath,
+      JSON.stringify({ version: "1.2.3", commitHash: commitA }),
+    );
+    yield* verifyForkServerBundleIdentity({
+      serverEntryPath,
+      desktopBuildInfoPath,
+      webBuildInfoPath,
+      appVersion: "1.2.3",
+      commitHash: commitA,
+    });
+
+    // When T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true (PR preview signing jobs), never execute serverEntryPath.
+    const markerPath = path.join(root, "executed-untrusted");
+    const untrustedEntryPath = path.join(root, "untrusted-bin.mjs");
+    yield* fs.writeFileString(
+      untrustedEntryPath,
+      `import * as fs from "node:fs"; fs.writeFileSync(${JSON.stringify(markerPath)}, "ran"); process.exit(1);\n`,
+    );
+    yield* verifyForkServerBundleIdentity({
+      serverEntryPath: untrustedEntryPath,
+      desktopBuildInfoPath,
+      webBuildInfoPath,
+      appVersion: "1.2.3",
+      commitHash: commitB,
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ T3CODE_DESKTOP_UNTRUSTED_BUNDLE: "true" }),
+        ),
+      ),
+    );
+    assert.isFalse(yield* fs.exists(markerPath));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

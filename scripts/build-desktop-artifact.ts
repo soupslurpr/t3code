@@ -16,9 +16,15 @@ import {
 } from "@electron/asar";
 
 import { fromYaml } from "@t3tools/shared/schemaYaml";
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import { stageNativeNotices } from "./lib/desktop-native-notices.ts";
+import {
+  linuxPtyExclusions,
+  verifyLinuxComputerResources,
+} from "./lib/linux-computer-resources.ts";
 import { stageDesktopNative } from "./lib/stage-desktop-native.ts";
 import rootPackageJson from "../package.json" with { type: "json" };
 import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
@@ -44,7 +50,7 @@ import {
 import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
-import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
+import { resolveSourceClean, resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -663,6 +669,97 @@ export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDes
   }
 }
 
+export class StaleDesktopBuildInputError extends Schema.TaggedError<StaleDesktopBuildInputError>()(
+  "StaleDesktopBuildInputError",
+  {
+    artifactPath: Schema.String,
+    expectedIdentity: Schema.String,
+    commitHash: Schema.String,
+    detail: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Server bundle at ${this.artifactPath} does not match expected fork build "${this.expectedIdentity}" at ${this.commitHash} (${this.detail}). Run 'vp run build:desktop' first.`;
+  }
+}
+
+const BundleBuildInfoSchema = Schema.fromJsonString(
+  Schema.Struct({
+    version: Schema.String,
+    commitHash: Schema.NullOr(Schema.String),
+    clean: Schema.optional(Schema.Boolean),
+  }),
+);
+
+export const verifyForkServerBundleIdentity = Effect.fn("verifyForkServerBundleIdentity")(
+  function* (input: {
+    readonly serverEntryPath: string;
+    readonly serverBuildInfoPath?: string;
+    readonly desktopBuildInfoPath?: string;
+    readonly webBuildInfoPath?: string;
+    readonly appVersion: string;
+    readonly commitHash: string;
+  }) {
+    if (forkBuildIdentity === undefined || !/^[0-9a-f]{40}$/i.test(input.commitHash)) return;
+    // A PR preview's bundle is untrusted and this job may hold signing secrets, so never run it.
+    if (yield* Config.Boolean("T3CODE_DESKTOP_UNTRUSTED_BUNDLE").pipe(Config.withDefault(false))) {
+      yield* Effect.log(
+        "[desktop-artifact] Skipped fork bundle identity check for an untrusted bundle.",
+      );
+      return;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const expectedIdentity = `${forkBuildIdentity.repository} ${forkBuildIdentity.channel} ${input.appVersion}`;
+    const result = yield* spawnAndCollectOutput(
+      ChildProcess.make(
+        process.execPath,
+        [input.serverEntryPath, "__ssh-fork-identity", input.commitHash],
+        { cwd: path.dirname(input.serverEntryPath) },
+      ),
+    ).pipe(
+      Effect.orElseSucceed(() => ({
+        stdout: "",
+        stderr: "failed to spawn identity probe",
+        exitCode: 1,
+      })),
+    );
+    const actual = result.stdout.trim();
+    if (result.exitCode !== 0 || actual !== expectedIdentity) {
+      return yield* new StaleDesktopBuildInputError({
+        artifactPath: input.serverEntryPath,
+        expectedIdentity,
+        commitHash: input.commitHash,
+        detail: `exit=${result.exitCode}, output="${actual}"`,
+      });
+    }
+    for (const stampPath of [
+      input.serverBuildInfoPath,
+      input.desktopBuildInfoPath,
+      input.webBuildInfoPath,
+    ]) {
+      if (stampPath === undefined) continue;
+      const parsed = yield* fs
+        .readFileString(stampPath)
+        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(BundleBuildInfoSchema)), Effect.option);
+      if (
+        Option.isNone(parsed) ||
+        parsed.value.version !== input.appVersion ||
+        parsed.value.commitHash !== input.commitHash
+      ) {
+        return yield* new StaleDesktopBuildInputError({
+          artifactPath: stampPath,
+          expectedIdentity,
+          commitHash: input.commitHash,
+          detail: Option.isNone(parsed)
+            ? "missing or unreadable build-info.json"
+            : `version="${parsed.value.version}", commitHash="${String(parsed.value.commitHash)}"`,
+        });
+      }
+    }
+  },
+);
+
 export class MacProvisioningProfileNotFoundError extends Schema.TaggedError<MacProvisioningProfileNotFoundError>()(
   "MacProvisioningProfileNotFoundError",
   {
@@ -867,7 +964,7 @@ const spawnAndCollectOutput = Effect.fn("spawnAndCollectOutput")(function* (
 
 const resolveGitCommitHash = Effect.fn("resolveGitCommitHash")(function* (repoRoot: string) {
   const result = yield* spawnAndCollectOutput(
-    ChildProcess.make("git", ["rev-parse", "--short=12", "HEAD"], {
+    ChildProcess.make("git", ["rev-parse", "HEAD"], {
       cwd: repoRoot,
     }),
   ).pipe(
@@ -882,7 +979,7 @@ const resolveGitCommitHash = Effect.fn("resolveGitCommitHash")(function* (repoRo
     return "unknown";
   }
   const hash = result.stdout.trim();
-  if (!/^[0-9a-f]{7,40}$/i.test(hash)) {
+  if (!/^[0-9a-f]{40}$/i.test(hash)) {
     return "unknown";
   }
   return hash.toLowerCase();
@@ -996,6 +1093,12 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!**/*.d.cts",
   "!apps/desktop/resources/browser-secret",
   "!apps/desktop/resources/browser-secret/**/*",
+  ...["resources", "prod-resources"].flatMap((dir) =>
+    ["desktop-native", "agent-desktop", "resource-monitor"].flatMap((name) => [
+      `!apps/desktop/${dir}/${name}`,
+      `!apps/desktop/${dir}/${name}/**/*`,
+    ]),
+  ),
   "!apps/desktop/prod-resources/browser-secret",
   "!apps/desktop/prod-resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/apple-speech",
@@ -1012,7 +1115,6 @@ export const MAC_FILE_EXCLUSIONS = [
   "!**/node_modules/node-pty/prebuilds/win32-*/**/*",
   "!**/node_modules/node-pty/third_party/conpty/**/*",
 ] as const;
-// Linux builds node-pty from source; its prebuilds target other platforms.
 export const LINUX_FILE_EXCLUSIONS = [
   ...MAC_FILE_EXCLUSIONS,
   "!**/node_modules/node-pty/prebuilds/darwin-*/**/*",
@@ -1105,8 +1207,8 @@ export const DESKTOP_EXTRA_RESOURCES = [
   },
 ] as const;
 export const LINUX_CAPTURE_EXTRA_RESOURCES = [
-  { from: "apps/desktop/resources/agent-desktop", to: "agent-desktop" },
-  { from: "apps/desktop/resources/desktop-native", to: "desktop-native" },
+  { from: "apps/desktop/prod-resources/agent-desktop", to: "agent-desktop" },
+  { from: "apps/desktop/prod-resources/desktop-native", to: "desktop-native" },
   {
     from: "apps/desktop/prod-resources/hyprland-capture",
     to: "hyprland-capture",
@@ -1870,13 +1972,17 @@ const buildDesktopBundlesUnlocked = Effect.fn("buildDesktopBundlesUnlocked")(fun
     ),
     () =>
       Effect.gen(function* () {
+        const sourceClean = resolveSourceClean(repoRoot);
         yield* updateReleasePackageVersions(appVersion, { rootDir: repoRoot });
         // The compiler must stop reading the aligned manifests before restoration.
         yield* runCommand(
           ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             cwd: repoRoot,
             shell: spawnCommand.shell,
-            env: { APP_VERSION: appVersion },
+            env: {
+              APP_VERSION: appVersion,
+              T3CODE_BUILD_SOURCE_CLEAN: sourceClean ? "1" : "0",
+            },
             extendEnv: true,
           }),
           { label: "vp run build:desktop", verbose },
@@ -2452,6 +2558,15 @@ export const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* 
     );
   }
 
+  for (const target of rustTargets) {
+    yield* stageNativeNotices(
+      manifestPath,
+      target,
+      ["t3-resource-monitor"],
+      destinationDirectory,
+      rustTargets.length > 1 ? `THIRD-PARTY-NOTICES-${target}.txt` : undefined,
+    );
+  }
   if (input.platform !== "win") {
     yield* fs.chmod(destinationPath, 0o755);
   }
@@ -2830,6 +2945,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  stagedFileExclusions: readonly string[] = [],
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
@@ -2851,6 +2967,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         : platform === "linux"
           ? LINUX_FILE_EXCLUSIONS
           : []),
+      ...stagedFileExclusions,
     ],
     directories: {
       buildResources: "apps/desktop/resources",
@@ -3786,6 +3903,7 @@ export const validateLinuxPackagedPayload = Effect.fn(
         `[desktop-artifact] Skipped the bundle self-check for ${targetArch} on a ${hostArch} host.`,
       );
     }
+    yield* verifyLinuxComputerResources(resourcesDir);
   }
   yield* Effect.log(
     `[desktop-artifact] Validated Linux payload (${String(appDirs.length)} app bundle(s)).`,
@@ -3904,6 +4022,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       });
     }
   }
+  yield* verifyForkServerBundleIdentity({
+    serverEntryPath: path.join(distDirs.serverDist, "bin.mjs"),
+    serverBuildInfoPath: path.join(distDirs.serverDist, "build-info.json"),
+    desktopBuildInfoPath: path.join(distDirs.desktopDist, "build-info.json"),
+    webBuildInfoPath: path.join(distDirs.serverDist, "client/build-info.json"),
+    appVersion,
+    commitHash,
+  });
 
   // Inlined native loaders resolve relative to the bundle and can silently fall back to slower JS; reject them.
   {
@@ -4009,7 +4135,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       repoRoot,
       destination: path.join(stageResourcesDir, "desktop-native"),
       arch: options.arch === "arm64" ? "arm64" : "x64",
-      gnome: true,
     });
     for (const backend of ["kde", "hyprland"] as const)
       yield* stageLinuxCaptureHelper({
@@ -4107,7 +4232,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     options.platform === "win"
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
-  const stagePackageJson: StagePackageJson = {
+  const stagePackageJson: Omit<StagePackageJson, "build"> = {
     name: "t3code",
     version: appVersion,
     buildVersion: appVersion,
@@ -4122,22 +4247,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     homepage: "https://t3.codes",
     author: "T3 Tools",
     main: "apps/desktop/dist-electron/boot.cjs",
-    build: yield* createBuildConfig(
-      options.platform,
-      options.target,
-      appVersion,
-      options.signed,
-      options.mockUpdates,
-      options.mockUpdateServerPort,
-      macPasskeySigning && macEntitlementsPath
-        ? {
-            entitlementsPath: macEntitlementsPath,
-            provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
-          }
-        : undefined,
-      bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
-      options.arch,
-    ),
     dependencies: stageDependencies,
     devDependencies: {
       electron: electronVersion,
@@ -4172,6 +4281,27 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
+  const stagedFileExclusions =
+    options.platform === "linux" ? yield* linuxPtyExclusions(stageAppDir, options.arch) : [];
+  const build = yield* createBuildConfig(
+    options.platform,
+    options.target,
+    appVersion,
+    options.signed,
+    options.mockUpdates,
+    options.mockUpdateServerPort,
+    macPasskeySigning && macEntitlementsPath
+      ? {
+          entitlementsPath: macEntitlementsPath,
+          provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+        }
+      : undefined,
+    bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
+    options.arch,
+    stagedFileExclusions,
+  );
+  const packagedManifest = yield* encodeJsonString({ ...stagePackageJson, build });
+  yield* fs.writeFileString(path.join(stageAppDir, "package.json"), `${packagedManifest}\n`);
   yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
 

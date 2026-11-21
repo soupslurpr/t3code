@@ -1,5 +1,7 @@
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Build config resolves repo paths before Effect runs.
+import * as NodePath from "node:path";
 
 import type { DesktopBridge } from "@t3tools/contracts";
 import { defaultInclude, defineConfig } from "vite-plus";
@@ -7,6 +9,12 @@ import { Rolldown } from "vite-plus/pack";
 
 import { isDesktopRuntimeExternalDependency } from "../../scripts/lib/desktop-external-packages.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
+import {
+  resolveSourceClean,
+  resolveSourceRevision,
+  resolveTaggedSourceVersion,
+} from "../../scripts/lib/tagged-source-version.ts";
+import desktopPkg from "./package.json" with { type: "json" };
 
 const repoEnv = loadRepoEnv();
 const domTests = ["src/preview/PickPreload.test.ts"];
@@ -33,6 +41,31 @@ const publicConfigDefine = {
   __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(clerkPublishableKey ?? ""),
   __T3CODE_BUILD_CONNECT_CONFIG__: JSON.stringify(connectConfig),
 };
+
+const repoRoot = NodePath.join(import.meta.dirname, "../..");
+const desktopBuildVersion =
+  process.env.APP_VERSION?.trim() || resolveTaggedSourceVersion(repoRoot, desktopPkg.version);
+const desktopForkRevision = resolveSourceRevision(import.meta.dirname);
+const desktopSourceClean =
+  process.env.T3CODE_BUILD_SOURCE_CLEAN === "1"
+    ? true
+    : process.env.T3CODE_BUILD_SOURCE_CLEAN === "0"
+      ? false
+      : resolveSourceClean(repoRoot);
+const desktopBuildInfoPlugin = (): Rolldown.Plugin => ({
+  name: "t3code:desktop-build-info",
+  generateBundle() {
+    this.emitFile({
+      type: "asset",
+      fileName: "build-info.json",
+      source: `${JSON.stringify({
+        version: desktopBuildVersion,
+        commitHash: desktopForkRevision,
+        clean: desktopSourceClean,
+      })}\n`,
+    });
+  },
+});
 
 const PAGE_WORLD_MODULE = /[\\/]src[\\/]preview[\\/]PageWorld\.ts$/;
 
@@ -112,6 +145,7 @@ export default defineConfig({
       outputOptions: { codeSplitting: false },
       entry: ["src/main.ts"],
       clean: true,
+      plugins: [desktopBuildInfoPlugin()],
       deps: {
         alwaysBundle: (id) => !id.startsWith("node:") && !isMainProcessExternal(id),
         neverBundle: isMainProcessExternal,
