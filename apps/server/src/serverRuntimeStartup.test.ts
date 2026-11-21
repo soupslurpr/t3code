@@ -29,6 +29,7 @@ import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServerConfig from "./config.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import { ThreadMonitorService } from "./threadMonitor/ThreadMonitorService.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -217,6 +218,7 @@ it.effect.each([
       Layer.mock(GitVcsDriver.GitVcsDriver)({}),
       Layer.mock(GitWorkflowService.GitWorkflowService)({}),
       Layer.mock(AnalyticsService.AnalyticsService)({}),
+      Layer.mock(ThreadMonitorService)({ start: Effect.void }),
       // No provider logins or Connect link, so startup records no owners.
       FileSystem.layerNoop({}),
       Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),

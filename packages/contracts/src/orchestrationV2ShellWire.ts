@@ -98,6 +98,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   hasActionableProposedPlan: { default: false },
   pendingBackgroundTasks: "empty-array",
   runningSubagentCount: "keep",
+  backgroundLiveness: "keep",
   providerInstanceHistory: "empty-array",
   goal: "null",
   itemCount: { default: 0 },

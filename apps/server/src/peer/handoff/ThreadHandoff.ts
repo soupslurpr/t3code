@@ -146,6 +146,9 @@ const refusesArgument = (failure: OrchestratorMcpFailure, name: string) =>
     ?.split(", ")
     .includes(`"${name}"`) === true;
 
+const MONITORS_STILL_ACTIVE =
+  "Active monitors are still waiting on this thread. Cancel them or wait until they finish before moving it.";
+
 const fromRemote = (cause: OrchestratorMcpFailure) =>
   new ThreadHandoffError({
     reason: "failed",
@@ -222,6 +225,20 @@ const make = Effect.gen(function* () {
     issuedAt: 0,
   });
 
+  const dispatchRefusalMessage = (error: {
+    readonly _tag?: string;
+    readonly message: string;
+    readonly cause?: unknown;
+    readonly detail?: string;
+  }) =>
+    error._tag === "OrchestratorCommandPreviouslyRejectedError" &&
+    typeof error.detail === "string" &&
+    error.detail.length > 0
+      ? error.detail
+      : typeof error.cause === "string" && error.cause.length > 0
+        ? error.cause
+        : error.message;
+
   const setHandoff = (
     threadId: ThreadId,
     expected: HandoffState | null,
@@ -230,8 +247,11 @@ const make = Effect.gen(function* () {
     /** The move a clear ends, so clearing a later one is its own command. */
     clearing?: string,
     acceptRequestId?: TurnItemId,
-  ) =>
-    threads
+    expectedHandoffId?: string,
+  ) => {
+    const resolvedExpectedHandoffId =
+      expectedHandoffId ?? (expected === null ? undefined : (clearing ?? handoff?.handoffId));
+    return threads
       .dispatch({
         type: "thread.handoff.update",
         commandId: CommandId.make(
@@ -239,15 +259,20 @@ const make = Effect.gen(function* () {
         ),
         threadId,
         expected,
+        ...(resolvedExpectedHandoffId === undefined
+          ? {}
+          : { expectedHandoffId: resolvedExpectedHandoffId }),
         handoff,
         ...(acceptRequestId === undefined ? {} : { acceptRequestId }),
       })
       .pipe(
         Effect.asVoid,
         Effect.mapError(
-          (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
+          (error) =>
+            new ThreadHandoffError({ reason: "refused", message: dispatchRefusalMessage(error) }),
         ),
       );
+  };
 
   /**
    * Ends a move as failed. An agent whose request the user accepted ended its turn to wait for
@@ -603,6 +628,13 @@ const make = Effect.gen(function* () {
     if (uncertain) recovering.set(threadId, handoff.handoffId);
     const scope = scopeFor(thread);
     const result = yield* Effect.gen(function* () {
+      // Re-check after `departing` committed so a concurrent monitor insert cannot strand.
+      if (!uncertain && (yield* monitorsStillActive(threadId))) {
+        return yield* new ThreadHandoffError({
+          reason: "refused",
+          message: MONITORS_STILL_ACTIVE,
+        });
+      }
       const projectId = yield* remoteProject(
         scope,
         handoff.environmentId,
@@ -832,6 +864,9 @@ const make = Effect.gen(function* () {
       ),
       Effect.orElseSucceed(() => false),
     );
+
+  const monitorsStillActive = (threadId: ThreadId) =>
+    projections.hasActiveThreadMonitor(threadId).pipe(Effect.orElseSucceed(() => false));
 
   const options: ThreadHandoff["Service"]["options"] = Effect.fn("ThreadHandoff.options")(
     function* (threadId) {
@@ -1123,7 +1158,15 @@ const make = Effect.gen(function* () {
             ...base,
             acceptedAt: DateTime.formatIso(yield* DateTime.now),
           };
-          yield* setHandoff(input.threadId, current, pending, "pending", undefined, request.id);
+          yield* setHandoff(
+            input.threadId,
+            current,
+            pending,
+            "pending",
+            undefined,
+            request.id,
+            thread.handoff?.handoffId,
+          );
           // The turn may have ended while the other machine was asked about its projects.
           yield* settle(input.threadId);
           const settled = yield* threads
@@ -1143,8 +1186,22 @@ const make = Effect.gen(function* () {
             message: SUBAGENTS_STILL_WORK,
           });
         }
+        if (yield* monitorsStillActive(input.threadId)) {
+          return yield* new ThreadHandoffError({
+            reason: "refused",
+            message: MONITORS_STILL_ACTIVE,
+          });
+        }
         const moving: OrchestrationV2ThreadHandoff = { state: "departing", ...base };
-        yield* setHandoff(input.threadId, current, moving, "departing", undefined, request?.id);
+        yield* setHandoff(
+          input.threadId,
+          current,
+          moving,
+          "departing",
+          undefined,
+          request?.id,
+          thread.handoff?.handoffId,
+        );
         if (request === undefined) {
           yield* closeOpenRequests(input.threadId).pipe(Effect.ignoreCause({ log: true }));
         }
@@ -1260,8 +1317,33 @@ const make = Effect.gen(function* () {
           });
           return;
         }
+        if (yield* monitorsStillActive(threadId)) {
+          const { acceptedAt: _a, projectId: _p, continuationPrompt: _c, ...failed } = handoff;
+          yield* setHandoff(
+            threadId,
+            "pending",
+            { ...failed, state: "failed", lastError: MONITORS_STILL_ACTIVE },
+            "failed",
+          );
+          return;
+        }
         const { acceptedAt: _accepted, ...moving } = handoff;
-        yield* setHandoff(threadId, "pending", { ...moving, state: "departing" }, "departing");
+        const transition = yield* setHandoff(
+          threadId,
+          "pending",
+          { ...moving, state: "departing" },
+          "departing",
+        ).pipe(Effect.result);
+        if (transition._tag === "Failure") {
+          const { acceptedAt: _a, projectId: _p, continuationPrompt: _c, ...failed } = handoff;
+          yield* setHandoff(
+            threadId,
+            "pending",
+            { ...failed, state: "failed", lastError: transition.failure.message },
+            "failed",
+          );
+          return;
+        }
       }
       const now = yield* threads.getThreadRecords(threadId, []);
       if (now.thread.handoff?.state === "departing") {

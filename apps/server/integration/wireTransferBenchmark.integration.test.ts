@@ -135,8 +135,16 @@ import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../src/orchestration-v2/ProviderSessionManager.ts";
 import * as PullRequestSyncReactor from "../src/orchestration-v2/PullRequestSyncReactor.ts";
 import * as ThreadIssueService from "../src/orchestration-v2/ThreadIssueService.ts";
+import { AgentDesktopService } from "../src/agentDesktop/AgentDesktopService.ts";
+import { ComputerAutomationRouter } from "../src/computer/ComputerAutomationRouter.ts";
+import * as ComputerObservationStore from "../src/computer/ComputerObservationStore.ts";
+import { DesktopExecutionAuthorizationChannel } from "../src/computer/DesktopExecutionAuthorizationChannel.ts";
+import { DesktopTransfers } from "../src/computer/DesktopTransfers.ts";
+import * as UserDesktopHosts from "../src/computer/UserDesktopHosts.ts";
 import * as ThreadLaunchService from "../src/orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../src/orchestration-v2/ThreadManagementService.ts";
+import { ThreadWorktreeService } from "../src/orchestration-v2/ThreadWorktreeService.ts";
+import { ThreadMonitorService } from "../src/threadMonitor/ThreadMonitorService.ts";
 import * as ThreadSearch from "../src/orchestration-v2/ThreadSearch.ts";
 import * as ThreadViewers from "../src/orchestration-v2/ThreadViewers.ts";
 import * as PeerClientPairing from "../src/peer/PeerClientPairing.ts";
@@ -1411,6 +1419,30 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         Layer.mock(WorkspaceFileSystem.WorkspaceFileSystem)({}),
         Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
         Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(AgentDesktopService)({
+          display: {
+            invoke: () => Effect.die("unexpected guest input"),
+            openCapture: () => Effect.die("unexpected guest capture"),
+          },
+          operations: {
+            jobs: () => Effect.die("unexpected guest job"),
+            access: () => Effect.die("unexpected guest access"),
+            completion: () => Effect.die("unexpected guest completion"),
+            transfer: () => Effect.die("unexpected guest transfer"),
+            close: async () => {},
+          },
+        }),
+        Layer.mock(ComputerAutomationRouter)({}),
+        Layer.mock(ComputerObservationStore.ComputerObservationStore)({}),
+        Layer.mock(DesktopExecutionAuthorizationChannel)({}),
+        Layer.mock(DesktopTransfers)({}),
+        Layer.mock(ThreadMonitorService)({}),
+        Layer.mock(ThreadWorktreeService)({}),
+        Layer.mock(UserDesktopHosts.UserDesktopHosts)({
+          forSocket: () => {
+            throw new Error("Unexpected desktop host socket");
+          },
+        }),
         Layer.mock(VcsProcess.VcsProcess)({
           run: (input) =>
             Effect.fail(
