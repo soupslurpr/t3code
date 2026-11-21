@@ -22,6 +22,7 @@ import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   extractKeybindingOverrides,
 } from "@t3tools/shared/keybindings";
+import { installedTriageCommand } from "./cli/invocation.ts";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -2205,6 +2206,9 @@ export const layerWsRpc = (
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const npmRelease = yield* NpmRelease.NpmRelease;
       const config = yield* ServerConfig.ServerConfig;
+      const getInstalledTriageCommand = yield* Effect.cached(
+        installedTriageCommand(config.baseDir),
+      );
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
@@ -2553,6 +2557,7 @@ export const layerWsRpc = (
           currentSettings,
           settingsClient,
         );
+        const triageCommand = environment.forkBuild ? yield* getInstalledTriageCommand : undefined;
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: options.deferOpenDiscovery
             ? Effect.succeed([])
@@ -2579,6 +2584,7 @@ export const layerWsRpc = (
                   },
                 }
               : environment,
+          ...(triageCommand === undefined ? {} : { installedTriageCommand: triageCommand }),
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,

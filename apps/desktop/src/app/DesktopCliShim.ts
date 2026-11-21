@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- FileSystem.access has no execute check.
+import * as NodeFSP from "node:fs/promises";
+
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -167,10 +170,7 @@ export const launcherPath = (environment: DesktopEnvironment.DesktopEnvironment[
     environment.platform === "win32" ? "t3.cmd" : "t3",
   );
 
-export const install = Effect.gen(function* () {
-  const environment = yield* DesktopEnvironment.DesktopEnvironment;
-  if (!environment.isPackaged) return Option.none<string>();
-  const fs = yield* FileSystem.FileSystem;
+export const expectedCliShim = (environment: DesktopEnvironment.DesktopEnvironment["Service"]) => {
   const path = environment.path;
   const windows = environment.platform === "win32";
   const shimPath = launcherPath(environment);
@@ -185,7 +185,18 @@ export const install = Effect.gen(function* () {
         }),
         onNone: () => ({ kind: "direct" as const, executable: process.execPath, entry }),
       });
-  const content = renderCliShim({ target, shimPath, t3Home: environment.baseDir });
+  return {
+    shimPath,
+    content: renderCliShim({ target, shimPath, t3Home: environment.baseDir }),
+  };
+};
+
+export const install = Effect.gen(function* () {
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  if (!environment.isPackaged) return Option.none<string>();
+  const fs = yield* FileSystem.FileSystem;
+  const path = environment.path;
+  const { shimPath, content } = expectedCliShim(environment);
 
   return yield* Effect.gen(function* () {
     const existing = yield* fs.readFileString(shimPath).pipe(Effect.option);
@@ -200,6 +211,17 @@ export const install = Effect.gen(function* () {
       yield* fs.writeFileString(staging, content, { mode: 0o755 });
       yield* fs.rename(staging, shimPath);
       yield* logInfo("installed t3 launcher", { shimPath });
+    } else if (environment.platform !== "win32") {
+      const executable = yield* Effect.promise(() =>
+        NodeFSP.access(shimPath, NodeFSP.constants.X_OK).then(
+          () => true,
+          () => false,
+        ),
+      );
+      if (!executable) {
+        const info = yield* fs.stat(shimPath);
+        yield* fs.chmod(shimPath, (info.mode & 0o777) | 0o100);
+      }
     }
     return Option.some(shimPath);
   }).pipe(

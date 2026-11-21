@@ -497,7 +497,9 @@ export const upCommand = Command.make("up", {
     { command: "t3 up --yes", description: "Take the defaults with no questions." },
     { command: "t3 status --json", description: "Read the settings from a script." },
   ]),
-  Command.withHandler((flags) => runCloudCommand(flags, setUp(flags), { quietLogs: true })),
+  Command.withHandler((flags) =>
+    runCloudCommand(flags, setUp(flags), { quietLogs: true, requireUpdateCompatibility: true }),
+  ),
 );
 
 export const connectCommand = Command.make("connect", {
@@ -540,7 +542,7 @@ export const connectCommand = Command.make("connect", {
           yes: false,
         });
       }),
-      { quietLogs: true },
+      { quietLogs: true, requireUpdateCompatibility: true },
     ),
   ),
   Command.withSubcommands([...connectSubcommands, connectRequestCommand]),

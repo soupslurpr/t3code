@@ -2,10 +2,15 @@ import "vite-plus/test/config";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
+import type { Rolldown } from "vite-plus/pack";
 
 import baseConfig from "../../vite.config.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
-import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version.ts";
+import {
+  resolveSourceClean,
+  resolveSourceRevision,
+  resolveTaggedSourceVersion,
+} from "../../scripts/lib/tagged-source-version.ts";
 import rootPackageJson from "../../package.json" with { type: "json" };
 import packageJson from "./package.json" with { type: "json" };
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
@@ -20,11 +25,18 @@ import {
 export { shouldBundleCliDependency };
 
 const repoEnv = loadRepoEnv();
+const repoRoot = NodePath.join(import.meta.dirname, "../..");
+const forkRevision = resolveSourceRevision(import.meta.dirname);
+const serverSourceClean =
+  process.env.T3CODE_BUILD_SOURCE_CLEAN === "1"
+    ? true
+    : process.env.T3CODE_BUILD_SOURCE_CLEAN === "0"
+      ? false
+      : resolveSourceClean(repoRoot);
 const serverManifestPath = NodePath.join(import.meta.dirname, "package.json");
 // The desktop packager passes APP_VERSION; it can equal the manifest at a commit tagged otherwise.
 const buildVersion =
-  process.env.APP_VERSION?.trim() ||
-  resolveTaggedSourceVersion(NodePath.join(import.meta.dirname, "../.."), packageJson.version);
+  process.env.APP_VERSION?.trim() || resolveTaggedSourceVersion(repoRoot, packageJson.version);
 const cliBuildChannel = /^[^-+]+-(?:nightly|preview)\./.test(buildVersion) ? "nightly" : "latest";
 // Official release workflows set the telemetry channel; local builds and forks use "dev".
 const TELEMETRY_CHANNELS = ["stable", "nightly", "preview", "dev"];
@@ -101,6 +113,24 @@ export default mergeConfig(
             };
           },
         },
+        ...(packExecutable
+          ? []
+          : [
+              {
+                name: "t3code:server-build-info",
+                generateBundle() {
+                  this.emitFile({
+                    type: "asset",
+                    fileName: "build-info.json",
+                    source: `${JSON.stringify({
+                      version: buildVersion,
+                      commitHash: forkRevision,
+                      clean: serverSourceClean,
+                    })}\n`,
+                  });
+                },
+              } satisfies Rolldown.Plugin,
+            ]),
       ],
       // SEA embeds one entry; expose the workers as hidden subcommands.
       entry: packBootstrap
@@ -149,6 +179,7 @@ export default mergeConfig(
         js: "#!/usr/bin/env node\n",
       },
       define: {
+        __T3CODE_FORK_REVISION__: JSON.stringify(forkRevision),
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
         __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),
