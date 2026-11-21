@@ -1803,6 +1803,7 @@ export const layer: Layer.Layer<
       })();
       const workspaceNotice =
         !slashCommand && workspaceNoticePending ? WORKTREE_RECOVERY_NOTICE : "";
+      // Native goal commands go verbatim; handoff history waits a turn.
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
@@ -3446,6 +3447,9 @@ export const layer: Layer.Layer<
         loadUnsettledWork: runControls.loadUnsettledWork,
         message: {
           messageId: message.id,
+          ...(message.notification?.systemEvent === undefined
+            ? {}
+            : { inputSource: "harness" as const }),
           text: userText,
           attachments: promptAttachments,
           ...(carriedSteerMessageIds.length === 0 ? {} : { carriedSteerMessageIds }),

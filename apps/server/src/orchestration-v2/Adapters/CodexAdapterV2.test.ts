@@ -6544,4 +6544,76 @@ describe("CodexAdapterV2 file-change approval paths", () => {
         assert.equal(seen[4]?.kind, "file-read");
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
+
+  it.effect.each(["old-cli", "refused", "invalid-response"] as const)(
+    "classifies a Codex monitor steer after %s",
+    (result) =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario: `monitor-${result}`,
+          client: {
+            ...(result === "old-cli" ? { userAgent: "T3 Code/0.150.0" } : {}),
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Deferred.await(release).pipe(
+                Effect.andThen(controller.completeTurn({ threadId, turnId, status: "completed" })),
+              ),
+            onRequest: (method, params, ctrl, fallback) => {
+              if (
+                method === "turn/start" &&
+                (params as Record<string, unknown>).toolOutput !== undefined
+              ) {
+                const threadId = String((params as Record<string, unknown>).threadId);
+                return ctrl.emitTurnStarted({ threadId, turnId: "independent-successor" }).pipe(
+                  Effect.andThen(
+                    result === "refused"
+                      ? Effect.fail(codexRpcError(method, -32602, "Unsupported tool output"))
+                      : Effect.succeed({ turn: null }),
+                  ),
+                );
+              }
+              return fallback();
+            },
+          },
+        });
+        const turn = yield* thread.startTurn("Work.");
+        const started = yield* turn.awaitStarted();
+        const failure = yield* harness.session
+          .steerTurn({
+            threadId: thread.threadId,
+            runId: turn.runId,
+            providerThread: thread.currentProviderThread(),
+            providerTurnId: started.id,
+            message: {
+              ...AdapterHarness.turnMessage("Wake"),
+              inputSource: "harness",
+            },
+          })
+          .pipe(Effect.flip);
+        assert.equal(
+          failure._tag,
+          result === "invalid-response"
+            ? "ProviderAdapterSteerRunError"
+            : "ProviderAdapterSteerDeclinedError",
+        );
+        if (result !== "old-cli") {
+          const monitorRequest = controller
+            .requests()
+            .find(
+              (request) =>
+                request.method === "turn/start" &&
+                (request.params as Record<string, unknown> | undefined)?.toolOutput !== undefined,
+            );
+          assert.deepEqual(
+            (monitorRequest?.params as Record<string, unknown> | undefined)?.toolOutput,
+            {
+              namespace: "t3_code",
+              name: "monitor",
+              output: [{ type: "input_text", text: "Wake" }],
+            },
+          );
+        }
+        yield* Deferred.succeed(release, undefined);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 });
