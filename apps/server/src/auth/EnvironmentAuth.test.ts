@@ -1,6 +1,11 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthAdministrativeClientScopes, connectDeviceVerificationCode } from "@t3tools/contracts";
+import {
+  AuthAdministrativeClientScopes,
+  AuthStandardClientScopes,
+  AuthUserDesktopHostScopes,
+  connectDeviceVerificationCode,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -102,6 +107,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             );
             const state = yield* auth.getSessionState(makeBearerRequest(access.access_token));
             expect(state.userDesktopHostId).toBe(expectedId);
+            if (credential === attached.credential)
+              expect(new Set(state.permissions)).toEqual(new Set(AuthUserDesktopHostScopes));
+            if (credential === paired.credential)
+              expect(new Set(state.permissions)).toEqual(new Set(AuthStandardClientScopes));
           }
           const cookieGrant = yield* enroll("attached");
           const cookie = yield* auth.createBrowserSession(cookieGrant.credential, requestMetadata);

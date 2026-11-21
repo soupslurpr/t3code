@@ -2,7 +2,6 @@ import {
   authScopeRequiredResponse,
   AuthAccessTokenType,
   AuthAccessWriteScope,
-  AuthStandardClientScopes,
   AuthUserDesktopHostScopes,
   AuthGrantScope,
   EnvironmentAuthInvalidError,
@@ -21,7 +20,7 @@ import {
   EnvironmentScopeRequiredError,
   EnvironmentAuthenticatedAuth,
   EnvironmentAuthenticatedPrincipal,
-  mcpClientScopes,
+  pairingCredentialScopes,
 } from "@t3tools/contracts";
 import type { AuthEnvironmentScope, DpopFailureReason } from "@t3tools/contracts";
 import { parseOAuthScope } from "@t3tools/shared/oauthScope";
@@ -514,9 +513,7 @@ export const layer = HttpApiBuilder.group(
           function* (args) {
             yield* annotateEnvironmentRequest(args.endpoint.identifier);
             const session = yield* requireEnvironmentScope(AuthAccessWriteScope);
-            const delegatedScopes = args.payload.access
-              ? mcpClientScopes(args.payload.access)
-              : (args.payload.scopes ?? AuthStandardClientScopes);
+            const delegatedScopes = pairingCredentialScopes(args.payload);
             if (
               delegatedScopes.length === 0 ||
               new Set<AuthEnvironmentScope>(delegatedScopes).size !== delegatedScopes.length ||
@@ -531,7 +528,7 @@ export const layer = HttpApiBuilder.group(
               }
             }
             const bindToSessionKey =
-              args.payload.purpose !== "peer-link" && args.payload.bindToSessionKey === true;
+              args.payload.purpose === undefined && args.payload.bindToSessionKey === true;
             if (bindToSessionKey && !session.proofKeyThumbprint) {
               return yield* failEnvironmentInvalidRequest("session_key_required");
             }

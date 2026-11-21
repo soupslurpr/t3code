@@ -233,7 +233,6 @@ export class TaskFolders extends Context.Service<
      * or project folder. Refuses while a registered project's folder lies inside what would go.
      */
     readonly removeWorktree: (input: {
-      readonly removeSingle?: Effect.Effect<void, GitCommandError>;
       readonly cwd: string;
       readonly path: string;
       readonly force: boolean;
@@ -1804,7 +1803,7 @@ const make = Effect.gen(function* () {
       }
     }
     if (taskFolder === null) {
-      return yield* input.removeSingle ?? git.removeWorktree({ cwd: input.cwd, path: input.path, force: input.force });
+      return yield* git.removeWorktree({ cwd: input.cwd, path: input.path, force: input.force });
     }
     const { kept } = yield* removeLocked(taskFolder, {
       force: input.force,
