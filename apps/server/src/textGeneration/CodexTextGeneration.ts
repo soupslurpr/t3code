@@ -20,6 +20,7 @@ import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
+  CODEX_NO_HOOK_ARGS,
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
@@ -41,6 +42,7 @@ import {
   codexCyberAccess,
 } from "../codexModelOptions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makeCodexImageConditionEvaluator } from "./CodexImageConditionEvaluator.ts";
 
 const CODEX_TIMEOUT_MS = 180_000;
 const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
@@ -118,6 +120,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverConfig = yield* Effect.service(ServerConfig.ServerConfig);
   const resolvedEnvironment = environment ?? process.env;
+  const evaluateImageCondition = yield* makeCodexImageConditionEvaluator(
+    codexConfig,
+    resolvedEnvironment,
+    Effect.map(getSnapshot, (snapshot) => snapshot.models),
+    resolveRuntime,
+  );
 
   const readStreamAsString = <E>(
     operation: string,
@@ -395,11 +403,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           model,
           "--config",
           `model_reasoning_effort="${reasoningEffort}"`,
-          // Current Codex gives hooks precedence over the historical codex_hooks alias.
-          "--config",
-          "features.codex_hooks=false",
-          "--config",
-          "features.hooks=false",
+          ...CODEX_NO_HOOK_ARGS,
           ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
           ...(cyberAccessProgram
@@ -504,7 +508,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
-    enforcesOutputSchema: true,
-  });
+  return {
+    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, { enforcesOutputSchema: true }),
+    evaluateImageCondition,
+    imageConditionTokenUsage: "exact" as const,
+  };
 });

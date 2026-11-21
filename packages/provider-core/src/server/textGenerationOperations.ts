@@ -27,7 +27,10 @@ export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: 
 const TRANSCRIPTION_JSON_REPLY_INSTRUCTION =
   'Return only a JSON object with a single "transcription" string containing the cleaned transcript. This response format overrides any output-format instructions above. Do not include Markdown fences or commentary.';
 
-export type Operation = keyof ProviderTextGeneration;
+export type Operation = Exclude<
+  keyof ProviderTextGeneration,
+  "evaluateImageCondition" | "imageConditionTokenUsage"
+>;
 
 export interface Request<S extends Schema.Top> {
   readonly operation: Operation;
