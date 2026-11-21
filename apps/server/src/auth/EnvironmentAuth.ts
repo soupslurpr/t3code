@@ -26,6 +26,7 @@ import {
   EnvironmentAuthCredentialFailureReason,
   type EnvironmentAuthCredentialFailureReason as EnvironmentAuthCredentialFailureReasonType,
   mcpClientScopes,
+  pairingCredentialScopes,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
@@ -1480,9 +1481,7 @@ export const make = Effect.gen(function* () {
   ) =>
     createPairingLink({
       ...(proofKeyThumbprint ? { proofKeyThumbprint } : {}),
-      scopes: input?.access
-        ? mcpClientScopes(input.access)
-        : (input?.scopes ?? AuthStandardClientScopes),
+      scopes: pairingCredentialScopes(input),
       subject:
         input?.purpose === "user-desktop-host"
           ? attachedDesktopSubject(input.userDesktopId)

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { inferProjectTitleFromPath, resolveProjectPathForDispatch } from "./projects.ts";
+import {
+  canManageProjectWorktrees,
+  inferProjectTitleFromPath,
+  resolveProjectPathForDispatch,
+} from "./projects.ts";
 
 describe("resolveProjectPathForDispatch", () => {
   it("collapses dot segments in a typed absolute path so the project is not named ..", () => {
@@ -19,4 +23,14 @@ describe("resolveProjectPathForDispatch", () => {
     expect(inferProjectTitleFromPath("//server/share")).toBe("share");
     expect(resolveProjectPathForDispatch("///home/me/../other", null, "Linux")).toBe("/home/other");
   });
+});
+
+it("offers worktree actions only when the selected environment identifies a regular project", () => {
+  const project = { workspaceRoot: "/one/scratch" };
+  expect(canManageProjectWorktrees(project, { scratchWorkspaceRoot: "/one/scratch/" })).toBe(false);
+  expect(canManageProjectWorktrees({ ...project, isScratch: true }, {})).toBe(false);
+  expect(canManageProjectWorktrees(project, null)).toBe(false);
+  expect(canManageProjectWorktrees(null, {})).toBe(false);
+  expect(canManageProjectWorktrees(project, { scratchWorkspaceRoot: "/two/scratch" })).toBe(true);
+  expect(canManageProjectWorktrees(project, {})).toBe(true);
 });

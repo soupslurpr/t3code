@@ -10,7 +10,9 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
+  AuthPreviewOperateScope,
   AuthTerminalOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
@@ -96,6 +98,63 @@ describe("command permissions", () => {
       expect((yield* refresh.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
         "EnvironmentAuthorizationError",
       );
+    }),
+  );
+
+  it.effect("checks the operation-specific desktop and watch grants at the destination", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const user = createCommandPermissions(runtime, WS_METHODS.userDesktopHumanInvoke);
+      const agent = createCommandPermissions(runtime, WS_METHODS.agentDesktopHumanInvoke);
+      const watch = createCommandPermissions(runtime, WS_METHODS.threadMonitorsInspectWatch);
+      const scopes = [AuthOrchestrationOperateScope, AuthPreviewOperateScope] as const;
+      registry.set(
+        sessions(env),
+        AsyncResult.success({ ...grant(false), scopes, permissions: scopes }),
+      );
+      const input = (operation: string) => ({ request: { operation } });
+      expect(registry.get(user.permissionAtom(env, input("status")))).toBe(true);
+      expect(registry.get(watch.permissionAtom(env))).toBe(true);
+      yield* agent.authorize(registry, env, input("list"));
+      expect(
+        (yield* agent.authorize(registry, env, input("update")).pipe(Effect.flip))
+          .requiredPermission,
+      ).toBe(AuthEnvironmentMaintainScope);
+      expect(
+        (yield* user.authorize(registry, env, input("execution")).pipe(Effect.flip))
+          .requiredPermission,
+      ).toBe(AuthTerminalOperateScope);
+      expect(registry.get(user.permissionAtom(env, input("screen-permission")))).toBe(false);
+      expect(
+        (yield* user.authorize(registry, env, input("transfers")).pipe(Effect.flip))
+          .requiredPermission,
+      ).toBe(AuthFilesystemReadScope);
+      registry.set(sessions(env), AsyncResult.success(grant(false)));
+      expect(registry.get(watch.permissionAtom(env))).toBe(false);
+    }),
+  );
+
+  it.effect("requires the destination provider grant to remove an incomplete connection", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const remove = createCommandPermissions(runtime, WS_METHODS.providerAuthRemoveMethod);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(remove.permissionAtom(env))).toBe(false);
+      expect((yield* remove.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(false),
+          scopes: [AuthProvidersManageScope],
+          permissions: [AuthProvidersManageScope],
+        }),
+      );
+      expect(registry.get(remove.permissionAtom(env))).toBe(true);
+      yield* remove.authorize(registry, env);
+      registry.set(sessions(other), AsyncResult.success(grant(false)));
+      expect(registry.get(remove.permissionAtom(other))).toBe(false);
     }),
   );
 
