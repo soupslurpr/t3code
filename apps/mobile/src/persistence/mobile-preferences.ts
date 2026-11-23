@@ -155,6 +155,7 @@ export interface Preferences {
   readonly codeFontSize?: number | null;
   readonly codeWordBreak?: boolean;
   readonly usageLimitsShowUsed?: boolean;
+  /** Unset means on: LaTeX math is typeset unless the user turns it off. */
   readonly mathRenderingEnabled?: boolean;
   /** Unset means on: crash reports are sent unless the user turns them off. */
   readonly crashReportsEnabled?: boolean;

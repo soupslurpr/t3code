@@ -146,7 +146,7 @@ vi.mock(import("../hooks/useTheme"), async (original) => {
   };
 });
 
-const settingsOverrides = vi.hoisted(() => ({ mathRenderingEnabled: false }));
+const settingsOverrides = vi.hoisted(() => ({}) as { mathRenderingEnabled?: boolean });
 vi.mock(import("../hooks/useSettings"), async (original) => {
   const actual = await original();
   type Settings = ReturnType<typeof actual.getClientSettings>;
@@ -468,7 +468,7 @@ it("tints a block formula while its words are spoken", async () => {
 function setup() {
   appearance.value = "light";
   parsedSources.length = 0;
-  settingsOverrides.mathRenderingEnabled = false;
+  delete settingsOverrides.mathRenderingEnabled;
   nativeFileDrag.enabled = false;
   renderDiagram.mockReset();
   threadWorktrees.clear();
@@ -1451,4 +1451,19 @@ it("reads a list item's word from its text, not from a formula's TeX beside it",
   expect(last && readAloudSourceAt("reply", markdown, last, (last as Text).data.indexOf("x"))).toBe(
     markdown.lastIndexOf("x"),
   );
+});
+
+describe("ChatMarkdown math rendering", () => {
+  it("renders LaTeX math by default and leaves raw TeX when disabled", async () => {
+    setup();
+    {
+      await using rendered = await renderText("Inline $x^2$ formula.");
+      expect(rendered.container.querySelector('[data-markdown-math="inline"]')).not.toBeNull();
+    }
+
+    settingsOverrides.mathRenderingEnabled = false;
+    await using disabled = await renderText("Inline $x^2$ formula.");
+    expect(disabled.container.querySelector('[data-markdown-math="inline"]')).toBeNull();
+    expect(disabled.container.textContent).toContain("$x^2$");
+  });
 });
