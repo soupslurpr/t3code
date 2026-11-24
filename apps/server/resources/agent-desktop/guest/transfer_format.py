@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import os
 import posixpath
+import stat
 from typing import TypedDict
 
 BUNDLE_MAGIC = b"T3BNDL1\n"
@@ -79,3 +81,78 @@ def validate_symlink_target(entry_path: str, target: object) -> str:
 def check_size(size: int) -> None:
     if size > MAX_TRANSFER_BYTES:
         raise TransferError("bundle exceeds the desktop transfer byte limit", "resource-exhausted")
+
+
+def resolve_guest_path(raw_path: str, is_source: bool) -> str:
+    """Resolves a POSIX guest path in filesystem order so symlink/.. matches OS traversal."""
+    code = "invalid-source" if is_source else "invalid-destination"
+    if not raw_path or "\0" in raw_path or not raw_path.startswith("/"):
+        raise TransferError("transfer paths must be valid absolute paths", code)
+    trailing_slash = raw_path.endswith("/")
+    segments = [part for part in raw_path.split("/") if part]
+    if not is_source and (trailing_slash or (segments and segments[-1] in (".", ".."))):
+        raise TransferError(
+            "destination paths must name a target entry directly", "invalid-destination"
+        )
+    pending = list(reversed(segments))
+    if trailing_slash and pending:
+        pending.insert(0, ".")
+    current = "/"
+    missing_prefix = False
+    symlinks = 0
+    symlink_target_remaining = 0
+
+    def verify_traversable_dir(path: str) -> None:
+        probe = "/." if path == "/" else f"{path}/."
+        info = os.stat(probe)
+        if not stat.S_ISDIR(info.st_mode):
+            raise TransferError("a non-directory cannot be traversed as a directory", code)
+
+    while pending:
+        segment = pending.pop()
+        in_symlink_target = symlink_target_remaining > 0
+        if in_symlink_target:
+            symlink_target_remaining -= 1
+        if segment == ".":
+            if not missing_prefix:
+                verify_traversable_dir(current)
+            continue
+        if segment == "..":
+            if missing_prefix:
+                raise TransferError(
+                    "cannot traverse '..' through a path segment that does not exist", code
+                )
+            verify_traversable_dir(current)
+            current = os.path.dirname(current) or "/"
+            continue
+        nxt = f"/{segment}" if current == "/" else f"{current}/{segment}"
+        if missing_prefix:
+            current = nxt
+            continue
+        is_last = not pending
+        try:
+            info = os.lstat(nxt)
+        except FileNotFoundError:
+            if is_source or in_symlink_target:
+                raise
+            missing_prefix = True
+            current = nxt
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            if is_last:
+                current = nxt
+                continue
+            symlinks += 1
+            if symlinks > 40:
+                raise TransferError("transfer path has too many symbolic links", code)
+            target = os.readlink(nxt)
+            if target.startswith("/"):
+                current = "/"
+            target_segments = [part for part in target.split("/") if part]
+            pending.extend(reversed(target_segments))
+            symlink_target_remaining += len(target_segments)
+            continue
+        if not is_last and not stat.S_ISDIR(info.st_mode):
+            raise TransferError("a non-directory cannot be traversed as a directory", code)
+        current = nxt
+    return current

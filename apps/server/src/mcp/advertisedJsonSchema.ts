@@ -105,8 +105,10 @@ const compact = (
   schema: Json,
   optional: boolean,
   keepsNull: ReadonlySet<string> = new Set(),
+  preserveOptionalNullFields?: ReadonlySet<string>,
 ): Json => {
-  if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
+  if (Array.isArray(schema))
+    return schema.map((item) => compact(item, false, undefined, preserveOptionalNullFields));
   if (!Predicate.isObject(schema)) return schema;
   const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   let result: JsonObject = {};
@@ -119,10 +121,17 @@ const compact = (
         ? Object.fromEntries(
             Object.entries(value).map(([name, property]) => [
               name,
-              compact(property, !required.has(name) && !keepsNull.has(name)),
+              compact(
+                property,
+                !required.has(name) &&
+                  !keepsNull.has(name) &&
+                  preserveOptionalNullFields?.has(name) !== true,
+                undefined,
+                preserveOptionalNullFields,
+              ),
             ]),
           )
-        : compact(value, false);
+        : compact(value, false, undefined, preserveOptionalNullFields);
   }
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
@@ -133,21 +142,31 @@ const compact = (
           all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,
       );
     const { anyOf: _anyOf, ...rest } = result;
-    const only =
-      branches.length === 1
-        ? branches[0]
-        : (mergeTaggedObjects(branches) ?? preferObjectMapOverItemArray(branches));
-    result = Predicate.isObject(only) ? { ...only, ...rest } : { ...rest, anyOf: branches };
+    const nonNull = branches.filter((branch) => !isNullSchema(branch));
+    const hasNull = nonNull.length < branches.length;
+    const merged =
+      nonNull.length === 1
+        ? nonNull[0]
+        : (mergeTaggedObjects(nonNull) ?? preferObjectMapOverItemArray(nonNull));
+    if (Predicate.isObject(merged)) {
+      result = hasNull ? { ...rest, anyOf: [merged, { type: "null" }] } : { ...merged, ...rest };
+    } else {
+      result = { ...rest, anyOf: branches };
+    }
   }
   return result;
 };
 
 /**
  * The input schema T3 advertises for a tool, without JSON noise every thread pays for. Optional
- * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
- * object, array-or-object maps the object map. Decoding still uses the full schema.
+ * properties lose their `null` branch unless annotated `advertiseNull` or listed in
+ * `preserveOptionalNullFields`. Tagged unions become one object, array-or-object maps the object
+ * map. Decoding still uses the full schema.
  */
-export const advertisedJsonSchema = (tool: Tool.Any) => {
+export const advertisedJsonSchema = (
+  tool: Tool.Any,
+  options?: { readonly preserveOptionalNullFields?: ReadonlySet<string> },
+) => {
   const parameters = tool.parametersSchema.ast;
   const keepsNull = new Set(
     SchemaAST.isObjects(parameters)
@@ -156,7 +175,10 @@ export const advertisedJsonSchema = (tool: Tool.Any) => {
           .map((property) => String(property.name))
       : [],
   );
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
+  return compact(
+    Tool.getJsonSchema(tool),
+    false,
+    keepsNull,
+    options?.preserveOptionalNullFields,
+  ) as ReturnType<typeof Tool.getJsonSchema>;
 };
