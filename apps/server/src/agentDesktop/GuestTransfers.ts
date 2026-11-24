@@ -1,10 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - Temporary bundle paths and private chunk streams belong to the guest.
 import * as NodeCrypto from "node:crypto";
-import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { DesktopTransferManifest } from "@t3tools/contracts";
-import { MAX_DESKTOP_TRANSFER_BYTES } from "@t3tools/shared/desktopTransfer";
+import { DesktopTransferError, MAX_DESKTOP_TRANSFER_BYTES } from "@t3tools/shared/desktopTransfer";
 import type { AgentDesktopOperationsPort } from "../computer/AgentDesktopOperations.ts";
 import { DesktopTransferStream } from "../computer/DesktopTransferStream.ts";
 import { hostFailure } from "../computer/ComputerHostConnection.ts";
@@ -60,7 +59,35 @@ export function makeGuestTransfers(
       active.set(key, controller);
       try {
         const user = await tools.identity(vm);
-        const guestPath = NodePath.posix.resolve(user.home, input.desktopPath);
+        const home = user.home.replace(/\/+$/, "") || "/";
+        const rawSegments = input.desktopPath.split("/").filter(Boolean);
+        const lastSegment = rawSegments[rawSegments.length - 1];
+        if (
+          input.direction === "to-desktop" &&
+          (input.desktopPath === "~" ||
+            input.desktopPath.endsWith("/") ||
+            lastSegment === "." ||
+            lastSegment === "..")
+        ) {
+          throw new DesktopTransferError({
+            code: "invalid-destination",
+            message: "Destination paths must name a target entry directly.",
+          });
+        }
+        const guestPath =
+          input.desktopPath === "~"
+            ? home
+            : input.desktopPath.startsWith("~/")
+              ? `${home === "/" ? "" : home}/${input.desktopPath.slice(2).replace(/^\/+/, "")}`
+              : input.desktopPath.startsWith("/")
+                ? input.desktopPath
+                : `${home === "/" ? "" : home}/${input.desktopPath}`;
+        if (input.direction === "to-desktop" && /^\/+$/.test(guestPath)) {
+          throw new DesktopTransferError({
+            code: "invalid-destination",
+            message: "The destination cannot be the filesystem root.",
+          });
+        }
         const helper = (await tools.install(vm, files)) + "/transfer.py";
         await checked(
           guest,
@@ -92,7 +119,7 @@ export function makeGuestTransfers(
         );
         let manifest: DesktopTransferManifest;
         if (input.direction === "to-desktop") {
-          const incoming = stream.download();
+          const incoming = await stream.download();
           if (!incoming || !input.manifest || incoming.manifest.sha256 !== input.manifest.sha256)
             throw new Error("The transfer archive is unavailable.");
           if (incoming.manifest.wireBytes > MAX_DESKTOP_TRANSFER_BYTES)

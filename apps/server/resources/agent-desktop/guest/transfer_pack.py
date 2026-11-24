@@ -23,6 +23,7 @@ from transfer_format import (
     TransferError,
     check_size,
     digest_file,
+    resolve_guest_path,
     validate_symlink_target,
 )
 
@@ -140,7 +141,7 @@ def append_directory(
 
 def write_raw_bundle(source_path: str, output_path: str) -> Summary:
     """Builds one uncompressed portable bundle."""
-    source_path = os.path.abspath(source_path)
+    source_path = resolve_guest_path(source_path, True)
     source_info = os.lstat(source_path)
     source_type = root_type(source_info, ".")
     if source_type == "symlink":

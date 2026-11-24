@@ -316,8 +316,11 @@ export async function extractAgentDesktopBundle(
     ? null
     : await bindAbsoluteTransfer(input.destinationPath, false, input.loadKoffi);
   const workspace = input.workspace ?? local!;
-  const destinationPath = NodePath.resolve(input.destinationPath);
-  if (workspace.source || workspace.named !== destinationPath)
+  const destinationPath = workspace.named;
+  if (
+    workspace.source ||
+    (input.workspace !== undefined && workspace.named !== NodePath.resolve(input.destinationPath))
+  )
     throw new AgentDesktopBundleError({
       code: "invalid-entry",
       message: "Destination differs from its bound import path.",
@@ -399,13 +402,11 @@ export async function extractAgentDesktopBundle(
     await NodeFSP.rm(rawPath, { force: true });
     // A lost publication receipt can leave a recoverable backup in this directory.
     await NodeFSP.rmdir(directory).catch((cause: unknown) => {
-      if (
-        !(
-          cause instanceof Error &&
-          "code" in cause &&
-          (cause.code === "ENOTEMPTY" || cause.code === "EEXIST")
-        )
-      )
+      if (!(
+        cause instanceof Error &&
+        "code" in cause &&
+        (cause.code === "ENOTEMPTY" || cause.code === "EEXIST")
+      ))
         throw cause;
     });
   }

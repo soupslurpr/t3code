@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import { expect, it } from "@effect/vitest";
 import {
+  bindAbsoluteTransfer,
   bindWorkspaceTransfer,
   extractAgentDesktopBundle,
   packAgentDesktopBundle,
@@ -321,3 +322,111 @@ it("restores a replacement if authorization changes between retirement and insta
     "target",
   ]);
 });
+
+it.skipIf(NodeProcess.platform === "win32")(
+  "rejects absolute destinations that overwrite symlinks traversed before .. to transfer storage",
+  async () => {
+    await using directory = await temp();
+    const realRoot = NodePath.join(directory.path, "real");
+    const sub = NodePath.join(realRoot, "sub");
+    const storage = NodePath.join(realRoot, "storage");
+    const links = NodePath.join(directory.path, "links");
+    const hop = NodePath.join(links, "hop");
+    const entry = NodePath.join(links, "entry");
+    await NodeFSP.mkdir(sub, { recursive: true });
+    await NodeFSP.mkdir(storage, { recursive: true });
+    await NodeFSP.mkdir(links, { recursive: true });
+    await NodeFSP.symlink(sub, hop);
+    await NodeFSP.symlink("hop/../storage", entry);
+
+    for (const protectedPath of [hop, entry, storage, realRoot]) {
+      await expect(
+        bindAbsoluteTransfer(protectedPath, false, loadTransferKoffi, {
+          editOnly: false,
+          stagingDirectory: entry,
+          collision: "replace",
+        }),
+      ).rejects.toMatchObject({ code: "invalid-destination" });
+    }
+
+    const literalBackslashStorage = NodePath.join(directory.path, "store\\dir");
+    const destination = NodePath.join(directory.path, "dest.txt");
+    await NodeFSP.mkdir(literalBackslashStorage, { recursive: true });
+    await using admitted = await bindAbsoluteTransfer(destination, false, loadTransferKoffi, {
+      editOnly: false,
+      stagingDirectory: literalBackslashStorage,
+      collision: "replace",
+    });
+    expect(admitted.names).toEqual(["dest.txt"]);
+  },
+);
+
+it.skipIf(NodeProcess.platform === "win32")(
+  "resolves absolute transfer paths in filesystem order across symlinks and '..'",
+  async () => {
+    await using directory = await temp();
+    const dirA = NodePath.join(directory.path, "a");
+    const dirB = NodePath.join(directory.path, "b");
+    const subB = NodePath.join(dirB, "sub");
+    await NodeFSP.mkdir(dirA, { recursive: true });
+    await NodeFSP.mkdir(subB, { recursive: true });
+    await NodeFSP.writeFile(NodePath.join(dirA, "target.txt"), "wrong-file");
+    await NodeFSP.writeFile(NodePath.join(dirB, "target.txt"), "right-file");
+    const link = NodePath.join(dirA, "link");
+    await NodeFSP.symlink(subB, link);
+
+    await using admitted = await bindAbsoluteTransfer(`${link}/../target.txt`, true);
+    expect(await NodeFSP.realpath(admitted.named)).toBe(
+      await NodeFSP.realpath(NodePath.join(dirB, "target.txt")),
+    );
+
+    const packedOut = NodePath.join(directory.path, "walked.bundle");
+    const manifest = await packAgentDesktopBundle({
+      sourcePath: `${link}/../target.txt`,
+      outputPath: packedOut,
+      compression: "none",
+    });
+    expect(manifest.rootType).toBe("file");
+    expect(manifest.logicalBytes).toBe("right-file".length);
+
+    await expect(
+      bindAbsoluteTransfer(`${dirA}/missing/../target.txt`, false),
+    ).rejects.toMatchObject({ code: "invalid-destination" });
+
+    const trailingBackslash = NodePath.join(dirA, "literal\\");
+    await NodeFSP.writeFile(trailingBackslash, "backslash-file");
+    await using backslashAdmitted = await bindAbsoluteTransfer(trailingBackslash, true);
+    expect(backslashAdmitted.names).toEqual(["literal\\"]);
+
+    await expect(bindAbsoluteTransfer(`${dirA}/`, false)).rejects.toMatchObject({
+      code: "invalid-destination",
+    });
+    await expect(bindAbsoluteTransfer(`${dirA}/.`, false)).rejects.toMatchObject({
+      code: "invalid-destination",
+    });
+    await expect(bindAbsoluteTransfer(`${dirA}/..`, false)).rejects.toMatchObject({
+      code: "invalid-destination",
+    });
+
+    const missingTarget = NodePath.join(directory.path, "missing-symlink-target");
+    const danglingLink = NodePath.join(dirA, "dangling");
+    await NodeFSP.symlink(missingTarget, danglingLink);
+    await expect(bindAbsoluteTransfer(`${danglingLink}/child.txt`, false)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(NodeFSP.lstat(missingTarget)).rejects.toMatchObject({ code: "ENOENT" });
+
+    if (typeof NodeProcess.getuid === "function" && NodeProcess.getuid() !== 0) {
+      const noSearchDir = NodePath.join(dirA, "nosearch");
+      await NodeFSP.mkdir(noSearchDir, { mode: 0o700 });
+      await NodeFSP.chmod(noSearchDir, 0o600);
+      try {
+        await expect(
+          bindAbsoluteTransfer(`${noSearchDir}/../target.txt`, true),
+        ).rejects.toMatchObject({ code: "EACCES" });
+      } finally {
+        await NodeFSP.chmod(noSearchDir, 0o700);
+      }
+    }
+  },
+);

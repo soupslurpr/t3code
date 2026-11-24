@@ -133,15 +133,66 @@ export class DesktopTransferManager {
         code: "invalid-destination",
         message: "Invalid environment transfer URL.",
       });
-    const desktopPath = NodePath.resolve(
-      this.options.homeDirectory,
-      input.desktopPath.startsWith("~/")
-        ? input.desktopPath.slice(2)
-        : input.desktopPath === "~"
-          ? "."
-          : input.desktopPath,
-    );
-    if (input.direction === "to-desktop" && desktopPath === NodePath.parse(desktopPath).root)
+    const windows = NodePath.sep === "\\";
+    const homeBase = windows
+      ? this.options.homeDirectory.replace(/[\\/]+$/, "")
+      : this.options.homeDirectory.replace(/\/+$/, "") || "/";
+    const homeDrive = windows
+      ? NodePath.parse(this.options.homeDirectory).root.replace(/[\\/]+$/, "")
+      : "";
+    const windowsRootRelative =
+      windows && /^[\\/](?![\\/])/.test(input.desktopPath) && homeDrive.length > 0;
+    const windowsDriveRelative = windows && /^[A-Za-z]:(?![\\/])/.test(input.desktopPath);
+    const sameHomeDrive =
+      windowsDriveRelative &&
+      input.desktopPath.slice(0, 2).toLowerCase() === homeDrive.toLowerCase();
+    const driveRelativeBase = windowsDriveRelative
+      ? sameHomeDrive
+        ? homeBase
+        : NodePath.resolve(this.options.homeDirectory, input.desktopPath.slice(0, 2)).replace(
+            /[\\/]+$/,
+            "",
+          )
+      : "";
+    const rawDesktopPath =
+      input.desktopPath === "~"
+        ? this.options.homeDirectory
+        : input.desktopPath.startsWith("~/") || (windows && input.desktopPath.startsWith("~\\"))
+          ? `${homeBase === "/" ? "" : homeBase}${NodePath.sep}${input.desktopPath
+              .slice(2)
+              .replace(windows ? /^[\\/]+/ : /^\/+/, "")}`
+          : windowsRootRelative
+            ? `${homeDrive}${input.desktopPath}`
+            : windowsDriveRelative
+              ? `${driveRelativeBase}${NodePath.sep}${input.desktopPath.slice(2)}`
+              : NodePath.isAbsolute(input.desktopPath)
+                ? input.desktopPath
+                : `${homeBase === "/" ? "" : homeBase}${NodePath.sep}${input.desktopPath}`;
+    const trailingSep = windows
+      ? /[\\/]+$/.test(input.desktopPath)
+      : /\/+$/.test(input.desktopPath);
+    const segmentSource = windowsDriveRelative ? input.desktopPath.slice(2) : input.desktopPath;
+    const rawSegments = (
+      windows ? segmentSource.split(/[\\/]+/) : segmentSource.split(/\/+/)
+    ).filter(Boolean);
+    const lastSegment = rawSegments[rawSegments.length - 1];
+    if (
+      input.direction === "to-desktop" &&
+      (input.desktopPath === "~" ||
+        trailingSep ||
+        lastSegment === undefined ||
+        lastSegment === "." ||
+        lastSegment === "..")
+    )
+      throw new DesktopExecutionError({
+        code: "invalid-destination",
+        message: "Destination paths must name a target entry directly.",
+      });
+    const desktopPath = rawDesktopPath;
+    if (
+      input.direction === "to-desktop" &&
+      NodePath.resolve(desktopPath) === NodePath.parse(NodePath.resolve(desktopPath)).root
+    )
       throw new DesktopExecutionError({
         code: "invalid-destination",
         message: "The destination cannot be a filesystem root.",

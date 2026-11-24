@@ -23,6 +23,7 @@ from transfer_format import (
     TransferError,
     check_size,
     digest_file,
+    resolve_guest_path,
     unexpected_error_code,
     validate_symlink_target,
 )
@@ -236,8 +237,8 @@ def extract_raw(
     owner_gid: int | None,
 ) -> Summary:
     """Extracts one validated raw bundle through a fresh sibling staging path."""
-    destination = os.path.abspath(destination)
-    if destination == os.path.abspath(os.sep):
+    destination = resolve_guest_path(destination, False)
+    if destination == "/":
         raise TransferError(
             "the filesystem root cannot be a transfer destination", "invalid-destination"
         )

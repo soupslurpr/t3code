@@ -1659,7 +1659,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
     },
   }),
   Layer.mock(ComputerAutomationRouter)({}),
-  Layer.mock(DesktopTransfers)({ download: () => null }),
+  Layer.mock(DesktopTransfers)({ download: () => Effect.succeed(null) }),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
   Layer.mock(HostResources.HostResources)({}),
   Layer.mock(McpAppRequests.McpAppRequests)({}),
@@ -2323,6 +2323,15 @@ it.effect(
       Effect.provide(
         Layer.mergeAll(
           Layer.fresh(layerConfigSources),
+          Layer.mock(UserDesktopHosts)({
+            forSocket: () => {
+              throw new Error("Unexpected desktop host socket");
+            },
+          }),
+          Layer.mock(ComputerObservationStore)({}),
+          Layer.mock(DesktopExecutionAuthorizationChannel)({
+            reserveWorktreeCleanup: Effect.succeed(true),
+          }),
           Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
           Layer.mock(ServerBrowser.ServerBrowser)({}),
         ),
@@ -2428,6 +2437,15 @@ it.effect("a scratch folder whose Git check recovers after the snapshot reaches 
     Effect.provide(
       Layer.mergeAll(
         Layer.fresh(layerConfigSources),
+        Layer.mock(UserDesktopHosts)({
+          forSocket: () => {
+            throw new Error("Unexpected desktop host socket");
+          },
+        }),
+        Layer.mock(ComputerObservationStore)({}),
+        Layer.mock(DesktopExecutionAuthorizationChannel)({
+          reserveWorktreeCleanup: Effect.succeed(true),
+        }),
         Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
         Layer.mock(ServerBrowser.ServerBrowser)({}),
       ),
@@ -3475,6 +3493,15 @@ it.effect(
       Effect.provide(
         Layer.mergeAll(
           Layer.fresh(layerConfigSources),
+          Layer.mock(UserDesktopHosts)({
+            forSocket: () => {
+              throw new Error("Unexpected desktop host socket");
+            },
+          }),
+          Layer.mock(ComputerObservationStore)({}),
+          Layer.mock(DesktopExecutionAuthorizationChannel)({
+            reserveWorktreeCleanup: Effect.succeed(true),
+          }),
           Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
           Layer.mock(ServerBrowser.ServerBrowser)({}),
         ),
@@ -3569,6 +3596,15 @@ it.effect(
       Effect.provide(
         Layer.mergeAll(
           Layer.fresh(layerConfigSources),
+          Layer.mock(UserDesktopHosts)({
+            forSocket: () => {
+              throw new Error("Unexpected desktop host socket");
+            },
+          }),
+          Layer.mock(ComputerObservationStore)({}),
+          Layer.mock(DesktopExecutionAuthorizationChannel)({
+            reserveWorktreeCleanup: Effect.succeed(true),
+          }),
           Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
           Layer.mock(ServerBrowser.ServerBrowser)({}),
         ),
@@ -5394,6 +5430,15 @@ const makeOmittableShellWireCaller = Effect.fn("test.makeOmittableShellWireCalle
 
 const layerOmittableShellTest = Layer.mergeAll(
   EventSink.layer.pipe(Layer.provideMerge(Layer.fresh(omittableShellStores))),
+  Layer.mock(UserDesktopHosts)({
+    forSocket: () => {
+      throw new Error("Unexpected desktop host socket");
+    },
+  }),
+  Layer.mock(ComputerObservationStore)({}),
+  Layer.mock(DesktopExecutionAuthorizationChannel)({
+    reserveWorktreeCleanup: Effect.succeed(true),
+  }),
   Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
   Layer.mock(ServerBrowser.ServerBrowser)({}),
 );
@@ -6069,6 +6114,15 @@ it.effect(
       Effect.provide(
         Layer.mergeAll(
           Layer.fresh(layerConfigSources),
+          Layer.mock(UserDesktopHosts)({
+            forSocket: () => {
+              throw new Error("Unexpected desktop host socket");
+            },
+          }),
+          Layer.mock(ComputerObservationStore)({}),
+          Layer.mock(DesktopExecutionAuthorizationChannel)({
+            reserveWorktreeCleanup: Effect.succeed(true),
+          }),
           Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
           Layer.mock(ServerBrowser.ServerBrowser)({}),
         ),
@@ -6347,6 +6401,15 @@ it.effect(
       Effect.provide(
         Layer.mergeAll(
           Layer.fresh(layerConfigSources),
+          Layer.mock(UserDesktopHosts)({
+            forSocket: () => {
+              throw new Error("Unexpected desktop host socket");
+            },
+          }),
+          Layer.mock(ComputerObservationStore)({}),
+          Layer.mock(DesktopExecutionAuthorizationChannel)({
+            reserveWorktreeCleanup: Effect.succeed(true),
+          }),
           Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
           Layer.mock(ServerBrowser.ServerBrowser)({}),
         ),

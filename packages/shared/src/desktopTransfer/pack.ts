@@ -222,7 +222,10 @@ export async function packAgentDesktopBundle(
     });
   await using local = input.workspace ? null : await bindAbsoluteTransfer(input.sourcePath, true);
   const workspace = input.workspace ?? local!;
-  if (!workspace.source || NodePath.resolve(input.sourcePath) !== workspace.named)
+  if (
+    !workspace.source ||
+    (input.workspace !== undefined && NodePath.resolve(input.sourcePath) !== workspace.named)
+  )
     throw new AgentDesktopBundleError({
       code: "invalid-entry",
       message: "Source path differs from the bound source.",
