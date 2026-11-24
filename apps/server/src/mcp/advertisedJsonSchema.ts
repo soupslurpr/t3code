@@ -91,8 +91,14 @@ const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject
   return objectMap && itemArray ? objectMap : undefined;
 };
 
-const compact = (schema: Json, optional: boolean): Json => {
-  if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
+const compact = (
+  schema: Json,
+  optional: boolean,
+  preserveNullForField: boolean,
+  preserveOptionalNullFields: ReadonlySet<string> | undefined,
+): Json => {
+  if (Array.isArray(schema))
+    return schema.map((item) => compact(item, false, false, preserveOptionalNullFields));
   if (!Predicate.isObject(schema)) return schema;
   const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   let result: JsonObject = {};
@@ -105,30 +111,52 @@ const compact = (schema: Json, optional: boolean): Json => {
         ? Object.fromEntries(
             Object.entries(value).map(([name, property]) => [
               name,
-              compact(property, !required.has(name)),
+              compact(
+                property,
+                !required.has(name),
+                preserveOptionalNullFields?.has(name) === true,
+                preserveOptionalNullFields,
+              ),
             ]),
           )
-        : compact(value, false);
+        : compact(value, false, false, preserveOptionalNullFields);
   }
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
       .flatMap((branch) => (isBareAnyOf(branch) ? branch.anyOf : [branch]))
-      .filter((branch) => !(optional && isNullSchema(branch)) && !isJsonStringSchema(branch));
+      .filter(
+        (branch) =>
+          !(!preserveNullForField && optional && isNullSchema(branch)) &&
+          !isJsonStringSchema(branch),
+      );
     const { anyOf: _anyOf, ...rest } = result;
-    const only =
-      branches.length === 1
-        ? branches[0]
-        : (mergeTaggedObjects(branches) ?? preferObjectMapOverItemArray(branches));
-    result = Predicate.isObject(only) ? { ...only, ...rest } : { ...rest, anyOf: branches };
+    const nonNull = branches.filter((branch) => !isNullSchema(branch));
+    const hasNull = nonNull.length < branches.length;
+    const merged =
+      nonNull.length === 1
+        ? nonNull[0]
+        : (mergeTaggedObjects(nonNull) ?? preferObjectMapOverItemArray(nonNull));
+    if (Predicate.isObject(merged)) {
+      result = hasNull ? { ...rest, anyOf: [merged, { type: "null" }] } : { ...merged, ...rest };
+    } else {
+      result = { ...rest, anyOf: branches };
+    }
   }
   return result;
 };
 
 /**
- * The input schema T3 advertises for a tool. Drops JSON noise that every thread pays for:
- * `additionalProperties: true`, safe-integer bounds, nested `anyOf`, JSON-string fallbacks, and
- * the `null` branch of optional properties. A tagged union of objects becomes one object.
- * An array-or-object map union advertises only the object map. Decoding still uses the full schema.
+ * Compact input schema advertised for a tool: drops JSON noise and optional `null` branches
+ * (except for listed `preserveOptionalNullFields`), merges tagged object unions, and prefers
+ * object maps over item arrays. Decoding still uses the full schema.
  */
-export const advertisedJsonSchema = (tool: Tool.Any) =>
-  compact(Tool.getJsonSchema(tool), false) as ReturnType<typeof Tool.getJsonSchema>;
+export const advertisedJsonSchema = (
+  tool: Tool.Any,
+  options?: { readonly preserveOptionalNullFields?: ReadonlySet<string> },
+) =>
+  compact(
+    Tool.getJsonSchema(tool),
+    false,
+    false,
+    options?.preserveOptionalNullFields,
+  ) as ReturnType<typeof Tool.getJsonSchema>;

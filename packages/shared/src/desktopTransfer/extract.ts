@@ -316,8 +316,11 @@ export async function extractAgentDesktopBundle(
     ? null
     : await bindAbsoluteTransfer(input.destinationPath, false, input.loadKoffi);
   const workspace = input.workspace ?? local!;
-  const destinationPath = NodePath.resolve(input.destinationPath);
-  if (workspace.source || workspace.named !== destinationPath)
+  const destinationPath = workspace.named;
+  if (
+    workspace.source ||
+    (input.workspace !== undefined && workspace.named !== NodePath.resolve(input.destinationPath))
+  )
     throw new AgentDesktopBundleError({
       code: "invalid-entry",
       message: "Destination differs from its bound import path.",
