@@ -453,11 +453,16 @@ const serviceProtectCommand = Command.make("protect", {
             );
           }
 
+          const isFork = forkBuildUpdateBlockReason() !== undefined;
           yield* Console.log(
             [
               "Keeps T3 Code running when agents fill this machine's memory:",
-              "  - reserves memory for the T3 Code server, so the kernel takes memory from agents first",
-              "  - makes the out-of-memory killer pick agents before the server",
+              isFork
+                ? "  - reserves memory for T3 Code via systemd user-slice drop-ins"
+                : "  - reserves memory for the T3 Code server, so the kernel takes memory from agents first",
+              isFork
+                ? "  - configures systemd OOM score drop-ins (the per-service score applies only to a systemd `t3code.service` unit, which this fork build does not manage)"
+                : "  - makes the out-of-memory killer pick agents before the server",
               "It adds systemd drop-in files and changes nothing else. Undo with `t3 service protect --undo`.",
             ].join("\n"),
           );
@@ -487,7 +492,6 @@ const serviceProtectCommand = Command.make("protect", {
           }
           if (!(yield* confirm(flags.yes, "Apply these settings?"))) return;
           yield* ServiceProtection.applyProtection(plan);
-          const isFork = forkBuildUpdateBlockReason() !== undefined;
           yield* Console.log(
             memoryController
               ? isFork

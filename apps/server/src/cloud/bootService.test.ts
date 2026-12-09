@@ -569,6 +569,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         realLauncherClosed = true;
         realLauncher.close();
         expect(yield* Fiber.join(uninstallFiber)).toBe(true);
+
+        // When the registered task is unreadable, uninstall ignores stale staged XML's lock (staleLauncher is still locked).
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        control.task = { xml: otherRenderedTaskXml, enabled: true, invalidUtf8: true };
+        expect(yield* service.uninstall).toBe(true);
+
         expect(yield* service.uninstall).toBe(false);
         expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
         expect(yield* service.restart).toBe("skipped");

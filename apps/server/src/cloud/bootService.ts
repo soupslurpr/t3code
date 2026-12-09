@@ -1055,7 +1055,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     const unit =
       registered.state === "present" && serviceTaskBaseDirOf(registered.xml) !== undefined
         ? Option.some(registered.xml)
-        : yield* readUnit().pipe(Effect.option);
+        : registered.state === "unreadable"
+          ? Option.none()
+          : yield* readUnit().pipe(Effect.option);
     yield* runner.run({ command: schtasks, args: ["/End", ...windowsTask] }).pipe(Effect.ignore);
     yield* Effect.tryPromise({
       try: (signal) => waitForServiceLauncherExit(launcherLockPath(unit), signal),
