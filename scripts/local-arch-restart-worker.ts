@@ -19,7 +19,6 @@ import {
 import {
   assertSupportedRestartContinuation,
   RestartContinuation,
-  type RestartContinuation as RestartContinuationType,
   verifyRestartContinuation,
 } from "./arch/restart-continuation.ts";
 export { INSTALLED_ASAR, INSTALLED_EXECUTABLE, sha256File as hashInstalledFile };
@@ -63,22 +62,7 @@ const WorkerRestartPlanSchema = Schema.Struct({
   appEnvironment: Schema.Record(Schema.String, Schema.String),
 });
 
-export interface RestartPlan {
-  readonly unit: string;
-  readonly backendUnit?: string;
-  readonly app: ProcessIdentity;
-  readonly backend: ProcessIdentity;
-  readonly sourceDatabasePath: string;
-  readonly restartDatabasePath: string;
-  readonly threadId: string;
-  readonly continuation: RestartContinuationType;
-  readonly packageVersion: string;
-  readonly gitCommit: string;
-  readonly asarSha256: string;
-  readonly executableSha256: string;
-  readonly workingDirectory: string;
-  readonly appEnvironment: Readonly<Record<string, string>>;
-}
+export type RestartPlan = typeof WorkerRestartPlanSchema.Type;
 
 const decodeRestartPlanBase = Schema.decodeUnknownSync(RestartPlanBaseSchema);
 const decodeWorkerRestartPlanSync = Schema.decodeUnknownSync(WorkerRestartPlanSchema);
