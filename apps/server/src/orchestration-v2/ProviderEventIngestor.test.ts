@@ -1,8 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeSqlite from "node:sqlite";
-import { providerReadSteer } from "../../../../scripts/arch/restart-execution.ts";
 import {
   CheckpointId,
   CheckpointRef,
@@ -1476,14 +1474,20 @@ layer("ProviderEventIngestorV2", (it) => {
       });
       const readItem = projections.getTurnItem({ threadId, itemId: item.id });
       const before = yield* readItem;
-      const fs = yield* FileSystem.FileSystem;
       const sql = yield* SqlClient.SqlClient;
-      const readReceipt = Effect.gen(function* () {
-        const path = yield* fs.makeTempFileScoped({ suffix: ".sqlite" });
-        yield* sql`VACUUM INTO ${path}`;
-        using snapshot = new NodeSqlite.DatabaseSync(path, { readOnly: true });
-        return providerReadSteer(snapshot, threadId, runId, messageId);
-      });
+      const readReceipt = sql<{ readonly providerTurnId: string }>`
+        SELECT json_extract(payload_json, '$.providerTurnId') AS "providerTurnId"
+        FROM orchestration_events
+        WHERE application_event_version = 2
+          AND aggregate_kind = 'thread'
+          AND stream_id = ${threadId}
+          AND command_id IS NULL
+          AND event_type = 'turn-item.updated'
+          AND event_id GLOB '*:monitor-steer-read'
+          AND json_extract(payload_json, '$.id') = ${item.id}
+          AND json_extract(payload_json, '$.status') = 'completed'
+        LIMIT 1
+      `.pipe(Effect.map((rows) => rows[0]?.providerTurnId));
       const steer = (status: "pending" | "completed" | "cancelled", target = runId) =>
         ingestor.ingestNormalized({
           threadId,
