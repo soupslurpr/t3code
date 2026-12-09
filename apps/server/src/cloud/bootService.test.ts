@@ -570,7 +570,21 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         realLauncher.close();
         expect(yield* Fiber.join(uninstallFiber)).toBe(true);
 
-        // When the registered task is unreadable or has an unparseable home (e.g. unquoted --base-dir),
+        // Unquoted `--base-dir "path"` in registered XML must still report ownership and block wrong-home uninstall.
+        control.task = {
+          xml: originalTaskXml.replace('"--base-dir"', "--base-dir"),
+          enabled: true,
+        };
+        expect(yield* otherHomeService.status).toMatchObject({
+          installed: true,
+          installedBaseDir: plan.baseDir,
+          otherBaseDir: plan.baseDir,
+        });
+        expect((yield* otherHomeService.uninstall.pipe(Effect.flip))._tag).toBe(
+          "BootServiceOtherBaseDirError",
+        );
+
+        // When the registered task is unreadable or has an unparseable home (no --base-dir),
         // uninstall ignores stale staged XML's lock (staleLauncher is still locked).
         yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
         control.task = { xml: otherRenderedTaskXml, enabled: true, invalidUtf8: true };
@@ -578,7 +592,10 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
         yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
         control.task = {
-          xml: originalTaskXml.replace('"--base-dir"', "--base-dir"),
+          xml: originalTaskXml.replace(
+            /<Arguments>[^<]*<\/Arguments>/,
+            "<Arguments>--headless</Arguments>",
+          ),
           enabled: true,
         };
         expect(yield* service.uninstall).toBe(true);
@@ -632,16 +649,28 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
         }
 
-        // Even a plist for a different home refuses fork maintenance until uninstalled.
+        // An XML comment between <key>T3CODE_HOME</key> and <string> must still preserve ownership for status/uninstall.
         const otherEncodedHome = `${home}/someone's/.t3`;
+        const commentedPlist = basePlist.replace(
+          `<key>T3CODE_HOME</key>\n    <string>${apostropheHome}</string>`,
+          `<key>T3CODE_HOME</key>\n    <!-- home comment -->\n    <string>${otherEncodedHome.replace("'", "&apos;")}</string>`,
+        );
+        yield* fs.writeFileString(plan.unitPath, commentedPlist);
+        expect((yield* service.status).otherBaseDir).toBe(otherEncodedHome);
+
+        // Even a plist for a different home refuses fork maintenance until uninstalled, naming the owning --base-dir.
         yield* fs.writeFileString(
           plan.unitPath,
           basePlist.replaceAll(apostropheHome, otherEncodedHome.replace("'", "&apos;")),
         );
         expect((yield* service.status).otherBaseDir).toBe(otherEncodedHome);
-        expect(
-          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
-        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        const otherRefusal = yield* service
+          .withStopped(Effect.succeed("repaired"))
+          .pipe(Effect.flip);
+        expect(otherRefusal).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(otherRefusal.message).toContain(
+          BootService.formatBootServiceBaseDirOption(otherEncodedHome),
+        );
       }),
   );
 

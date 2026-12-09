@@ -1126,15 +1126,32 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     function* (operation: "restart" | "maintenance") {
       if (forkBuildUpdateBlockReason() === undefined) return "allow" as const;
       const unitExists = yield* fs.exists(unitPath);
-      const windowsRegistered =
-        detectedManager?.kind === "schtasks" &&
-        (yield* readRegisteredWindowsTask()).state !== "absent";
-      if (!unitExists && !windowsRegistered) return "absent" as const;
+      const registered =
+        detectedManager?.kind === "schtasks" ? yield* readRegisteredWindowsTask() : undefined;
+      if (!unitExists && (registered === undefined || registered.state === "absent")) {
+        return "absent" as const;
+      }
+      const detectedBaseDir =
+        registered?.state === "present"
+          ? serviceTaskBaseDirOf(registered.xml)
+          : registered?.state === "unreadable"
+            ? undefined
+            : unitExists
+              ? yield* readUnit().pipe(
+                  Effect.map((unit) =>
+                    detectedManager?.kind === "schtasks"
+                      ? serviceTaskBaseDirOf(unit)
+                      : bootServiceBaseDirOf(unit),
+                  ),
+                  Effect.orElseSucceed(() => undefined),
+                )
+              : undefined;
+      const uninstallCommand = `t3 service uninstall ${formatBootServiceBaseDirOption(detectedBaseDir ?? input.baseDir)}`;
       return yield* new BootServiceForkUpdateRefusedError({
         reason:
           operation === "restart"
-            ? "This fork build does not manage or restart background services. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly."
-            : "Refusing offline maintenance while an installed background service exists for this user. Uninstall the inherited service with `t3 service uninstall` and retry.",
+            ? `This fork build does not manage or restart background services. Uninstall the inherited service with \`${uninstallCommand}\` and start the installed fork directly.`
+            : `Refusing offline maintenance while an installed background service exists for this user. Uninstall the inherited service with \`${uninstallCommand}\` and retry.`,
       });
     },
     Effect.mapError((cause) =>
