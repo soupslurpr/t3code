@@ -134,10 +134,17 @@ export function createViewerSlot() {
     const previous = closing;
     const drain = viewer.close();
     const released = Promise.allSettled([previous, drain]);
-    closing = released.then(([, result]) => {
+    const nextClosing = released.then(([, result]) => {
       if (result.status === "rejected") throw result.reason;
     });
-    return closing;
+    closing = nextClosing;
+    // Clear settled rejections after reporting so a subsequent reopen does not replay an old close error.
+    void nextClosing
+      .catch(() => {})
+      .finally(() => {
+        if (closing === nextClosing) closing = Promise.resolve();
+      });
+    return nextClosing;
   };
   return {
     close,
@@ -145,7 +152,12 @@ export function createViewerSlot() {
     async open(viewer: ExclusiveViewer, access: ComputerAutomationAccess) {
       if (current && current !== viewer) void close(current).catch(() => {});
       current = viewer;
-      await closing;
+      try {
+        await closing;
+      } catch (cause) {
+        if (current === viewer) current = null;
+        throw cause;
+      }
       if (current === viewer) await viewer.open(access);
     },
   };

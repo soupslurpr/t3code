@@ -226,6 +226,14 @@ function DesktopViewerSession({ client, desktopId, status, canControl, onChange 
           return viewers.close(handle).finally(() => closeViewer());
         },
       };
+      // Clear this viewer's prior access state before installing the replacement session so
+      // downgrading from control to view does not trigger the stale lostAccess check mid-open.
+      if (current.current !== null) {
+        drag.current = null;
+        setAccess(null);
+        setFrame(null);
+        setAcquired(undefined);
+      }
       current.current = session;
       await viewers.open(handle, next).catch(async (cause) => {
         if (intent.current === token) setError(desktopError(cause));

@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ThreadId,
   type ComputerAutomationSnapshot,
   type ComputerAutomationStatus,
   type UserDesktopHumanRequest,
@@ -9,6 +10,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
 import type { DesktopClient } from "./desktopClient";
+import { DesktopPermissions } from "./DesktopPermissions";
 import { DesktopViewer } from "./DesktopViewer";
 
 const status: ComputerAutomationStatus = {
@@ -170,4 +172,128 @@ it("cancels a pending open when the user closes the viewer during another deskto
   await expect.element(screen.getByRole("button", { name: "View live" })).toBeEnabled();
   expect(requests).not.toContain("new:request-view");
   await expect.element(screen.getByRole("img")).not.toBeInTheDocument();
+});
+
+it("keeps the viewer open when downgrading from control to view on the same desktop", async () => {
+  const calls: string[] = [];
+  const client = clientWith(async (request) => {
+    calls.push(request.operation);
+    if (request.operation === "snapshot") return capture;
+    if (request.operation === "request-view") {
+      return {
+        ...status,
+        lease: { access: "view", controller: null, canReturnControl: false },
+      };
+    }
+    return status;
+  });
+  await using screen = await render(
+    <DesktopViewer
+      desktopId="desktop"
+      client={client}
+      status={status}
+      canControl
+      onChange={() => {}}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Take control" }));
+  await expect.element(screen.getByRole("img", { name: "Live desktop view" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "View live" }));
+  await vi.waitFor(() => expect(calls).toContain("request-view"));
+  await expect.element(screen.getByRole("img", { name: "Live desktop view" })).toBeVisible();
+  expect(calls.filter((operation) => operation === "release")).toHaveLength(1);
+});
+
+it("reopens on the first click after a reported release failure", async () => {
+  let failRelease = true;
+  const calls: string[] = [];
+  const client = clientWith(async (request) => {
+    calls.push(request.operation);
+    if (request.operation === "release" && failRelease) {
+      failRelease = false;
+      throw new Error("Lease release failed");
+    }
+    return request.operation === "snapshot" ? capture : status;
+  });
+  await using screen = await render(
+    <DesktopViewer
+      desktopId="desktop"
+      client={client}
+      status={status}
+      canControl
+      onChange={() => {}}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "View live" }));
+  await expect.element(screen.getByRole("img", { name: "Live desktop view" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Close viewer" }));
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("Lease release failed");
+  await userEvent.click(screen.getByRole("button", { name: "View live" }));
+  await expect.element(screen.getByRole("img", { name: "Live desktop view" })).toBeVisible();
+  expect(calls.filter((operation) => operation === "request-view")).toHaveLength(2);
+});
+
+it("uses the pending request's source thread when approving or denying from Settings", async () => {
+  const environmentId = EnvironmentId.make("environment");
+  const sourceThreadId = ThreadId.make("pending-thread");
+  const allowed = Atom.make(true);
+  const permissionThreads: Array<ThreadId | undefined> = [];
+  const invoked: Array<{ threadId: ThreadId | undefined; action: string }> = [];
+  const makeClient = (threadId?: ThreadId): DesktopClient<UserDesktopHumanRequest> => ({
+    environmentId,
+    threadId,
+    permission: (request) => {
+      if (
+        request.operation === "screen-permission" &&
+        (request.action === "approve" || request.action === "deny")
+      ) {
+        permissionThreads.push(threadId);
+      }
+      return allowed;
+    },
+    invoke: async (request) => {
+      if (request.operation === "screen-permission" && request.action === "status") {
+        return {
+          protocolVersion: 2,
+          remoteApprovalAvailable: true,
+          grants: [],
+          pendingRequests: [
+            {
+              requestId: "req-1",
+              environmentId,
+              threadId: sourceThreadId,
+              capability: "control",
+              requiresLocalApproval: false,
+              expiresAt: "2030-01-01T00:00:00.000Z",
+              proposedPolicy: {
+                scope: "thread",
+                lifetime: "automatic",
+                deadline: null,
+                remembered: false,
+              },
+            },
+          ],
+        };
+      }
+      if (request.operation === "screen-permission") {
+        invoked.push({ threadId, action: request.action });
+      }
+      return null;
+    },
+    forThread: (nextThreadId) => makeClient(nextThreadId ?? threadId),
+  });
+  await using screen = await render(
+    <DesktopPermissions
+      client={makeClient(undefined)}
+      desktop={{ kind: "user", desktopId: "desktop-1" }}
+      capabilities={["view", "control"]}
+    />,
+  );
+  await expect.element(screen.getByRole("button", { name: "Approve" })).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+  await vi.waitFor(() =>
+    expect(invoked).toContainEqual({ threadId: sourceThreadId, action: "approve" }),
+  );
+  expect(permissionThreads.length).toBeGreaterThan(0);
+  expect(permissionThreads.every((id) => id === sourceThreadId)).toBe(true);
 });

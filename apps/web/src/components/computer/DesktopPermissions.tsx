@@ -2,6 +2,7 @@ import {
   buildDesktopGrantRequest,
   executionAccessRequest,
   screenPermissionRequest,
+  type DesktopGrantChange,
 } from "@t3tools/client-runtime/computer/grantRequest";
 import { Checkbox } from "../ui/checkbox";
 import { useDesktopLabels } from "./desktopLabels";
@@ -25,6 +26,23 @@ import { useDesktopRead, type DesktopClient } from "./desktopClient";
 type Capability = DesktopCapabilityGrant["capability"];
 type Client = DesktopClient<UserDesktopHumanRequest>;
 const screenSchema = Schema.NullOr(DesktopScreenAuthorization);
+
+function grantAction(
+  client: Client,
+  desktop: UserDesktopTarget,
+  execution: boolean,
+  change: DesktopGrantChange,
+) {
+  const built = buildDesktopGrantRequest(
+    { desktopId: desktop.desktopId, threadId: client.threadId },
+    execution,
+    change,
+  );
+  return {
+    client: built.threadId && client.forThread ? client.forThread(built.threadId) : client,
+    request: built.request,
+  };
+}
 
 function GrantForm({
   client,
@@ -119,14 +137,12 @@ function GrantForm({
         <Checkbox checked={remembered} onCheckedChange={setRemembered} /> {gt`Remember permission`}
       </label>
       <GuardedAction
-        client={client}
-        request={
-          buildDesktopGrantRequest(
-            { desktopId: desktop.desktopId, threadId: client.threadId },
-            capability === "execution",
-            { action: "save", capability, policy, ...(initial ? { grant: initial } : {}) },
-          ).request
-        }
+        {...grantAction(client, desktop, capability === "execution", {
+          action: "save",
+          capability,
+          policy,
+          ...(initial ? { grant: initial } : {}),
+        })}
         onSuccess={onSave}
         disabled={
           (lifetime === "until-time" || deadline !== "") && !(time > Date.parse(nowMinute + "Z"))
@@ -218,16 +234,12 @@ export function DesktopPermissions({
               {gt`Edit`}
             </button>
             <GuardedAction
-              client={client}
+              {...grantAction(client, desktop, g.capability === "execution", {
+                action: "remove",
+                grant: g,
+              })}
               destructive
               onSuccess={refresh}
-              request={
-                buildDesktopGrantRequest(
-                  { desktopId: desktop.desktopId, threadId: client.threadId },
-                  g.capability === "execution",
-                  { action: "remove", grant: g },
-                ).request
-              }
             >
               {gt`Revoke`}
             </GuardedAction>
@@ -273,15 +285,11 @@ export function DesktopPermissions({
               {(["approve", "deny"] as const).map((action) => (
                 <GuardedAction
                   key={action}
-                  client={client}
+                  {...grantAction(client, desktop, p.capability === "execution", {
+                    action,
+                    pending: p,
+                  })}
                   onSuccess={refresh}
-                  request={
-                    buildDesktopGrantRequest(
-                      { desktopId: desktop.desktopId, threadId: client.threadId },
-                      p.capability === "execution",
-                      { action, pending: p },
-                    ).request
-                  }
                 >
                   {action === "approve" ? gt`Approve` : gt`Deny`}
                 </GuardedAction>
