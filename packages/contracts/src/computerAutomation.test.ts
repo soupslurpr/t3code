@@ -472,32 +472,33 @@ describe("computer automation contracts", () => {
     ).toMatchObject([{ id: "composer", frame: { id: "frame-2" } }]);
   });
 
-  it("represents an unsupported host without inventing a backend", () => {
+  it("accepts status states across host, permission, capture health, display, and lease combinations", () => {
+    const base = {
+      available: true,
+      backend: "gnome-wayland-portal" as const,
+      permission: "remembered" as const,
+      rememberedAccess: ["view", "control"] as const,
+      displayState: "active" as const,
+      keepAwake: false,
+      displays: [],
+      cursor: null,
+    };
     expect(
       decodeStatus({
+        ...base,
         available: false,
         backend: null,
         permission: "unavailable",
         rememberedAccess: [],
         displayState: "unknown",
-        keepAwake: false,
-        displays: [],
-        cursor: null,
         detail: "GNOME Wayland is required",
       }),
     ).toMatchObject({ available: false, backend: null, permission: "unavailable" });
-  });
-
-  it("represents control authorization that is waiting for the native prompt", () => {
     expect(
       decodeStatus({
-        available: true,
-        backend: "gnome-wayland-portal",
+        ...base,
         permission: "pending",
         rememberedAccess: [],
-        displayState: "active",
-        keepAwake: false,
-        displays: [],
         captureHealth: [
           {
             displayId: "display-0",
@@ -514,56 +515,17 @@ describe("computer automation contracts", () => {
             },
           },
         ],
-        cursor: null,
       }),
     ).toMatchObject({
       available: true,
       permission: "pending",
       captureHealth: [{ state: "degraded", consecutiveFailures: 3 }],
     });
-  });
-
-  it("represents remembered consent without claiming a session is active", () => {
     expect(
       decodeStatus({
-        available: true,
-        backend: "gnome-wayland-portal",
-        permission: "remembered",
-        rememberedAccess: ["view", "control"],
-        displayState: "active",
-        keepAwake: false,
-        displays: [],
-        cursor: null,
-      }),
-    ).toMatchObject({ available: true, permission: "remembered" });
-  });
-
-  it("represents an active view-only session", () => {
-    expect(
-      decodeStatus({
-        available: true,
-        backend: "gnome-wayland-portal",
+        ...base,
         permission: "view-only",
-        rememberedAccess: ["view"],
-        displayState: "active",
         keepAwake: true,
-        displays: [],
-        cursor: null,
-      }),
-    ).toMatchObject({ available: true, permission: "view-only" });
-  });
-
-  it("represents redacted logical lease ownership", () => {
-    expect(
-      decodeStatus({
-        available: true,
-        backend: "gnome-wayland-portal",
-        permission: "view-only",
-        rememberedAccess: ["view", "control"],
-        displayState: "active",
-        keepAwake: true,
-        displays: [],
-        cursor: null,
         lease: {
           access: "view",
           controller: { kind: "agent", sameEnvironment: false },
@@ -572,26 +534,15 @@ describe("computer automation contracts", () => {
         },
       }),
     ).toMatchObject({
+      permission: "view-only",
       lease: {
         access: "view",
         controller: { kind: "agent", sameEnvironment: false },
         takeoverLeaseId: "computer-lease-2",
       },
     });
-  });
-
-  it("reports a locked display separately from its keep-awake lease", () => {
     expect(
-      decodeStatus({
-        available: true,
-        backend: "gnome-wayland-portal",
-        permission: "remembered",
-        rememberedAccess: ["control"],
-        displayState: "locked",
-        keepAwake: false,
-        displays: [],
-        cursor: null,
-      }),
+      decodeStatus({ ...base, rememberedAccess: ["control"], displayState: "locked" }),
     ).toMatchObject({ displayState: "locked", keepAwake: false });
   });
 
