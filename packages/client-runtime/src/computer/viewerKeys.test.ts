@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { createViewerKeys } from "./viewerKeys.ts";
+import { createViewerKeys, viewerKey } from "./viewerKeys.ts";
 
 it("drains held keys after blur even while a key-down is in flight", async () => {
   const started = Promise.withResolvers<void>();
@@ -35,4 +35,13 @@ it("releases a shared logical modifier only after both physical keys are lifted"
   await keys.up("ShiftRight");
   await keys.close();
   expect(sent).toEqual(["key_down Shift", "key_up Shift"]);
+});
+
+it("maps physical browser key codes to viewer key names", () => {
+  expect(viewerKey("ShiftLeft")).toBe("ShiftLeft");
+  expect(viewerKey("ShiftRight")).toBe("ShiftRight");
+  expect(viewerKey("KeyQ")).toBe("q");
+  expect(viewerKey("Digit4")).toBe("4");
+  expect(viewerKey("Slash")).toBe("/");
+  expect(viewerKey("Unidentified")).toBeUndefined();
 });

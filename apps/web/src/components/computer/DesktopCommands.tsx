@@ -18,7 +18,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { GuardedAction, DesktopError, DesktopSection } from "./DesktopControls";
 import { DesktopCommandForm } from "./DesktopCommandForm";
-import { executionAccess } from "./DesktopPermissions";
+import { executionAccessRequest } from "@t3tools/client-runtime/computer/grantRequest";
 import { type DesktopClient, useDesktopRead, useUserDesktopClient } from "./desktopClient";
 
 type Client = DesktopClient<UserDesktopHumanRequest>;
@@ -218,7 +218,7 @@ function ProcessControls({
   });
   const access = useDesktopRead(
     client,
-    executionAccess(desktop, { action: "status" }),
+    executionAccessRequest(desktop, { action: "status" }),
     DesktopExecutionAccess,
     6000,
   );

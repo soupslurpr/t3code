@@ -1,5 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { createDesktopViewer } from "@t3tools/client-runtime/computer/viewer";
+import {
+  createDesktopViewer,
+  createViewerSlot,
+  viewerPoint,
+  type ExclusiveViewer,
+  type ViewerFrame,
+} from "@t3tools/client-runtime/computer/viewer";
+import { viewerKey } from "@t3tools/client-runtime/computer/viewerKeys";
 import {
   ComputerAutomationSnapshot,
   ComputerAutomationStatus,
@@ -16,12 +23,6 @@ import { readLocalApi } from "~/localApi";
 import { Button } from "../ui/button";
 import { desktopError, type DesktopClient } from "./desktopClient";
 import { DesktopError, DesktopSelect } from "./DesktopControls";
-import {
-  applyViewerSnapshot,
-  viewerKey,
-  viewerPoint,
-  type ViewerFrame,
-} from "./desktopViewerFrame";
 
 type ViewerRequest =
   | { operation: "request-view" | "release" | "return-control"; desktopId: string }
@@ -37,8 +38,7 @@ interface Session {
   stop(handback?: boolean): Promise<void>;
 }
 // A route change can unmount one viewer and open another while its final key-up is still in flight.
-let activeSession: Session | null = null;
-let releasing: Promise<void> = Promise.resolve();
+const viewers = createViewerSlot();
 let latestOpen: symbol | undefined;
 
 interface ViewerProps {
@@ -148,9 +148,6 @@ function DesktopViewerSession({ client, desktopId, status, canControl, onChange 
       )
         return;
       if (!pending()) return;
-      if (activeSession) await activeSession.stop();
-      await releasing;
-      if (!pending()) return;
       let handback = false;
       let closing: Promise<void> | undefined;
       const viewer = createDesktopViewer({
@@ -186,8 +183,8 @@ function DesktopViewerSession({ client, desktopId, status, canControl, onChange 
             ? client.invoke({ operation: "return-control", desktopId }).finally(release)
             : release();
         },
-        onFrame: (snapshot) => {
-          if (current.current === session) setFrame((last) => applyViewerSnapshot(last, snapshot));
+        onFrame: (nextFrame) => {
+          if (current.current === session) setFrame(nextFrame);
         },
         onError: (cause) => {
           if (current.current === session) {
@@ -196,26 +193,41 @@ function DesktopViewerSession({ client, desktopId, status, canControl, onChange 
           }
         },
       });
+      const clearLocal = () => {
+        if (current.current === session) {
+          current.current = null;
+          drag.current = null;
+          setAccess(null);
+          setFrame(null);
+          setAcquired(undefined);
+        }
+      };
+      const closeViewer = () => {
+        if (closing) return closing;
+        clearLocal();
+        closing = viewer.close();
+        return closing;
+      };
+      const handle: ExclusiveViewer = {
+        open: async (mode) => {
+          if (!pending()) {
+            await closeViewer();
+            return;
+          }
+          await viewer.open(mode);
+        },
+        close: closeViewer,
+      };
       const session: Session = {
         viewer,
         stop(returnControl = false) {
-          if (closing) return closing;
           handback = returnControl;
-          if (current.current === session) {
-            current.current = null;
-            drag.current = null;
-            setAccess(null);
-            setFrame(null);
-            setAcquired(undefined);
-          }
-          if (activeSession === session) activeSession = null;
-          closing = viewer.close();
-          releasing = closing.catch(() => {});
-          return closing;
+          clearLocal();
+          return viewers.close(handle).finally(() => closeViewer());
         },
       };
-      current.current = activeSession = session;
-      await viewer.open(next).catch(async (cause) => {
+      current.current = session;
+      await viewers.open(handle, next).catch(async (cause) => {
         if (intent.current === token) setError(desktopError(cause));
         await session.stop();
       });
@@ -238,7 +250,7 @@ function DesktopViewerSession({ client, desktopId, status, canControl, onChange 
     intent.current = token;
     setBusy(true);
     try {
-      await (current.current?.stop(returnControl) ?? releasing);
+      await (current.current?.stop(returnControl) ?? viewers.drain());
       if (intent.current === token) onChange();
     } catch (cause) {
       if (intent.current === token) setError(desktopError(cause));

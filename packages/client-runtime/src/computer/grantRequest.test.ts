@@ -1,10 +1,10 @@
 import { EnvironmentId, ThreadId, type DesktopCapabilityGrant } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
-import { grantRequest } from "./desktopGrantRequest";
+import { buildDesktopGrantRequest } from "./grantRequest.ts";
 
 const environmentId = EnvironmentId.make("environment-a");
 const threadId = ThreadId.make("owner-thread");
-const target = { environmentId, kind: "user", desktopId: "desktop-a", label: "Desktop" } as const;
+const target = { desktopId: "desktop-a" } as const;
 const desktop = { kind: "user", desktopId: target.desktopId } as const;
 const policy = {
   scope: "thread",
@@ -31,9 +31,14 @@ const grant: DesktopCapabilityGrant = {
   migrated: false,
 };
 
-it("edits and removes the revision and thread that own the selected grant from Settings", () => {
+it("edits and removes the revision and thread that own the selected grant", () => {
   expect(
-    grantRequest(target, true, { action: "save", capability: "execution", policy, grant }),
+    buildDesktopGrantRequest(target, true, {
+      action: "save",
+      capability: "execution",
+      policy,
+      grant,
+    }),
   ).toEqual({
     threadId,
     request: {
@@ -54,7 +59,9 @@ it("edits and removes the revision and thread that own the selected grant from S
       },
     },
   });
-  expect(grantRequest(target, true, { action: "remove", grant, stopWork: true })).toMatchObject({
+  expect(
+    buildDesktopGrantRequest(target, true, { action: "remove", grant, stopWork: true }),
+  ).toMatchObject({
     threadId,
     request: {
       input: {
@@ -64,7 +71,7 @@ it("edits and removes the revision and thread that own the selected grant from S
     },
   });
   expect(
-    grantRequest(target, false, {
+    buildDesktopGrantRequest(target, false, {
       action: "save",
       capability: "view",
       policy: { ...policy, scope: "desktop" },
@@ -80,7 +87,24 @@ it("edits and removes the revision and thread that own the selected grant from S
   });
 });
 
-it("approves the pending screen request with its proposed policy and exact source thread", () => {
+it("keeps localPrompt when narrowing an existing desktop-scoped grant", () => {
+  const desktopGrant: DesktopCapabilityGrant = { ...grant, scope: "desktop", threadId: null };
+  expect(
+    buildDesktopGrantRequest(target, true, {
+      action: "save",
+      capability: "execution",
+      policy,
+      grant: desktopGrant,
+    }),
+  ).toMatchObject({
+    request: {
+      operation: "execution",
+      input: { input: { action: "edit", scope: "thread", localPrompt: true } },
+    },
+  });
+});
+
+it("approves and denies a pending screen request with its exact source thread", () => {
   const pending = {
     requestId: "pending",
     environmentId,
@@ -89,7 +113,7 @@ it("approves the pending screen request with its proposed policy and exact sourc
     expiresAt: "2026-01-03T00:00:00.000Z",
     proposedPolicy: policy,
   };
-  expect(grantRequest(target, false, { action: "approve", pending })).toEqual({
+  expect(buildDesktopGrantRequest(target, false, { action: "approve", pending })).toEqual({
     threadId,
     request: {
       operation: "screen-permission",
@@ -99,7 +123,7 @@ it("approves the pending screen request with its proposed policy and exact sourc
       policy,
     },
   });
-  expect(grantRequest(target, false, { action: "deny", pending })).toEqual({
+  expect(buildDesktopGrantRequest(target, false, { action: "deny", pending })).toEqual({
     threadId,
     request: {
       operation: "screen-permission",

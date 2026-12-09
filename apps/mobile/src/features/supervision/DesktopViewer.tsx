@@ -6,7 +6,11 @@ import {
   useNavigation,
   type StaticScreenProps,
 } from "@react-navigation/native";
-import { createDesktopViewer } from "@t3tools/client-runtime/computer/viewer";
+import {
+  createDesktopViewer,
+  createViewerSlot,
+  type ViewerFrame,
+} from "@t3tools/client-runtime/computer/viewer";
 import {
   ComputerAutomationSnapshot,
   ComputerAutomationStatus,
@@ -26,8 +30,6 @@ import { useAppActive } from "../../lib/appState";
 import { environmentConnectedAtom } from "../../state/use-remote-environment-registry";
 import { DesktopInput } from "./DesktopInput";
 import { DesktopLens } from "./DesktopLens";
-import { retainMobileDesktopImage } from "./desktopFrame";
-import { createMobileViewerSlot } from "./mobileViewerSlot";
 import {
   desktopError,
   desktopRouteTarget,
@@ -44,7 +46,7 @@ import { Errors, Panel, SupervisionPage } from "./SupervisionLayout";
 const decodeStatus = Schema.decodeUnknownSync(ComputerAutomationStatus);
 const decodeFrame = Schema.decodeUnknownSync(ComputerAutomationSnapshot);
 const decodeInventory = Schema.decodeUnknownSync(UserDesktopList);
-const viewers = createMobileViewerSlot();
+const viewers = createViewerSlot();
 type Viewer = ReturnType<typeof createDesktopViewer>;
 interface Session {
   viewer: Viewer;
@@ -129,7 +131,7 @@ function ViewerContent(target: DesktopRouteTarget) {
     4_000,
   );
   const [display, setDisplay] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<ComputerAutomationSnapshot | null>(null);
+  const [frame, setFrame] = useState<ViewerFrame | null>(null);
   const [live, setLive] = useState<Viewer | null>(null);
   const [control, setControl] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -143,7 +145,7 @@ function ViewerContent(target: DesktopRouteTarget) {
     session.current = null;
     setLive(null);
     setControl(false);
-    setSnapshot(null);
+    setFrame(null);
     if (!closing) return;
     closing.handback = handback;
     await viewers.close(closing.viewer);
@@ -216,9 +218,8 @@ function ViewerContent(target: DesktopRouteTarget) {
             ? run({ operation: "return-control", desktopId })
             : Promise.resolve()
           ).finally(() => run({ operation: "release", desktopId })),
-        onFrame: (frame) => {
-          if (session.current?.viewer === viewer)
-            setSnapshot((previous) => retainMobileDesktopImage(previous, frame));
+        onFrame: (nextFrame) => {
+          if (session.current?.viewer === viewer) setFrame(nextFrame);
         },
         onError: (cause) => {
           if (session.current?.viewer === viewer) {
@@ -305,12 +306,7 @@ function ViewerContent(target: DesktopRouteTarget) {
         )}
         {live ? (
           <>
-            <DesktopInput
-              viewer={live}
-              snapshot={snapshot}
-              control={controlling}
-              onError={onError}
-            />
+            <DesktopInput viewer={live} frame={frame} control={controlling} onError={onError} />
             <View className="flex-row flex-wrap gap-2">
               {!controlling && (
                 <Button

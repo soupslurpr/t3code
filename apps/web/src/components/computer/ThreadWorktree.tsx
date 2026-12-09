@@ -1,14 +1,13 @@
 import { Checkbox } from "../ui/checkbox";
 import { useNavigate } from "@tanstack/react-router";
 import { buildThreadRouteParams } from "~/threadRoutes";
-import { canManageProjectWorktrees } from "@t3tools/client-runtime/state/projects";
 import {
-  ThreadWorktreeError,
-  threadWorktreeBinding,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+  isLocalChangesWorktreeError,
+  sameThreadWorktreeBinding,
+} from "@t3tools/client-runtime/computer/worktree";
+import { canManageProjectWorktrees } from "@t3tools/client-runtime/state/projects";
+import { threadWorktreeBinding, type ScopedThreadRef } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useState } from "react";
 import { readLocalApi } from "~/localApi";
@@ -22,8 +21,6 @@ import {
 import { Button } from "../ui/button";
 import { DesktopSection, DesktopError } from "./DesktopControls";
 import { desktopError, useScopedCommand } from "./desktopClient";
-
-const isWorktreeError = Schema.is(ThreadWorktreeError);
 
 export function ThreadWorktree({ target, close }: { target: ScopedThreadRef; close: () => void }) {
   const gt = useGT();
@@ -54,13 +51,7 @@ export function ThreadWorktree({ target, close }: { target: ScopedThreadRef; clo
     setError(null);
     setMessage(null);
     const run = async (force: boolean) => {
-      const binding = readThreadShell(target);
-      if (
-        !binding ||
-        binding.projectId !== thread?.projectId ||
-        binding.branch !== thread.branch ||
-        binding.worktreePath !== path
-      ) {
+      if (!sameThreadWorktreeBinding(thread, readThreadShell(target))) {
         setError(gt`This checkout is no longer available in the selected project and environment.`);
         return;
       }
@@ -100,7 +91,7 @@ export function ThreadWorktree({ target, close }: { target: ScopedThreadRef; clo
       try {
         await run(false);
       } catch (cause) {
-        if (!destructive || !isWorktreeError(cause) || cause.reason !== "local-changes") {
+        if (!destructive || !isLocalChangesWorktreeError(cause)) {
           setError(desktopError(cause));
           return;
         }

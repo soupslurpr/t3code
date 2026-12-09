@@ -1,12 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  isLocalChangesWorktreeError,
+  sameThreadWorktreeBinding,
+} from "@t3tools/client-runtime/computer/worktree";
 import { canManageProjectWorktrees } from "@t3tools/client-runtime/state/projects";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  ThreadWorktreeError,
-  threadWorktreeBinding,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
+import { threadWorktreeBinding, type ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
@@ -22,7 +21,6 @@ import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { commandValue, useDesktopAction } from "./desktopRequests";
 import { Errors, Panel } from "./SupervisionLayout";
 
-const isWorktreeError = Schema.is(ThreadWorktreeError);
 type Operation = "remove" | "move" | "move-remove";
 export function WorktreePanel(scope: ScopedThreadRef) {
   const gt = useGT();
@@ -46,15 +44,9 @@ export function WorktreePanel(scope: ScopedThreadRef) {
       const bound =
         appAtomRegistry.get(environmentThreadDetails.quietThreadAtom(scope))?.projection.thread ??
         appAtomRegistry.get(environmentThreadShells.threadShellAtom(scope));
-      if (
-        !selected ||
-        !bound ||
-        bound.projectId !== selected.projectId ||
-        bound.worktreePath !== path ||
-        bound.branch !== branch
-      )
+      if (!sameThreadWorktreeBinding(selected, bound))
         throw new Error(gt`The thread’s workspace changed. Refresh and try again.`);
-      const expectedBinding = threadWorktreeBinding(selected);
+      const expectedBinding = threadWorktreeBinding(selected!);
       setNotice(null);
       if (op === "remove") {
         const response = await remove({
@@ -69,7 +61,7 @@ export function WorktreePanel(scope: ScopedThreadRef) {
           );
         } else {
           const cause = squashAtomCommandFailure(response);
-          if (force || !isWorktreeError(cause) || cause.reason !== "local-changes") throw cause;
+          if (force || !isLocalChangesWorktreeError(cause)) throw cause;
           Dialog.confirm({
             title: gt`Discard local changes?`,
             message: path ?? "",

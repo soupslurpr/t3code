@@ -807,6 +807,14 @@
     "./computer/viewer": {
       "types": "./src/computer/viewer.ts",
       "default": "./src/computer/viewer.ts"
+    },
+    "./computer/grantRequest": {
+      "types": "./src/computer/grantRequest.ts",
+      "default": "./src/computer/grantRequest.ts"
+    },
+    "./computer/worktree": {
+      "types": "./src/computer/worktree.ts",
+      "default": "./src/computer/worktree.ts"
     }
   },
   "scripts": {

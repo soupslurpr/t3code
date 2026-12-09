@@ -2,6 +2,32 @@ import type { ComputerAutomationAction } from "@t3tools/contracts";
 
 type KeyAction = Extract<ComputerAutomationAction, { type: "key_down" | "key_up" }>;
 
+const physicalKeys: Readonly<Record<string, string>> = {
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
+export function viewerKey(code: string): string | undefined {
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (
+    /^(?:(?:Alt|Control|Meta|Shift)(?:Left|Right)|Arrow(?:Up|Down|Left|Right)|Backspace|CapsLock|Delete|End|Enter|Escape|Home|Insert|Page(?:Up|Down)|Space|Tab|F(?:[1-9]|1[0-9]|2[0-4]))$/.test(
+      code,
+    )
+  )
+    return code;
+  return physicalKeys[code];
+}
+
 /** Each queue targets one control lease. Drain it before handing that lease to another viewer. */
 export function createViewerKeys(send: (action: KeyAction) => Promise<void>) {
   const physical = new Map<string, string>();
