@@ -261,8 +261,6 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
         }),
       );
 
-      const handoffReason = forkBuildUpdateBlockReason();
-      if (handoffReason !== undefined) return yield* failWith(handoffReason);
       if (input.stageOnly === true) {
         yield* Ref.set(inFlight, false);
         return { targetVersion, method: "boot-service" as const };

@@ -308,6 +308,7 @@ async function serviceLogPath(
   serviceUnit: ServiceUnit | undefined,
 ): Promise<string | undefined> {
   if (options.logFile !== undefined) return options.logFile;
+  if (forkBuildIdentity !== undefined) return undefined;
   if (serviceUnit === undefined) return undefined;
   const contents = await NodeFSP.readFile(serviceUnit.path)
     .then(decodeServiceUnit)
