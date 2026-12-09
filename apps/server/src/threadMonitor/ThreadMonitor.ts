@@ -233,7 +233,10 @@ const make = Effect.gen(function* () {
     const now = yield* nowIso;
     const nowMs = Date.parse(now);
     const outstanding = yield* repository
-      .listOutstanding()
+      .listOutstanding({
+        ...(threadId === undefined ? {} : { threadId }),
+        ...(monitorId === undefined ? {} : { monitorId }),
+      })
       .pipe(Effect.mapError(mapPersistenceError("check", monitorId)));
     const scoped: Array<ThreadMonitor> = [];
     const ownerShells = new Map<

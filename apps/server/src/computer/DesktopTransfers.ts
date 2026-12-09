@@ -51,7 +51,7 @@ import * as ServerConfig from "../config.ts";
 import { withWorkspaceTransfer } from "../workspace/workspaceTransferLease.ts";
 import type { McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import { ComputerAutomationRouter } from "./ComputerAutomationRouter.ts";
-import { desktopCaller } from "./DesktopCaller.ts";
+import { desktopCaller } from "./ComputerHostConnection.ts";
 import {
   beforeDesktopTransferPublication,
   desktopTransferWorkspace,

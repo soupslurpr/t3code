@@ -5,10 +5,9 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { humanDesktopCaller } from "../computer/DesktopCaller.ts";
 import { ComputerAutomationRouter } from "../computer/ComputerAutomationRouter.ts";
 import { ComputerObservationStore } from "../computer/ComputerObservationStore.ts";
-import { hostFailure } from "../computer/ComputerHostConnection.ts";
+import { hostFailure, humanDesktopCaller } from "../computer/ComputerHostConnection.ts";
 import { AgentDesktopService } from "./AgentDesktopService.ts";
 
 export const invoke = Effect.fn("AgentDesktopHuman.invoke")(function* (

@@ -21,7 +21,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ComputerAutomationRouter from "../computer/ComputerAutomationRouter.ts";
-import { threadDesktopCaller } from "../computer/DesktopCaller.ts";
+import { threadDesktopCaller } from "../computer/ComputerHostConnection.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import type { ThreadMonitorRepository } from "../persistence/ThreadMonitors.ts";

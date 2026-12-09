@@ -1,30 +1,28 @@
 import {
-  UserDesktopExecutionInput,
-  UserDesktopExecutionResult,
-  UserDesktopTransferRequest,
-  UserDesktopTransferResult,
-} from "@t3tools/contracts";
-import { DesktopExecution } from "../../process/DesktopExecution.ts";
-import * as DesktopScreenPermissions from "../../computer/DesktopScreenPermissions.ts";
-import { DesktopComputerAutomationContextSchema } from "@t3tools/contracts";
-import {
+  type ComputerAutomationAccessInput,
   type ComputerAutomationActInput,
   type ComputerAutomationActionResult,
   ComputerAutomationObservation,
   type ComputerAutomationObservationOptions,
   ComputerAutomationSnapshot,
-  type ComputerAutomationSnapshotInput,
   ComputerAutomationStatus,
+  type ComputerDesktopSelector,
   DesktopComputerAutomationAccessRequestSchema,
   DesktopComputerAutomationActRequestSchema,
   DesktopComputerAutomationAvailabilityRequestSchema,
   type DesktopComputerAutomationContext,
+  DesktopComputerAutomationContextSchema,
+  type DesktopComputerAutomationResult,
   DesktopComputerAutomationSnapshotRequestSchema,
   DesktopComputerAutomationTargetRequestSchema,
-  type DesktopComputerAutomationResult,
   makeDesktopComputerAutomationResultSchema,
+  UserDesktopExecutionInput,
+  UserDesktopExecutionResult,
   UserDesktopHostRegistration,
+  UserDesktopTransferRequest,
+  UserDesktopTransferResult,
 } from "@t3tools/contracts";
+import { toComputerAutomationFailure } from "@t3tools/shared/computerAutomationFailure";
 import {
   captureComputerTemporalFrame,
   captureComputerTemporalSequence,
@@ -33,9 +31,12 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { toComputerAutomationFailure } from "@t3tools/shared/computerAutomationFailure";
-import * as ComputerUseRouter from "../../computer/ComputerUseRouter.ts";
+import type { ComputerUseCoordinatorShape } from "../../computer/ComputerLeases.ts";
+import * as ComputerUse from "../../computer/ComputerUse.ts";
+import * as ComputerUseCoordinator from "../../computer/ComputerUseCoordinator.ts";
+import * as DesktopScreenPermissions from "../../computer/DesktopScreenPermissions.ts";
 import * as UserDesktopIdentity from "../../computer/UserDesktopIdentity.ts";
+import { DesktopExecution } from "../../process/DesktopExecution.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
@@ -69,14 +70,41 @@ function computerResult<Value, Error, Requirements>(
 ): Effect.Effect<DesktopComputerAutomationResult<Value>, never, Requirements> {
   return effect.pipe(
     Effect.map((value) => ({ ok: true as const, value })),
-    Effect.catch((cause) => {
-      return Effect.succeed({
+    Effect.catch((cause) =>
+      Effect.succeed({
         ok: false as const,
         error: toComputerAutomationFailure(cause),
-      });
-    }),
+      }),
+    ),
   );
 }
+
+/** Rejects non-local or Agent targets before touching the local User desktop coordinator. */
+const withLocalUserDesktop = Effect.fn("desktop.ipc.computer.withLocalUserDesktop")(function* <
+  A,
+  E,
+  R,
+>(
+  desktop: ComputerDesktopSelector,
+  operation: ComputerUse.ComputerUseOperationError["operation"],
+  run: (computer: ComputerUseCoordinatorShape) => Effect.Effect<A, E, R>,
+) {
+  const identity = yield* UserDesktopIdentity.UserDesktopIdentity;
+  if (desktop.kind === "agent") {
+    return yield* new ComputerUse.ComputerUseOperationError({
+      operation,
+      cause: new Error("Agent desktops are owned by the environment server"),
+    });
+  }
+  if (desktop.desktopId !== identity.registration.desktopId) {
+    return yield* new ComputerUse.ComputerUseLeaseError({
+      code: "desktop-target-mismatch",
+      cause: "the requested user desktop does not match this desktop host",
+    });
+  }
+  const computer = yield* ComputerUseCoordinator.ComputerUseCoordinator;
+  return yield* run(computer);
+});
 
 /** Reconciles status metadata with a display measured by the same observation. */
 function statusWithObservedDisplay(
@@ -94,19 +122,18 @@ function statusWithObservedDisplay(
 
 /** Captures a best-effort observation after the desktop has settled. */
 function observeComputer(
-  computer: ComputerUseRouter.ComputerUseRouterShape,
+  computer: ComputerUseCoordinatorShape,
   options: ComputerAutomationObservationOptions | false,
-  target: Parameters<ComputerUseRouter.ComputerUseRouterShape["status"]>[1],
   status?: ComputerAutomationStatus,
   context: DesktopComputerAutomationContext = LOCAL_RENDERER_CONTEXT,
 ): Effect.Effect<ComputerAutomationObservation> {
   if (options === false) {
     return Effect.succeed(status === undefined ? {} : { status });
   }
-  return computer.snapshot(context, { ...target, ...options }).pipe(
+  return computer.snapshot(context, options).pipe(
     Effect.flatMap((snapshot) => {
       if (status === undefined) return Effect.succeed({ snapshot });
-      return computer.status(context, target).pipe(
+      return computer.status(context).pipe(
         Effect.map((refreshed) => ({
           status: statusWithObservedDisplay(
             {
@@ -134,18 +161,17 @@ function observeComputer(
 
 /** Performs one desktop action and returns its resulting screen observation. */
 function actAndObserve(
-  computer: ComputerUseRouter.ComputerUseRouterShape,
+  computer: ComputerUseCoordinatorShape,
   action: Effect.Effect<
     ReadonlyArray<ComputerAutomationActionResult>,
-    ComputerUseRouter.ComputerUseRouterError
+    ComputerUse.ComputerUseError
   >,
   options: ComputerAutomationObservationOptions | false,
-  target: Parameters<ComputerUseRouter.ComputerUseRouterShape["status"]>[1],
   context: DesktopComputerAutomationContext = LOCAL_RENDERER_CONTEXT,
-): Effect.Effect<ComputerAutomationObservation, ComputerUseRouter.ComputerUseRouterError> {
+): Effect.Effect<ComputerAutomationObservation, ComputerUse.ComputerUseError> {
   return action.pipe(
     Effect.flatMap((actionResults) =>
-      observeComputer(computer, options, target, undefined, context).pipe(
+      observeComputer(computer, options, undefined, context).pipe(
         Effect.map((observation) => ({ ...observation, actionResults })),
       ),
     ),
@@ -153,12 +179,8 @@ function actAndObserve(
 }
 
 /** Builds the screenshot-only request used for one local temporal frame. */
-function temporalSnapshotInput(
-  desktop: ComputerAutomationActInput["desktop"],
-  capture: TemporalObservation,
-): ComputerAutomationSnapshotInput {
+function temporalSnapshotInput(capture: TemporalObservation): ComputerAutomationObservationOptions {
   return {
-    desktop,
     ...(capture.displayId === undefined ? {} : { displayId: capture.displayId }),
     includeAccessibility: false,
     screenshot: capture.screenshot ?? {},
@@ -168,26 +190,22 @@ function temporalSnapshotInput(
 /** Executes one action and temporal capture inside a single desktop IPC request. */
 const actWithTemporalObservation = Effect.fn("desktop.ipc.computer.actWithTemporalObservation")(
   function* (input: {
-    readonly computer: ComputerUseRouter.ComputerUseRouterShape;
+    readonly computer: ComputerUseCoordinatorShape;
     readonly context: DesktopComputerAutomationContext;
     readonly request: ComputerAutomationActInput;
     readonly observation: ComputerAutomationObservationOptions | false;
   }) {
-    const { temporalObservation, ...actionInput } = input.request;
+    const { desktop: _desktop, temporalObservation, ...actionInput } = input.request;
     const action = actAndObserve(
       input.computer,
       input.computer.act(input.context, actionInput),
       input.observation,
-      { desktop: input.request.desktop },
       input.context,
     );
     if (temporalObservation === undefined) return yield* action;
     const captureInput = {
       capture: temporalObservation,
-      snapshot: input.computer.snapshot(
-        input.context,
-        temporalSnapshotInput(input.request.desktop, temporalObservation),
-      ),
+      snapshot: input.computer.snapshot(input.context, temporalSnapshotInput(temporalObservation)),
     };
     if ((temporalObservation.start ?? "before-actions") === "after-actions") {
       const observation = yield* action;
@@ -209,14 +227,38 @@ const actWithTemporalObservation = Effect.fn("desktop.ipc.computer.actWithTempor
   },
 );
 
-/** Resolves the concrete desktop returned by an access request. */
-function targetFromStatus(status: ComputerAutomationStatus) {
-  if (status.desktop === undefined) {
-    throw new Error("computer status omitted its concrete desktop identity");
-  }
-  return status.desktop.kind === "agent"
-    ? ({ desktop: { kind: "agent", desktopId: status.desktop.id } } as const)
-    : ({ desktop: { kind: "user", desktopId: status.desktop.id } } as const);
+function makeAccessMethod(input: {
+  readonly channel: string;
+  readonly span: string;
+  readonly operation: "requestView" | "requestControl";
+  readonly grant: (
+    computer: ComputerUseCoordinatorShape,
+    context: DesktopComputerAutomationContext,
+    request: ComputerAutomationAccessInput,
+  ) => Effect.Effect<ComputerAutomationStatus, ComputerUse.ComputerUseError>;
+  readonly observation: (
+    request: ComputerAutomationAccessInput,
+  ) => ComputerAutomationObservationOptions | false;
+}) {
+  return DesktopIpc.makeIpcMethod({
+    channel: input.channel,
+    payload: DesktopComputerAutomationAccessRequestSchema,
+    result: makeDesktopComputerAutomationResultSchema(ComputerAutomationObservation),
+    handler: Effect.fn(input.span)(function* (request) {
+      const context = requestContext(request.context);
+      return yield* computerResult(
+        withLocalUserDesktop(request.input.desktop, input.operation, (computer) =>
+          input
+            .grant(computer, context, request.input)
+            .pipe(
+              Effect.flatMap((status) =>
+                observeComputer(computer, input.observation(request.input), status, context),
+              ),
+            ),
+        ),
+      );
+    }),
+  });
 }
 
 const status = DesktopIpc.makeIpcMethod({
@@ -224,8 +266,11 @@ const status = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationTargetRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationStatus),
   handler: Effect.fn("desktop.ipc.computer.status")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    return yield* computerResult(computer.status(requestContext(request.context), request.input));
+    return yield* computerResult(
+      withLocalUserDesktop(request.input.desktop, "status", (computer) =>
+        computer.status(requestContext(request.context)),
+      ),
+    );
   }),
 });
 
@@ -234,9 +279,10 @@ const requestAvailability = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationAvailabilityRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationStatus),
   handler: Effect.fn("desktop.ipc.computer.requestAvailability")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
     return yield* computerResult(
-      computer.requestAvailability(requestContext(request.context), request.input),
+      withLocalUserDesktop(request.input.desktop, "requestAvailability", (computer) =>
+        computer.requestAvailability(requestContext(request.context)),
+      ),
     );
   }),
 });
@@ -246,111 +292,44 @@ const releaseAvailability = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationAvailabilityRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationStatus),
   handler: Effect.fn("desktop.ipc.computer.releaseAvailability")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
     return yield* computerResult(
-      computer.releaseAvailability(requestContext(request.context), request.input),
+      withLocalUserDesktop(request.input.desktop, "releaseAvailability", (computer) =>
+        computer.releaseAvailability(requestContext(request.context)),
+      ),
     );
   }),
 });
 
-const requestView = DesktopIpc.makeIpcMethod({
+const requestView = makeAccessMethod({
   channel: IpcChannels.COMPUTER_AUTOMATION_REQUEST_VIEW_CHANNEL,
-  payload: DesktopComputerAutomationAccessRequestSchema,
-  result: makeDesktopComputerAutomationResultSchema(ComputerAutomationObservation),
-  handler: Effect.fn("desktop.ipc.computer.requestView")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    const context = requestContext(request.context);
-    return yield* computerResult(
-      computer
-        .requestView(context, request.input)
-        .pipe(
-          Effect.flatMap((status) =>
-            observeComputer(
-              computer,
-              request.input.acquireLease === false ? false : (request.input.observation ?? {}),
-              targetFromStatus(status),
-              status,
-              context,
-            ),
-          ),
-        ),
-    );
-  }),
+  span: "desktop.ipc.computer.requestView",
+  operation: "requestView",
+  grant: (computer, context, input) => computer.requestView(context, input),
+  observation: (input) => (input.acquireLease === false ? false : (input.observation ?? {})),
 });
 
-const requestControl = DesktopIpc.makeIpcMethod({
+const requestControl = makeAccessMethod({
   channel: IpcChannels.COMPUTER_AUTOMATION_REQUEST_CONTROL_CHANNEL,
-  payload: DesktopComputerAutomationAccessRequestSchema,
-  result: makeDesktopComputerAutomationResultSchema(ComputerAutomationObservation),
-  handler: Effect.fn("desktop.ipc.computer.requestControl")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    const context = requestContext(request.context);
-    return yield* computerResult(
-      computer
-        .requestControl(context, request.input)
-        .pipe(
-          Effect.flatMap((status) =>
-            observeComputer(
-              computer,
-              request.input.acquireLease === false ? false : (request.input.observation ?? {}),
-              targetFromStatus(status),
-              status,
-              context,
-            ),
-          ),
-        ),
-    );
-  }),
+  span: "desktop.ipc.computer.requestControl",
+  operation: "requestControl",
+  grant: (computer, context, input) => computer.requestControl(context, input),
+  observation: (input) => (input.acquireLease === false ? false : (input.observation ?? {})),
 });
 
-const rememberView = DesktopIpc.makeIpcMethod({
+const rememberView = makeAccessMethod({
   channel: IpcChannels.COMPUTER_AUTOMATION_REMEMBER_VIEW_CHANNEL,
-  payload: DesktopComputerAutomationAccessRequestSchema,
-  result: makeDesktopComputerAutomationResultSchema(ComputerAutomationObservation),
-  handler: Effect.fn("desktop.ipc.computer.rememberView")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    const context = requestContext(request.context);
-    return yield* computerResult(
-      computer
-        .rememberView(context, request.input)
-        .pipe(
-          Effect.flatMap((status) =>
-            observeComputer(
-              computer,
-              request.input.observation ?? false,
-              targetFromStatus(status),
-              status,
-              context,
-            ),
-          ),
-        ),
-    );
-  }),
+  span: "desktop.ipc.computer.rememberView",
+  operation: "requestView",
+  grant: (computer, context) => computer.rememberView(context),
+  observation: (input) => input.observation ?? false,
 });
 
-const rememberControl = DesktopIpc.makeIpcMethod({
+const rememberControl = makeAccessMethod({
   channel: IpcChannels.COMPUTER_AUTOMATION_REMEMBER_CONTROL_CHANNEL,
-  payload: DesktopComputerAutomationAccessRequestSchema,
-  result: makeDesktopComputerAutomationResultSchema(ComputerAutomationObservation),
-  handler: Effect.fn("desktop.ipc.computer.rememberControl")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    const context = requestContext(request.context);
-    return yield* computerResult(
-      computer
-        .rememberControl(context, request.input)
-        .pipe(
-          Effect.flatMap((status) =>
-            observeComputer(
-              computer,
-              request.input.observation ?? false,
-              targetFromStatus(status),
-              status,
-              context,
-            ),
-          ),
-        ),
-    );
-  }),
+  span: "desktop.ipc.computer.rememberControl",
+  operation: "requestControl",
+  grant: (computer, context) => computer.rememberControl(context),
+  observation: (input) => input.observation ?? false,
 });
 
 /** Interrupts one agent controller without ending its existing view or availability leases. */
@@ -359,9 +338,10 @@ const interrupt = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationTargetRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationStatus),
   handler: Effect.fn("desktop.ipc.computer.interrupt")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
     return yield* computerResult(
-      computer.interrupt(requestContext(request.context), request.input),
+      withLocalUserDesktop(request.input.desktop, "release", (computer) =>
+        computer.interrupt(requestContext(request.context)),
+      ),
     );
   }),
 });
@@ -371,9 +351,10 @@ const forceRelease = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationTargetRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationStatus),
   handler: Effect.fn("desktop.ipc.computer.forceRelease")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
     return yield* computerResult(
-      computer.forceRelease(requestContext(request.context), request.input),
+      withLocalUserDesktop(request.input.desktop, "release", (computer) =>
+        computer.forceRelease(requestContext(request.context)),
+      ),
     );
   }),
 });
@@ -383,9 +364,10 @@ const forceForgetControl = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationTargetRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(Schema.Void),
   handler: Effect.fn("desktop.ipc.computer.forceForgetControl")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
     return yield* computerResult(
-      computer.forceForget(requestContext(request.context), request.input),
+      withLocalUserDesktop(request.input.desktop, "forget", (computer) =>
+        computer.forceForget(requestContext(request.context)),
+      ),
     );
   }),
 });
@@ -395,8 +377,12 @@ const snapshot = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationSnapshotRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationSnapshot),
   handler: Effect.fn("desktop.ipc.computer.snapshot")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    return yield* computerResult(computer.snapshot(requestContext(request.context), request.input));
+    const { desktop, ...observation } = request.input;
+    return yield* computerResult(
+      withLocalUserDesktop(desktop, "snapshot", (computer) =>
+        computer.snapshot(requestContext(request.context), observation),
+      ),
+    );
   }),
 });
 
@@ -405,7 +391,6 @@ const act = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationActRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationObservation),
   handler: Effect.fn("desktop.ipc.computer.act")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
     const context = requestContext(request.context);
     const observation =
       request.input.observation === false
@@ -415,12 +400,14 @@ const act = DesktopIpc.makeIpcMethod({
             delayMs: request.input.observation?.delayMs ?? DEFAULT_ACTION_OBSERVATION_DELAY_MS,
           };
     return yield* computerResult(
-      actWithTemporalObservation({
-        observation,
-        context,
-        computer,
-        request: request.input,
-      }),
+      withLocalUserDesktop(request.input.desktop, "act", (computer) =>
+        actWithTemporalObservation({
+          observation,
+          context,
+          computer,
+          request: request.input,
+        }),
+      ),
     );
   }),
 });
@@ -430,8 +417,11 @@ const release = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationTargetRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(ComputerAutomationStatus),
   handler: Effect.fn("desktop.ipc.computer.release")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    return yield* computerResult(computer.release(requestContext(request.context), request.input));
+    return yield* computerResult(
+      withLocalUserDesktop(request.input.desktop, "release", (computer) =>
+        computer.release(requestContext(request.context)),
+      ),
+    );
   }),
 });
 
@@ -440,8 +430,11 @@ const forgetControl = DesktopIpc.makeIpcMethod({
   payload: DesktopComputerAutomationTargetRequestSchema,
   result: makeDesktopComputerAutomationResultSchema(Schema.Void),
   handler: Effect.fn("desktop.ipc.computer.forgetControl")(function* (request) {
-    const computer = yield* ComputerUseRouter.ComputerUseRouter;
-    return yield* computerResult(computer.forget(requestContext(request.context), request.input));
+    return yield* computerResult(
+      withLocalUserDesktop(request.input.desktop, "forget", (computer) =>
+        computer.forget(requestContext(request.context), request.input.permission),
+      ),
+    );
   }),
 });
 
@@ -466,6 +459,7 @@ const execution = DesktopIpc.makeIpcMethod({
     return yield* computerResult((yield* DesktopExecution).invoke(request.context, request.input));
   }),
 });
+
 const transfer = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.COMPUTER_TRANSFER_CHANNEL,
   payload: Schema.Struct({
@@ -479,10 +473,8 @@ const transfer = DesktopIpc.makeIpcMethod({
     );
   }),
 });
-export const methods = [
-  execution,
-  transfer,
-  cancelPreparation,
+
+export const userDesktopMethods = [
   status,
   requestAvailability,
   releaseAvailability,
@@ -498,3 +490,5 @@ export const methods = [
   release,
   forgetControl,
 ] as const;
+
+export const methods = [execution, transfer, cancelPreparation, ...userDesktopMethods] as const;

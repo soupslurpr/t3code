@@ -49,7 +49,6 @@ import * as DesktopClockFormat from "./app/DesktopClockFormat.ts";
 import * as DesktopPrimaryPaste from "./app/DesktopPrimaryPaste.ts";
 import * as ComputerHostTransport from "./computer/ComputerHostTransport.ts";
 import * as ComputerUseCoordinator from "./computer/ComputerUseCoordinator.ts";
-import * as ComputerUseRouter from "./computer/ComputerUseRouter.ts";
 import * as DesktopGrants from "./computer/DesktopGrants.ts";
 import * as DesktopScreenPermissions from "./computer/DesktopScreenPermissions.ts";
 import * as UserDesktopIdentity from "./computer/UserDesktopIdentity.ts";
@@ -192,7 +191,7 @@ const layerDesktopPreview = PreviewManager.layer.pipe(
 );
 
 const layerDesktopGrants = DesktopGrants.layer.pipe(Layer.provideMerge(layerDesktopFoundation));
-const layerDesktopComputer = Layer.merge(ComputerUseRouter.layer, DesktopExecution.layer).pipe(
+const layerDesktopComputer = DesktopExecution.layer.pipe(
   Layer.provideMerge(ComputerUseCoordinator.layer),
   Layer.provideMerge(DesktopScreenPermissions.layer),
   Layer.provideMerge(ComputerHostTransport.layer),

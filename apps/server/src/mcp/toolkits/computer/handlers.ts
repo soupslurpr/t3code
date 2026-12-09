@@ -8,7 +8,7 @@ import {
   UserDesktopInventoryError,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
-import { desktopCaller } from "../../../computer/DesktopCaller.ts";
+import { desktopCaller } from "../../../computer/ComputerHostConnection.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ComputerAutomationRouter from "../../../computer/ComputerAutomationRouter.ts";

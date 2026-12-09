@@ -1,9 +1,7 @@
 import * as Schema from "effect/Schema";
-import { ComputerAutomationPointer } from "./computerCaptureResult.ts";
 import {
   ComputerAutomationTargetId,
   ComputerAutomationWindowId,
-  ComputerAutomationAccessibilityTarget,
   ComputerAutomationImageRegion,
   ComputerAutomationObservationOptions,
   ComputerAutomationTemporalCaptureOptions,
@@ -70,11 +68,6 @@ export const ComputerAutomationMoveInput = Schema.Struct({
 });
 export type ComputerAutomationMoveInput = typeof ComputerAutomationMoveInput.Type;
 
-export const ComputerAutomationMoveResult = Schema.Struct({
-  pointer: ComputerAutomationPointer,
-});
-export type ComputerAutomationMoveResult = typeof ComputerAutomationMoveResult.Type;
-
 export const ComputerAutomationActivateInput = Schema.Struct({
   targetId: ComputerAutomationTargetId.annotate({
     description: "Ephemeral target id from the most recent computer observation.",
@@ -84,11 +77,6 @@ export const ComputerAutomationActivateInput = Schema.Struct({
     "Re-resolves a semantic target in the focused window and activates it through a user-authorized desktop session.",
 });
 export type ComputerAutomationActivateInput = typeof ComputerAutomationActivateInput.Type;
-
-export const ComputerAutomationActivateResult = Schema.Struct({
-  target: ComputerAutomationAccessibilityTarget,
-});
-export type ComputerAutomationActivateResult = typeof ComputerAutomationActivateResult.Type;
 
 export const ComputerAutomationActivateWindowInput = Schema.Struct({
   windowId: ComputerAutomationWindowId.annotate({

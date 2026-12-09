@@ -1,4 +1,5 @@
 import {
+  type AuthSessionId,
   type ComputerHostEvent,
   type ComputerHostFocus,
   type ComputerHostOperation,
@@ -19,8 +20,10 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import type { McpThreadInvocationScope } from "../mcp/McpInvocationContext.ts";
 import type { DesktopThreadLifecycleService } from "./DesktopThreadLifecycle.ts";
 
 export interface DesktopCaller {
@@ -29,6 +32,39 @@ export interface DesktopCaller {
   readonly controllerId: string;
   readonly controllerKind: "human" | "agent";
 }
+
+export const threadDesktopCaller = Effect.fn("DesktopCaller.forThreadId")(function* (
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+) {
+  const digest = yield* Digest.Digest;
+  const id = yield* digest.digestHex(
+    Digest.sha256,
+    new TextEncoder().encode(environmentId + "\0" + threadId),
+  );
+  return {
+    environmentId,
+    threadId,
+    controllerId: "thread-" + id,
+    controllerKind: "agent" as const,
+  };
+});
+
+export const desktopCaller = Effect.fn("DesktopCaller.forThread")(function* (
+  scope: McpThreadInvocationScope,
+) {
+  return yield* threadDesktopCaller(scope.environmentId, scope.thread.threadId);
+});
+
+export const humanDesktopCaller = Effect.fn("DesktopCaller.forSession")(function* (
+  environmentId: EnvironmentId,
+  sessionId: AuthSessionId,
+  threadId: ThreadId,
+) {
+  const digest = yield* Digest.Digest;
+  const id = yield* digest.digestHex(Digest.sha256, new TextEncoder().encode(sessionId));
+  return { environmentId, threadId, controllerId: "human-" + id, controllerKind: "human" as const };
+});
 const isFailure = Schema.is(ComputerAutomationFailure);
 
 export function hostFailure(

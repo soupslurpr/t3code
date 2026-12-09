@@ -21,9 +21,9 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import { readControllerModel } from "./ControllerPromptCache.ts";
+import { readControllerModel, readMonitorCapabilities } from "./ControllerPromptCache.ts";
 import { boundedComputerDetail, makeComputerCapture, watchError } from "./computerCapture.ts";
-import { makeComputerEvaluation } from "./computerEvaluation.ts";
+import { makeComputerEvaluation, resolveModelEvaluator } from "./computerEvaluation.ts";
 import {
   ThreadMonitorComputerService,
   type ThreadMonitorComputerServiceShape,
@@ -104,22 +104,13 @@ const make = Effect.gen(function* () {
     match: ThreadMonitorComputerStartInput["match"],
   ) {
     if (match.type !== "model") return;
-    const instance = yield* registry.getInstance(match.modelSelection.instanceId);
-    if (instance === undefined || !instance.enabled || !supportsImageEvaluation(instance)) {
-      return yield* watchError(
-        "computer-watch-start",
-        `Provider instance '${match.modelSelection.instanceId}' does not support image-condition evaluation.`,
-        "EVALUATOR_UNAVAILABLE",
-      );
-    }
-    const snapshot = yield* instance.snapshot.getSnapshot;
-    if (!snapshot.models.some((model) => model.slug === match.modelSelection.model)) {
-      return yield* watchError(
-        "computer-watch-start",
-        `Model '${match.modelSelection.model}' is not available from provider instance '${instance.instanceId}'.`,
-        "EVALUATOR_UNAVAILABLE",
-      );
-    }
+    yield* resolveModelEvaluator({
+      registry,
+      modelSelection: match.modelSelection,
+      operation: "computer-watch-start",
+      unavailableInstanceMessage: `Provider instance '${match.modelSelection.instanceId}' does not support image-condition evaluation.`,
+      unavailableModelMessage: `Model '${match.modelSelection.model}' is not available from provider instance '${match.modelSelection.instanceId}'.`,
+    });
   });
 
   const prepareRevision = Effect.fn("ThreadMonitorComputer.prepareRevision")(function* (input: {
@@ -440,14 +431,13 @@ const make = Effect.gen(function* () {
 
   const monitorCapabilities: ThreadMonitorComputerServiceShape["monitorCapabilities"] = Effect.fn(
     "ThreadMonitorComputer.monitorCapabilities",
-  )(
-    function* (threadId?: ThreadId) {
-      const instances = yield* registry.listInstances;
-      const controller = yield* readControllerModel({ threadId, projections, instances });
-      return controller?.promptCache ? { controllerPromptCache: controller.promptCache } : {};
-    },
-    Effect.orElseSucceed(() => ({})),
-  );
+  )(function* (threadId?: ThreadId) {
+    return yield* readMonitorCapabilities({
+      threadId,
+      projections,
+      listInstances: registry.listInstances,
+    });
+  });
 
   const computerCapabilities: ThreadMonitorComputerServiceShape["computerCapabilities"] = Effect.fn(
     "ThreadMonitorComputer.computerCapabilities",

@@ -87,7 +87,6 @@ export interface ExtractAgentDesktopBundleInput {
   readonly destinationPath: string;
   readonly compression: AgentDesktopBundleCompression;
   readonly collision?: AgentDesktopBundleCollision;
-  readonly allowExternalSymlinks?: boolean;
   readonly signal?: AbortSignal;
 }
 

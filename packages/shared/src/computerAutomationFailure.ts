@@ -165,59 +165,8 @@ export function toComputerAutomationFailure(cause: unknown): ComputerAutomationF
         : {}),
     ...(cleanup === undefined ? {} : { cleanup }),
   };
-  const validationCleanup =
-    actionContext === undefined || cleanup !== undefined
-      ? {}
-      : { cleanup: { keys: "not-needed" as const, buttons: "not-needed" as const } };
   const semanticField = actionContext?.actionType === "activate_window" ? "windowId" : "targetId";
 
-  if (tag === "ComputerUseFrameNotFoundError") {
-    return {
-      code: "stale-frame",
-      category: "stale-target",
-      message: "The referenced screenshot frame is stale; capture a new observation.",
-      ...common,
-      phase: "validation",
-      ...validationCleanup,
-      field: actionContext === undefined ? "screenshot.region.frameId" : actionField("frameId"),
-      ...(typeof error.frameId === "string" ? { received: error.frameId.slice(0, 128) } : {}),
-    };
-  }
-  if (
-    tag === "ComputerUseCoordinateOutOfBoundsError" ||
-    tag === "ComputerUseRegionOutOfBoundsError"
-  ) {
-    return {
-      code: "invalid-coordinate",
-      category: "invalid-input",
-      message: "The requested point or region is outside its referenced frame.",
-      ...common,
-      phase: "validation",
-      ...validationCleanup,
-    };
-  }
-  if (tag === "ComputerUseMixedDisplayCaptureError") {
-    return {
-      code: "invalid-action",
-      category: "invalid-input",
-      message: "All screenshots in one observation must select the same display.",
-      ...common,
-      phase: "validation",
-      ...validationCleanup,
-    };
-  }
-  if (tag === "ComputerUseDisplayNotFoundError") {
-    return {
-      code: "display-not-found",
-      category: "stale-target",
-      message: "The requested desktop display is no longer available.",
-      ...common,
-      phase: "validation",
-      ...validationCleanup,
-      field: actionContext === undefined ? "displayId" : actionField("frameId"),
-      ...(typeof error.displayId === "string" ? { received: error.displayId.slice(0, 128) } : {}),
-    };
-  }
   if (
     tag === "GnomeRemoteDesktopTimeoutError" ||
     internalCode === "portal-timeout" ||

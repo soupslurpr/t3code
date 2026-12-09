@@ -9,7 +9,7 @@ import {
   type DesktopJobPort,
   type DesktopJobAuthority,
 } from "@t3tools/shared/desktopJobs";
-import type { AgentDesktopOperationsPort } from "../computer/AgentDesktopOperations.ts";
+import type { AgentDesktopOperationsPort } from "../computer/AgentComputerHost.ts";
 import { hostFailure, type DesktopCaller } from "../computer/ComputerHostConnection.ts";
 import { ownerOf, agentIo } from "./AgentEffects.ts";
 import { guestJobExecutor } from "./GuestJobExecutor.ts";

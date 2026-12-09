@@ -4,7 +4,7 @@ import { EnvironmentId, ThreadId, ProviderInstanceId, type AgentDesktop } from "
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Digest from "effect/crypto/Digest";
-import { desktopCaller } from "../computer/DesktopCaller.ts";
+import { desktopCaller } from "../computer/ComputerHostConnection.ts";
 import { ownerOf } from "./AgentEffects.ts";
 import { makeGuestDisplay } from "./GuestDisplay.ts";
 import { machinePaths } from "./MachinePaths.ts";

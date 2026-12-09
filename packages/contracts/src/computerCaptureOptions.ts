@@ -348,27 +348,12 @@ export const ComputerAutomationSnapshotInput = ComputerAutomationObservationOpti
 );
 export type ComputerAutomationSnapshotInput = typeof ComputerAutomationSnapshotInput.Type;
 
-export const ComputerAutomationObserveSequenceInput = Schema.Struct({
-  ...ComputerAutomationDesktopTargetField,
-  ...ComputerAutomationTemporalCaptureOptions.fields,
-})
-  .check(
-    Schema.makeFilter((input) => {
-      const durationMs = (input.frameCount - 1) * input.intervalMs;
-      return (
-        durationMs <= MAX_TEMPORAL_SEQUENCE_DURATION_MS ||
-        `Temporal sequence duration must be at most ${MAX_TEMPORAL_SEQUENCE_DURATION_MS}ms.`
-      );
-    }),
-    Schema.makeFilter((input) => {
-      return (
-        input.displayId === undefined ||
-        input.screenshot?.region === undefined ||
-        "Omit displayId when screenshot.region selects its source display or frame."
-      );
-    }),
-  )
-  .annotate({
+// Adding a target leaves the temporal-capture refinements' fields unchanged.
+export const ComputerAutomationObserveSequenceInput =
+  ComputerAutomationTemporalCaptureOptions.mapFields(
+    (fields) => ({ ...ComputerAutomationDesktopTargetField, ...fields }),
+    { unsafePreserveChecks: true },
+  ).annotate({
     description:
       "Targets one desktop and captures a bounded sequence of timestamped image observations.",
   });
