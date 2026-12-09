@@ -570,9 +570,17 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         realLauncher.close();
         expect(yield* Fiber.join(uninstallFiber)).toBe(true);
 
-        // When the registered task is unreadable, uninstall ignores stale staged XML's lock (staleLauncher is still locked).
+        // When the registered task is unreadable or has an unparseable home (e.g. unquoted --base-dir),
+        // uninstall ignores stale staged XML's lock (staleLauncher is still locked).
         yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
         control.task = { xml: otherRenderedTaskXml, enabled: true, invalidUtf8: true };
+        expect(yield* service.uninstall).toBe(true);
+
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        control.task = {
+          xml: originalTaskXml.replace('"--base-dir"', "--base-dir"),
+          enabled: true,
+        };
         expect(yield* service.uninstall).toBe(true);
 
         expect(yield* service.uninstall).toBe(false);
@@ -641,7 +649,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     "skips fork restart and allows maintenance when a unit positively serves another home",
     () =>
       Effect.gen(function* () {
-        const { service, makeService, home, commands } = yield* makeHarness();
+        const { service, makeService, fs, home, commands } = yield* makeHarness();
         yield* service.install();
         const otherHomeService = yield* makeService(undefined, "1.2.3", `${home}/other-home`);
         commands.length = 0;
@@ -654,6 +662,24 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         expect(yield* otherHomeService.restart).toBe("skipped");
         expect(yield* otherHomeService.withStopped(Effect.succeed("repaired"))).toBe("repaired");
         expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
+
+        // Systemd specifier (e.g. %h/.t3) or relative path in T3CODE_HOME must fail closed on maintenance.
+        const systemdPlan = yield* makeService();
+        const unitFile = (yield* systemdPlan.status).unitPath;
+        const unitContents = yield* fs.readFileString(unitFile);
+        for (const nonLiteralHome of ["%h/.t3", ".t3"]) {
+          yield* fs.writeFileString(
+            unitFile,
+            unitContents.replace(
+              /^Environment=T3CODE_HOME=.*$/m,
+              `Environment=T3CODE_HOME=${nonLiteralHome}`,
+            ),
+          );
+          expect(
+            yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+          ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        }
+        yield* fs.writeFileString(unitFile, unitContents);
 
         // Reporting status for a systemd-unsafe selected path (e.g. an apostrophe) must not throw.
         const unsafePathService = yield* makeService(undefined, "1.2.3", `${home}/O'Brien/.t3`);

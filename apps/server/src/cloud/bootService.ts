@@ -1053,11 +1053,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const stopWindowsLauncher = Effect.gen(function* () {
     const registered = yield* readRegisteredWindowsTask();
     const unit =
-      registered.state === "present" && serviceTaskBaseDirOf(registered.xml) !== undefined
+      registered.state === "present"
         ? Option.some(registered.xml)
-        : registered.state === "unreadable"
-          ? Option.none()
-          : yield* readUnit().pipe(Effect.option);
+        : registered.state === "absent"
+          ? yield* readUnit().pipe(Effect.option)
+          : Option.none();
     yield* runner.run({ command: schtasks, args: ["/End", ...windowsTask] }).pipe(Effect.ignore);
     yield* Effect.tryPromise({
       try: (signal) => waitForServiceLauncherExit(launcherLockPath(unit), signal),
@@ -1157,8 +1157,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           return serviceTaskBaseDirOf(contents);
         }
         if (detectedManager?.kind === "systemd") {
-          const lines = contents
-            .split(/\r?\n/)
+          const rawLines = contents.split(/\r?\n/);
+          if (rawLines.some((line) => line.trimEnd().endsWith("\\"))) return undefined;
+          const lines = rawLines
             .map((line) => line.trim())
             .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith(";"));
           if (
@@ -1178,13 +1179,25 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
               line.includes("T3CODE_HOME"),
           );
           if (homeLines.length !== 1 || otherMentions.length > 0) return undefined;
+          const rawHome = homeLines[0]!.slice("Environment=T3CODE_HOME=".length).trim();
+          if (
+            rawHome.replaceAll("%%", "").includes("%") ||
+            (!(rawHome.startsWith('"') && rawHome.endsWith('"')) && /\s/.test(rawHome))
+          ) {
+            return undefined;
+          }
           return serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME");
         }
         return bootServiceBaseDirOf(contents);
       };
       const isOwnedByOtherHome = (contents: string) => {
         const installedBaseDir = unambiguousBaseDirOf(contents);
-        return installedBaseDir === undefined || installedBaseDir.trim() === ""
+        const isAbsoluteHome =
+          installedBaseDir !== undefined &&
+          (detectedManager?.kind === "schtasks"
+            ? /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(installedBaseDir)
+            : installedBaseDir.startsWith("/"));
+        return !isAbsoluteHome
           ? Effect.succeed(false)
           : Effect.map(isThisHome(installedBaseDir), (same) => !same);
       };

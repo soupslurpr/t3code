@@ -188,15 +188,20 @@ function formatServiceStatus(
   if (!status.supported) {
     return "T3 Code service\n  Status: unavailable on this machine\n  Supported on: Linux with systemd, macOS with launchd, Windows with Task Scheduler";
   }
+  const isFork = forkBuildUpdateBlockReason() !== undefined;
   if (!status.installed) {
-    return `T3 Code service\n  Status: not installed\n  Next: Run \`${commands.install}\`.`;
+    return isFork
+      ? "T3 Code service\n  Status: not installed (this fork build does not manage background services)"
+      : `T3 Code service\n  Status: not installed\n  Next: Run \`${commands.install}\`.`;
   }
   if (status.otherBaseDir !== undefined) {
     return [
       "T3 Code service",
       "  Status: installed for another T3 home",
       `  Base dir: ${status.otherBaseDir}`,
-      `  Next: Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to manage it.`,
+      isFork
+        ? `  Next: Run \`t3 service uninstall ${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to remove it.`
+        : `  Next: Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to manage it.`,
     ].join("\n");
   }
   const installedVersion = status.installedVersion ?? cliVersion;
@@ -215,7 +220,9 @@ function formatServiceStatus(
       `  Logs: ${status.logPath}`,
       ...formatProtection(protection),
       ...problems,
-      `  Next: Run \`${commands.update}\` to match it, or pass \`--allow-downgrade\` to \`${commands.install}\` explicitly.`,
+      isFork
+        ? "  Next: Run `t3 service uninstall` to remove the inherited background service, and start the installed fork directly."
+        : `  Next: Run \`${commands.update}\` to match it, or pass \`--allow-downgrade\` to \`${commands.install}\` explicitly.`,
     ].join("\n");
   }
   return [
@@ -225,7 +232,13 @@ function formatServiceStatus(
     `  Logs: ${status.logPath}`,
     ...formatProtection(protection),
     ...problems,
-    ...(status.current ? [] : [`  Next: Run \`${commands.install}\` to repair it.`]),
+    ...(status.current
+      ? []
+      : [
+          isFork
+            ? "  Next: Run `t3 service uninstall` to remove the inherited background service, and start the installed fork directly."
+            : `  Next: Run \`${commands.install}\` to repair it.`,
+        ]),
   ].join("\n");
 }
 
@@ -316,7 +329,9 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
             : outcome === "queued"
               ? `Queued a restart of the T3 Code service${onVersion}. This session runs inside the service and disconnects when it goes down.\nLogs: ${status.logPath}`
               : status.otherBaseDir !== undefined
-                ? `The T3 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
+                ? forkBuildUpdateBlockReason() !== undefined
+                  ? `The T3 Code service serves ${status.otherBaseDir}, and this fork build does not manage or restart background services. Run \`t3 service uninstall ${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to remove it.`
+                  : `The T3 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
                 : status.installed
                   ? `A T3 Code service definition was found, but its T3 home could not be determined, so it was not restarted. Check ${status.unitPath}.`
                   : "T3 Code service is not installed.",
