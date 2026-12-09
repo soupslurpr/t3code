@@ -134,12 +134,14 @@ export function serviceUnitEnvironmentValueOf(
   return plist === undefined ? undefined : unescapeXmlText(plist);
 }
 
-export function serviceUnitBaseDirOf(contents: string): string | undefined {
-  const unix = serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME");
-  if (unix !== undefined) return unix;
+export function serviceTaskBaseDirOf(contents: string): string | undefined {
   const args = xmlElementText(contents, "Arguments");
   const task = args === undefined ? undefined : / "--base-dir" "([^"]*)"/.exec(args)?.[1];
   return task === undefined ? undefined : unquoteWindowsArgument(task);
+}
+
+export function serviceUnitBaseDirOf(contents: string): string | undefined {
+  return serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME") ?? serviceTaskBaseDirOf(contents);
 }
 
 /**

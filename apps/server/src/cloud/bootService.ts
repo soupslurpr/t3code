@@ -47,6 +47,7 @@ import {
   disabledServiceTask,
   encodeServiceTask,
   serviceTaskActionOf,
+  serviceTaskBaseDirOf,
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf as bootServiceBaseDirOf,
   serviceUnitEnvironmentValueOf,
@@ -961,7 +962,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   // The unit is per user, so the launcher to stop is the one serving the installed unit's home.
   const launcherLockPath = (unit: Option.Option<string>) =>
     serviceLauncherLockPath(
-      Option.getOrUndefined(Option.flatMapNullishOr(unit, bootServiceBaseDirOf)) ?? input.baseDir,
+      Option.getOrUndefined(Option.flatMapNullishOr(unit, serviceTaskBaseDirOf)) ?? input.baseDir,
     );
   const windowsTask = ["/TN", windowsSession.taskName];
   const schtasks = schtasksPath(windowsSession.systemRoot);
@@ -1039,21 +1040,26 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }),
     );
   });
-  const readRegisteredWindowsTask = () =>
-    probe(schtasks, ["/Query", ...windowsTask, "/XML"]).pipe(
-      Effect.map((result) =>
-        Option.isSome(result) && result.value.code === 0 && !result.value.stdoutInvalidUtf8
-          ? Option.some(result.value.stdout)
-          : Option.none(),
-      ),
-    );
+  const readRegisteredWindowsTask = Effect.fn("cloud.boot_service.read_registered_windows_task")(
+    function* () {
+      const result = yield* probe(schtasks, ["/Query", ...windowsTask, "/XML"]);
+      if (Option.isSome(result) && result.value.code === 0 && !result.value.stdoutInvalidUtf8) {
+        return { state: "present" as const, xml: result.value.stdout };
+      }
+      const taskStatus = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
+      return Option.isSome(taskStatus) &&
+        Number(taskStatus.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND
+        ? ({ state: "absent" as const } as const)
+        : ({ state: "unreadable" as const } as const);
+    },
+  );
   // Ending the task closes the launcher's console, which the launcher takes as its SIGTERM.
   // Task Scheduler then reports the task stopped at once, so the lock says when it really is.
   const stopWindowsLauncher = Effect.gen(function* () {
     const registered = yield* readRegisteredWindowsTask();
     const unit =
-      Option.isSome(registered) && bootServiceBaseDirOf(registered.value) !== undefined
-        ? registered
+      registered.state === "present" && serviceTaskBaseDirOf(registered.xml) !== undefined
+        ? Option.some(registered.xml)
         : yield* readUnit().pipe(Effect.option);
     yield* runner.run({ command: schtasks, args: ["/End", ...windowsTask] }).pipe(Effect.ignore);
     yield* Effect.tryPromise({
@@ -1151,7 +1157,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           if (action === undefined || action.arguments.match(/--base-dir/g)?.length !== 1) {
             return undefined;
           }
-          return bootServiceBaseDirOf(contents);
+          return serviceTaskBaseDirOf(contents);
         }
         if (detectedManager?.kind === "systemd") {
           const lines = contents
@@ -1196,16 +1202,13 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       if (detectedManager?.kind === "schtasks") {
         // Task Scheduler keeps its own registered copy that can outlive or differ from the XML on disk.
         const registered = yield* readRegisteredWindowsTask();
-        if (Option.isSome(registered)) {
-          if (!(yield* isOwnedByOtherHome(registered.value))) {
+        if (registered.state === "present") {
+          if (!(yield* isOwnedByOtherHome(registered.xml))) {
             return yield* refuse();
           }
           sawOtherHome = true;
-        } else {
-          const status = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
-          const absent =
-            Option.isSome(status) && Number(status.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND;
-          if (!absent) return yield* refuse();
+        } else if (registered.state === "unreadable") {
+          return yield* refuse();
         }
       }
       return sawOtherHome ? ("other-home" as const) : ("absent" as const);
@@ -1214,12 +1217,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
     ),
   );
-  const otherBaseDirOf = (unit: string) => {
-    const installedBaseDir = bootServiceBaseDirOf(unit);
-    return installedBaseDir === undefined
+  const otherBaseDirFor = (installedBaseDir: string | undefined) =>
+    installedBaseDir === undefined
       ? Effect.undefined
       : Effect.map(isThisHome(installedBaseDir), (same) => (same ? undefined : installedBaseDir));
-  };
+  const otherBaseDirOf = (unit: string) => otherBaseDirFor(bootServiceBaseDirOf(unit));
   const writeDurably = (filePath: string, contents: string | Uint8Array) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1770,22 +1772,16 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
     if (manager.kind === "schtasks") {
       const registered = yield* readRegisteredWindowsTask();
-      if (Option.isSome(registered)) {
-        const installedBaseDir = yield* otherBaseDirOf(registered.value);
+      if (registered.state === "present") {
+        const installedBaseDir = yield* otherBaseDirFor(serviceTaskBaseDirOf(registered.xml));
         if (installedBaseDir !== undefined) {
           return yield* new BootServiceOtherBaseDirError({
             installedBaseDir,
             baseDir: input.baseDir,
           });
         }
-      } else if (!unitExists) {
-        const taskStatus = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
-        if (
-          Option.isSome(taskStatus) &&
-          Number(taskStatus.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND
-        ) {
-          return false;
-        }
+      } else if (registered.state === "absent" && !unitExists) {
+        return false;
       }
     } else if (!unitExists) {
       return false;
@@ -1807,16 +1803,15 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       return { supported: false, installed: false, current: false, unitPath, logPath };
     }
     const unitExists = yield* fs.exists(unitPath);
-    const registered =
-      manager.kind === "schtasks" ? yield* readRegisteredWindowsTask() : Option.none<string>();
+    const registered = manager.kind === "schtasks" ? yield* readRegisteredWindowsTask() : undefined;
     if (!unitExists) {
-      if (manager.kind !== "schtasks") {
+      if (registered === undefined || registered.state === "absent") {
         return { supported: true, installed: false, current: false, unitPath, logPath };
       }
-      if (Option.isSome(registered)) {
-        const installedBaseDir = bootServiceBaseDirOf(registered.value);
-        const otherBaseDir = yield* otherBaseDirOf(registered.value);
-        const problems = [...(yield* readSchtasksProblems(registered))];
+      if (registered.state === "present") {
+        const installedBaseDir = serviceTaskBaseDirOf(registered.xml);
+        const otherBaseDir = yield* otherBaseDirFor(installedBaseDir);
+        const problems = [...(yield* readSchtasksProblems(Option.some(registered.xml)))];
         if (yield* fs.exists(restartPendingPath)) problems.push("restart-pending");
         return {
           supported: true,
@@ -1828,13 +1823,6 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           unitPath,
           logPath,
         };
-      }
-      const taskStatus = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
-      if (
-        Option.isSome(taskStatus) &&
-        Number(taskStatus.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND
-      ) {
-        return { supported: true, installed: false, current: false, unitPath, logPath };
       }
       return {
         supported: true,
@@ -1855,13 +1843,15 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     const installedVersion = Option.isSome(stateText)
       ? serviceStateActiveVersion(stateText.value)
       : undefined;
-    const ownershipUnit =
-      Option.isSome(registered) && bootServiceBaseDirOf(registered.value) !== undefined
-        ? registered.value
-        : unit;
-    const installedBaseDir = bootServiceBaseDirOf(ownershipUnit);
-    const otherBaseDir = yield* otherBaseDirOf(ownershipUnit);
-    const unitBaseDir = bootServiceBaseDirOf(unit);
+    const unitBaseDir =
+      manager.kind === "schtasks" ? serviceTaskBaseDirOf(unit) : bootServiceBaseDirOf(unit);
+    const installedBaseDir =
+      registered === undefined || registered.state === "absent"
+        ? unitBaseDir
+        : registered.state === "present"
+          ? serviceTaskBaseDirOf(registered.xml)
+          : undefined;
+    const otherBaseDir = yield* otherBaseDirFor(installedBaseDir);
     // Another spelling of this home is current; repairing it would flip the unit between spellings.
     const thisHomeUnit =
       unitBaseDir !== undefined && otherBaseDir === undefined && (yield* isThisHome(unitBaseDir))
@@ -1875,18 +1865,31 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       manager.kind === "systemd"
         ? [...(yield* readSystemdProblems(true))]
         : manager.kind === "schtasks"
-          ? [...(yield* readSchtasksProblems(Option.some(ownershipUnit)))]
+          ? [
+              ...(yield* readSchtasksProblems(
+                registered?.state === "present"
+                  ? Option.some(registered.xml)
+                  : registered?.state === "unreadable"
+                    ? Option.none()
+                    : Option.some(unit),
+              )),
+            ]
           : [...(yield* readLaunchdProblems())];
     if (yield* fs.exists(restartPendingPath)) problems.push("restart-pending");
-    const expectedUnit = manager.render(planForUnit(unit));
+    const unitPlan = planForUnit(unit);
+    const expectedUnit =
+      manager.kind === "systemd" && systemdUnsafeValue(unitPlan)
+        ? undefined
+        : manager.render(unitPlan);
     const registeredActionMatches =
       manager.kind !== "schtasks" ||
-      (Option.isSome(registered) &&
+      (registered?.state === "present" &&
+        expectedUnit !== undefined &&
         (() => {
-          const registeredAction = serviceTaskActionOf(registered.value);
+          const registeredAction = serviceTaskActionOf(registered.xml);
           const expectedAction = serviceTaskActionOf(expectedUnit);
           if (registeredAction === undefined || expectedAction === undefined) return false;
-          const regBaseDir = bootServiceBaseDirOf(registered.value);
+          const regBaseDir = serviceTaskBaseDirOf(registered.xml);
           const normalizedArgs =
             regBaseDir !== undefined && otherBaseDir === undefined
               ? registeredAction.arguments.replaceAll(regBaseDir, () => input.baseDir)
@@ -1907,7 +1910,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
         otherBaseDir === undefined &&
         registeredActionMatches &&
         problems.length === 0 &&
-        !(manager.kind === "systemd" && systemdUnsafeValue(planForUnit(unit))) &&
+        expectedUnit !== undefined &&
         normalizeUnit(thisHomeUnit) === normalizeUnit(expectedUnit) &&
         runtimeEntryExists &&
         Option.isSome(runtimeSentinel) &&
