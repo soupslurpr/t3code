@@ -1,13 +1,4 @@
-import * as AgentDesktopHuman from "./agentDesktop/AgentDesktopHuman.ts";
-import { DesktopTransfers } from "./computer/DesktopTransfers.ts";
-import { AgentDesktopService } from "./agentDesktop/AgentDesktopService.ts";
-import { ComputerAutomationRouter } from "./computer/ComputerAutomationRouter.ts";
-import { ThreadWorktreeService } from "./orchestration-v2/ThreadWorktreeService.ts";
-import { ThreadMonitorService } from "./threadMonitor/ThreadMonitorService.ts";
-import { DesktopExecutionAuthorizationChannel } from "./computer/DesktopExecutionAuthorizationChannel.ts";
-import * as ComputerObservationStore from "./computer/ComputerObservationStore.ts";
-import * as UserDesktopHosts from "./computer/UserDesktopHosts.ts";
-import * as UserDesktopHuman from "./computer/UserDesktopHuman.ts";
+import { captureForkWsSocketServices, makeForkWsHandlers } from "./forkWsHandlers.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -2084,7 +2075,6 @@ export const layerWsRpc = (
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
-      const threadMonitors = yield* ThreadMonitorService;
       const secretRequests = yield* SecretRequests.SecretRequests;
       const feedbackStore = yield* FeedbackStore.FeedbackStore;
       const guestShares = yield* GuestShareService.GuestShareService;
@@ -2134,7 +2124,6 @@ export const layerWsRpc = (
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-      const threadWorktrees = yield* ThreadWorktreeService;
       const review = yield* ReviewService.ReviewService;
       const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -2178,13 +2167,6 @@ export const layerWsRpc = (
         yield* LayoutCommandApprovalWrites.LayoutCommandApprovalWrites;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
       const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-      const desktopHosts = yield* UserDesktopHosts.UserDesktopHosts;
-      const desktopSocket = yield* Effect.cached(
-        serverEnvironment.getEnvironmentId.pipe(
-          Effect.orDie,
-          Effect.map((id) => desktopHosts.forSocket(currentSession, id)),
-        ),
-      );
 
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -2236,6 +2218,12 @@ export const layerWsRpc = (
         currentSession.scopes.includes(AuthTerminalOperateScope)
           ? "permitted"
           : "request-not-permitted";
+      const { threadWorktrees, handlers: forkWsHandlers } = yield* makeForkWsHandlers({
+        currentSession,
+        currentSessionId,
+        serverEnvironment,
+        projectCommands,
+      });
       const authorizeEffect = <A, E, R>(
         requiredScope: AuthEnvironmentScope,
         effect: Effect.Effect<A, E, R>,
@@ -3242,23 +3230,7 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
           ),
-        [WS_METHODS.threadMonitorsSubscribe]: (input) =>
-          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-            Effect.as(threadMonitors.subscribeSummaries(input.threadId)),
-            Stream.unwrap,
-          ),
-        [WS_METHODS.threadMonitorsInspectWatch]: (input) => threadMonitors.inspectComputer(input),
-        [WS_METHODS.threadMonitorsUpdateWatch]: (input) => threadMonitors.updateComputer(input),
-        [WS_METHODS.threadMonitorsCancel]: (input) =>
-          Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-            Effect.andThen(
-              threadMonitors.cancel({
-                threadId: input.threadId,
-                cancel: input.monitorId === undefined ? {} : { monitorId: input.monitorId },
-              }),
-            ),
-            Effect.asVoid,
-          ),
+        ...forkWsHandlers,
         [WS_METHODS.guestShareCreate]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(guestShares.create(input)),
@@ -4313,10 +4285,6 @@ export const layerWsRpc = (
             ),
             Effect.tap(() => refreshGitStatus(input.cwd)),
           ),
-        [WS_METHODS.threadWorktreeRemove]: (input) =>
-          threadWorktrees.remove(input.threadId, { ...input, projectCommands }),
-        [WS_METHODS.threadWorktreeDetach]: (input) =>
-          threadWorktrees.detach(input.threadId, { ...input, projectCommands }),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
           threadWorktrees.removePath(input, projectCommands).pipe(
             // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
@@ -4392,24 +4360,6 @@ export const layerWsRpc = (
         [WS_METHODS.previewResize]: (input) => previewManager.resize(input),
         [WS_METHODS.previewAdjust]: (input) => previewManager.adjust(input),
         [WS_METHODS.previewClose]: (input) => previewManager.close(input),
-        [WS_METHODS.previewAutomationConnect]: (input) =>
-          Stream.unwrap(desktopSocket.pipe(Effect.map((socket) => socket.connect(input)))),
-        [WS_METHODS.previewAutomationRespond]: (input) =>
-          desktopSocket.pipe(Effect.flatMap((socket) => socket.respond(input))),
-        [WS_METHODS.previewAutomationFocusHost]: (input) =>
-          desktopSocket.pipe(Effect.flatMap((socket) => socket.focus(input))),
-        [WS_METHODS.agentDesktopHumanInvoke]: (input) =>
-          serverEnvironment.getEnvironmentId.pipe(
-            Effect.orDie,
-            Effect.flatMap((id) => AgentDesktopHuman.invoke(id, currentSessionId, input)),
-          ),
-        [WS_METHODS.userDesktopHumanInvoke]: (input) =>
-          serverEnvironment.getEnvironmentId.pipe(
-            Effect.orDie,
-            Effect.flatMap((id) =>
-              UserDesktopHuman.invoke(id, currentSessionId, currentSession.scopes, input),
-            ),
-          ),
         [WS_METHODS.previewList]: (input) => previewManager.list(input),
         [WS_METHODS.previewClearProfile]: (input) => serverBrowser.clearProfile(input.profileId),
         [WS_METHODS.previewReportProfiles]: (input) => reportProfiles(input),
@@ -4778,15 +4728,7 @@ export const WS_RPC_SERVER_OPTIONS = {
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
-    const socketServices = yield* Effect.context<
-      | AgentDesktopService
-      | ComputerAutomationRouter
-      | DesktopTransfers
-      | ThreadWorktreeService
-      | DesktopExecutionAuthorizationChannel
-      | UserDesktopHosts.UserDesktopHosts
-      | ComputerObservationStore.ComputerObservationStore
-    >();
+    const socketServices = yield* captureForkWsSocketServices;
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;

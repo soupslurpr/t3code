@@ -1,9 +1,3 @@
-import { DesktopTransfers } from "../computer/DesktopTransfers.ts";
-import * as Digest from "effect/crypto/Digest";
-import * as ComputerObservationStore from "../computer/ComputerObservationStore.ts";
-import * as ComputerAutomationRouter from "../computer/ComputerAutomationRouter.ts";
-import * as UserDesktopHosts from "../computer/UserDesktopHosts.ts";
-import { computerResult } from "./toolkits/computer/results.ts";
 import { ComputerHostError } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -84,10 +78,7 @@ import {
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { AgentDesktopToolkit } from "./toolkits/agentDesktop/tools.ts";
-import { handlers as agentDesktopHandlers } from "./toolkits/agentDesktop/handlers.ts";
-import { ComputerToolkit } from "./toolkits/computer/tools.ts";
-import { ComputerToolkitHandlersLive } from "./toolkits/computer/handlers.ts";
+import { makeForkTools } from "./toolkits/fork/registration.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
@@ -134,17 +125,6 @@ import {
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
-import { MonitorImageToolkit, MonitorStandardToolkit } from "./toolkits/monitor/tools.ts";
-import {
-  MonitorImageToolkitHandlersLive,
-  MonitorStandardToolkitHandlersLive,
-} from "./toolkits/monitor/handlers.ts";
-import {
-  computerWatchInspectionResult,
-  encodeComputerWatchRevisionResult,
-  monitorToolFailure,
-} from "./toolkits/monitor/results.ts";
-import { ThreadMonitorService } from "../threadMonitor/ThreadMonitorService.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -986,6 +966,7 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   operation: string,
   failureText: string | ((error: E) => string),
   present?: (encoded: unknown) => McpSchema.CallToolResult,
+  onFailure?: (cause: Cause.Cause<E>) => Effect.Effect<McpSchema.CallToolResult>,
 ) {
   const server = yield* McpServer.McpServer;
   yield* server.addTool({
@@ -1014,7 +995,7 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
         return provide(handle(payload)).pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.matchCauseEffect({
-            onFailure: imageToolFailure(tool.name, operation, failureText),
+            onFailure: onFailure ?? imageToolFailure(tool.name, operation, failureText),
             onSuccess: ({ encodedResult }) => {
               if (present) return Effect.succeed(present(encodedResult));
               const { screenshot, ...rest } = encodedResult as ImageToolResult;
@@ -1648,41 +1629,23 @@ export const layerPullRequestsToolkit = toolkitRegistration(
 
 const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
+export type ForkMcpRegistrationHelpers = {
+  readonly decodeAsAdvertised: typeof decodeAsAdvertised;
+  readonly registerImageTool: typeof registerImageTool;
+  readonly imageToolRegistration: typeof imageToolRegistration;
+  readonly toolkitRegistration: typeof toolkitRegistration;
+  readonly parameterValidationMessage: typeof parameterValidationMessage;
+};
+
 const isComputerHostError = Schema.is(ComputerHostError);
-const registerComputerTools = Effect.fn("McpHttpServer.registerComputerTools")(function* () {
-  const services = yield* Effect.context<
-    | DesktopTransfers
-    | ComputerAutomationRouter.ComputerAutomationRouter
-    | UserDesktopHosts.UserDesktopHosts
-    | ComputerObservationStore.ComputerObservationStore
-    | ThreadManagementService.ThreadManagementService
-    | Digest.Digest
-  >();
-  const built = yield* decodeAsAdvertised(ComputerToolkit);
-  for (const name of Object.keys(ComputerToolkit.tools) as Array<
-    keyof typeof ComputerToolkit.tools
-  >) {
-    const tool = ComputerToolkit.tools[name];
-    yield* registerImageTool(
-      tool,
-      (payload) =>
-        built
-          .handle(name, payload)
-          .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
-      (effect) => Effect.provide(effect, services),
-      name,
-      (error) =>
-        isComputerHostError(error)
-          ? error.computerFailure.message
-          : (parameterValidationMessage(error) ?? "Desktop operation failed."),
-      computerResult,
-    );
-  }
+const forkTools = makeForkTools({
+  decodeAsAdvertised,
+  registerImageTool,
+  imageToolRegistration,
+  toolkitRegistration,
+  parameterValidationMessage,
 });
-const layerComputerTools = imageToolRegistration(
-  registerComputerTools(),
-  ComputerToolkitHandlersLive,
-);
+export const layerMonitorToolkit = forkTools.layerMonitorToolkit;
 
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
@@ -1728,100 +1691,9 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
-const WATCH_START_NULLABLE_FIELDS: ReadonlySet<string> = new Set([
-  "review",
-  "afterEvaluations",
-  "consecutiveFailures",
-]);
-const WATCH_UPDATE_NULLABLE_FIELDS: ReadonlySet<string> = new Set([
-  ...WATCH_START_NULLABLE_FIELDS,
-  "deadlineAt",
-  "minEvaluationIntervalMs",
-  "consecutiveUncertain",
-  "at",
-]);
-
-const registerMonitorImageTools = Effect.fn("McpHttpServer.registerMonitorImageTools")(
-  function* () {
-    const server = yield* McpServer.McpServer;
-    const services = yield* Effect.context<
-      | ThreadMonitorService
-      | ThreadManagementService.ThreadManagementService
-      | ComputerObservationStore.ComputerObservationStore
-    >();
-    const built = yield* decodeAsAdvertised(MonitorImageToolkit);
-    for (const name of Object.keys(MonitorImageToolkit.tools) as Array<
-      keyof typeof MonitorImageToolkit.tools
-    >) {
-      const tool = MonitorImageToolkit.tools[name];
-      yield* server.addTool({
-        tool: new McpSchema.Tool({
-          name: tool.name,
-          description: Tool.getDescription(tool),
-          inputSchema: advertisedJsonSchema(
-            tool,
-            name === "computer_watch_start"
-              ? { preserveOptionalNullFields: WATCH_START_NULLABLE_FIELDS }
-              : name === "computer_watch_update"
-                ? { preserveOptionalNullFields: WATCH_UPDATE_NULLABLE_FIELDS }
-                : undefined,
-          ),
-          annotations: {
-            ...Context.getOption(tool.annotations, Tool.Title).pipe(
-              Option.map((title) => ({ title })),
-              Option.getOrUndefined,
-            ),
-            readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
-            destructiveHint: Context.get(tool.annotations, Tool.Destructive),
-            idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
-            openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
-          },
-        }),
-        annotations: tool.annotations,
-        handle: (payload) =>
-          Effect.withFiber((fiber) => {
-            const invocation = Context.getUnsafe(
-              fiber.context,
-              McpInvocationContext.McpInvocationContext,
-            );
-            return built.handle(name, payload).pipe(
-              Stream.unwrap,
-              Stream.run(Sink.last()),
-              Effect.flatMap(Effect.fromOption),
-              Effect.provide(services),
-              Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
-              Effect.matchCauseEffect({
-                onFailure: (cause) => {
-                  const firstError = cause.reasons.find(Cause.isFailReason)?.error;
-                  return monitorToolFailure(
-                    tool.name,
-                    cause,
-                    firstError === undefined ? undefined : parameterValidationMessage(firstError),
-                  );
-                },
-                onSuccess: ({ encodedResult }) =>
-                  Effect.succeed(
-                    tool.name === "computer_watch_inspect"
-                      ? computerWatchInspectionResult(encodedResult)
-                      : encodeComputerWatchRevisionResult(encodedResult),
-                  ),
-              }),
-            );
-          }),
-      });
-    }
-  },
-);
-
-export const layerMonitorToolkit = Layer.mergeAll(
-  toolkitRegistration(MonitorStandardToolkit, MonitorStandardToolkitHandlersLive),
-  imageToolRegistration(registerMonitorImageTools(), MonitorImageToolkitHandlersLive),
-);
-
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
-  layerComputerTools,
-  toolkitRegistration(AgentDesktopToolkit, agentDesktopHandlers),
+  forkTools.layerForkTools,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
@@ -1838,7 +1710,6 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  layerMonitorToolkit,
 );
 
 const enabledWhenFallbackClient = {

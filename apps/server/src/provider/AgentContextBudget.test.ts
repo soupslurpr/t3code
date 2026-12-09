@@ -243,25 +243,8 @@ it.effect("advertises compact schemas for ComputerToolkit and MonitorImageToolki
       ...ComputerToolkit.tools,
       ...MonitorImageToolkit.tools,
     };
-    const watchStartNullable = new Set(["review", "afterEvaluations", "consecutiveFailures"]);
-    const watchUpdateNullable = new Set([
-      ...watchStartNullable,
-      "deadlineAt",
-      "minEvaluationIntervalMs",
-      "consecutiveUncertain",
-      "at",
-    ]);
     for (const [name, original] of Object.entries(originalTools)) {
-      expect(byName.get(name)?.inputSchema, name).toEqual(
-        advertisedJsonSchema(
-          original,
-          name === "computer_watch_start"
-            ? { preserveOptionalNullFields: watchStartNullable }
-            : name === "computer_watch_update"
-              ? { preserveOptionalNullFields: watchUpdateNullable }
-              : undefined,
-        ),
-      );
+      expect(byName.get(name)?.inputSchema, name).toEqual(advertisedJsonSchema(original));
     }
     const watchUpdateProps = (
       byName.get("computer_watch_update")?.inputSchema as {

@@ -1,16 +1,10 @@
-import * as DesktopOperationIds from "@t3tools/provider-core/server/IdAllocator";
-import * as ThreadWorktrees from "./orchestration-v2/ThreadWorktreeService.ts";
-import * as NativeDesktopAuthorization from "./computer/DesktopExecutionAuthorizationChannel.ts";
-import * as DesktopLifecycle from "./computer/DesktopThreadLifecycle.ts";
-import * as DesktopTransfers from "./computer/DesktopTransfers.ts";
-import { userDesktopTransferRouteLayer } from "./computer/userDesktopTransferHttp.ts";
-import * as AgentDesktopService from "./agentDesktop/AgentDesktopService.ts";
-import * as AgentComputerHost from "./computer/AgentComputerHost.ts";
-import * as ThreadMonitor from "./threadMonitor/ThreadMonitor.ts";
-import * as ThreadMonitorComputer from "./threadMonitor/ThreadMonitorComputer.ts";
-import * as ThreadMonitorProcess from "./threadMonitor/ThreadMonitorProcess.ts";
-import * as ThreadMonitorSignalCallbacks from "./threadMonitor/ThreadMonitorSignalCallbacks.ts";
-import * as MonitorSignalRoute from "./threadMonitor/signalRoute.ts";
+import {
+  layerForkServerServices,
+  layerNativeDesktopAuthorization,
+  layerThreadMonitorBase,
+  MonitorSignalRoute,
+  userDesktopTransferRouteLayer,
+} from "./forkServerLayer.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
@@ -137,9 +131,6 @@ import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
-import * as UserDesktopHosts from "./computer/UserDesktopHosts.ts";
-import * as ComputerAutomationRouter from "./computer/ComputerAutomationRouter.ts";
-import * as ComputerObservationStore from "./computer/ComputerObservationStore.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
@@ -788,10 +779,6 @@ const layerServerRestart = Layer.effect(
   }),
 );
 
-const layerNativeDesktopAuthorization = NativeDesktopAuthorization.layer.pipe(
-  Layer.provideMerge(DesktopLifecycle.layer),
-);
-
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
@@ -936,23 +923,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerComputerServices = Layer.mergeAll(
-  ComputerAutomationRouter.layer.pipe(
-    Layer.provide(AgentComputerHost.layer.pipe(Layer.provide(AgentDesktopService.backend))),
-  ),
-  ComputerObservationStore.layer,
-).pipe(
-  Layer.provideMerge(UserDesktopHosts.layer),
-  Layer.provideMerge(AgentDesktopService.layer),
-  Layer.provideMerge(layerNativeDesktopAuthorization),
-);
-
-const layerThreadMonitor = ThreadMonitor.layer.pipe(
-  Layer.provide(ThreadMonitorComputer.layer),
-  Layer.provide(ThreadMonitorProcess.layer),
-  Layer.provide(RuntimeLayer.layerEventSink),
-  Layer.provideMerge(ProjectionStoreV2.layer),
-  Layer.provideMerge(layerComputerServices),
+const layerThreadMonitor = layerThreadMonitorBase.pipe(
   Layer.provideMerge(layerRuntimeCoreDependencies),
 );
 
@@ -1093,21 +1064,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(layerServerSettings),
-  Layer.provide(
-    Layer.mergeAll(
-      ThreadWorktrees.layer.pipe(
-        Layer.provide([
-          RuntimeLayer.layerEventSink,
-          DesktopOperationIds.layer,
-          ProjectionStoreV2.layer,
-        ]),
-      ),
-      DesktopTransfers.layer.pipe(
-        Layer.provide([RuntimeLayer.layerRuntimePolicyProvided, ProjectionStoreV2.layer]),
-      ),
-      ThreadMonitorSignalCallbacks.layer.pipe(Layer.provide(RuntimeLayer.layerEventSink)),
-    ),
-  ),
+  Layer.provide(layerForkServerServices),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),

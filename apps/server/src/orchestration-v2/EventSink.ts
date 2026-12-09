@@ -40,6 +40,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { markThreadMonitorsCancellationRequested } from "../persistence/ThreadMonitors.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
@@ -530,10 +531,7 @@ const layerBase: Layer.Layer<
               ) {
                 // Snapshot the targets in the command transaction. A delayed worker
                 // or a restart must not lose Stop or apply it to a newer monitor.
-                yield* sql`
-                  UPDATE thread_monitors SET cancellation_requested = 1
-                  WHERE thread_id = ${stored.event.threadId} AND status IN ('active', 'triggered')
-                `;
+                yield* markThreadMonitorsCancellationRequested(sql, stored.event.threadId);
               }
             }),
           { concurrency: 1 },

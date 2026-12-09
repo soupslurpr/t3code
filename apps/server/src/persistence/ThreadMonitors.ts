@@ -649,4 +649,13 @@ const make = Effect.gen(function* () {
   });
 });
 
+export const markThreadMonitorsCancellationRequested = (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+) =>
+  sql`
+    UPDATE thread_monitors SET cancellation_requested = 1
+    WHERE thread_id = ${threadId} AND status IN ('active', 'triggered')
+  `;
+
 export const layer = Layer.effect(ThreadMonitorRepository, make);

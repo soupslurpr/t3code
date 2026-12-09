@@ -3,8 +3,9 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import { FORK_WS_METHODS } from "./forkRpc.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
-import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
+import { RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
   it("only accepts asset and upload URLs on their own server routes", () => {
@@ -78,5 +79,16 @@ describe("WebSocket RPC contracts", () => {
 
     expect(Exit.isSuccess(decode({ ...request, path: null }))).toBe(true);
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
+  });
+
+  it("wraps every registered RPC including fork methods in RpcScopeAuthorization", () => {
+    for (const method of Object.values(FORK_WS_METHODS)) {
+      expect(WsRpcGroup.requests.has(method), `missing ${method}`).toBe(true);
+    }
+    for (const [tag, rpc] of WsRpcGroup.requests) {
+      expect(rpc.middlewares.has(RpcScopeAuthorization), `${tag} lacks RpcScopeAuthorization`).toBe(
+        true,
+      );
+    }
   });
 });

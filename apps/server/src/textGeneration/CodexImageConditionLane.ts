@@ -23,13 +23,17 @@ import {
   resolveCodexLaunchArgs,
 } from "../provider/codexLaunchArgs.ts";
 import {
-  CODEX_NO_PLUGIN_ARGS,
   type EvaluatorSelection,
   IMAGE_CONDITION_MODEL_INSTRUCTIONS,
   IMAGE_CONDITION_THREAD_SOURCE,
-  decodeMcpServers,
   isolatedImageConditionArgs,
 } from "./CodexImageConditionPrompt.ts";
+import {
+  CODEX_NO_PLUGIN_ARGS,
+  codexMcpServerOffFlags,
+  codexMcpServersOff,
+  decodeCodexMcpServers,
+} from "./CodexTextGeneration.ts";
 
 const CODEX_EVALUATOR_TIMEOUT_MS = 180_000;
 export const CODEX_EVALUATOR_CLEANUP_TIMEOUT_MS = 5_000;
@@ -121,20 +125,9 @@ export function makeCodexEvaluatorLaneManager(deps: {
           detail: "Cannot isolate evaluator MCP configuration.",
         });
       }
-      const names = (yield* decodeMcpServers(stdout))
+      return (yield* decodeCodexMcpServers(stdout))
         .filter((server) => server.enabled)
         .map((server) => server.name);
-      if (names.length === 0) return [];
-      const dottedOff = names.flatMap((name) =>
-        name.includes(".") || name.includes("=")
-          ? []
-          : ["--config", `mcp_servers.${name}.enabled=false`],
-      );
-      return [
-        "--config",
-        `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`,
-        ...dottedOff,
-      ];
     },
     Effect.scoped,
     Effect.timeoutOption(10_000),
@@ -190,20 +183,30 @@ export function makeCodexEvaluatorLaneManager(deps: {
                   ? { CODEX_HOME: expandHomePath(effectiveConfig.homePath, homeDirectory) }
                   : {}),
               };
-              const mcpArgs = yield* isolatedMcpArgs({
+              const enabledMcpServers = yield* isolatedMcpArgs({
                 binary: effectiveConfig.binaryPath || "codex",
                 cwd: workingDirectory,
                 env,
                 launchArgs,
               });
+              const [subcommand, ...restAppServerArgs] = omitCodexGenerationFeatureEnables(
+                codexAppServerArgs(launchArgs),
+              );
+              const mcpServersOff = codexMcpServersOff(enabledMcpServers);
+              const launchArgsSetMcpTable = restAppServerArgs.some((arg) =>
+                /\bmcp_servers\s*=/.test(arg),
+              );
               const spawnCommand = yield* resolveSpawnCommand(
                 effectiveConfig.binaryPath || "codex",
                 [
-                  ...omitCodexGenerationFeatureEnables(codexAppServerArgs(launchArgs)),
+                  ...(subcommand ? [subcommand] : []),
+                  ...(mcpServersOff ? ["--config", mcpServersOff] : []),
+                  ...restAppServerArgs,
                   ...isolatedImageConditionArgs(),
                   ...CODEX_NO_HOOK_ARGS,
                   ...CODEX_NO_PLUGIN_ARGS,
-                  ...mcpArgs,
+                  ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),
+                  ...codexMcpServerOffFlags(enabledMcpServers),
                 ],
                 { env },
               ).pipe(

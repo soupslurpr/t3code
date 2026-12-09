@@ -137,11 +137,21 @@ it("advertises null for t3_queue beforeRunId, which moves a queued message to th
   });
 });
 
-it("preserves null only on listed optional fields when preserveOptionalNullFields is set", () => {
+it("preserves null on optional fields annotated with advertiseNull at any nesting depth", () => {
   const tool = Tool.make("nullable_example", {
     parameters: Schema.Struct({
       label: Schema.optional(Schema.String),
-      deadlineAt: Schema.optional(Schema.NullOr(Schema.String)),
+      deadlineAt: Schema.optional(Schema.NullOr(Schema.String)).annotateKey({
+        advertiseNull: true,
+      }),
+      nested: Schema.optional(
+        Schema.Struct({
+          resettable: Schema.optional(Schema.NullOr(Schema.Int))
+            .annotate({ description: "Can be cleared with null." })
+            .annotateKey({ advertiseNull: true }),
+          plain: Schema.optional(Schema.NullOr(Schema.Int)),
+        }),
+      ),
       target: Schema.optional(
         Schema.NullOr(
           Schema.Union([
@@ -149,19 +159,25 @@ it("preserves null only on listed optional fields when preserveOptionalNullField
             Schema.Struct({ kind: Schema.Literal("b"), b: Schema.Int }),
           ]),
         ),
-      ),
+      ).annotateKey({ advertiseNull: true }),
     }),
   });
 
-  expect(
-    advertisedJsonSchema(tool, {
-      preserveOptionalNullFields: new Set(["deadlineAt", "target"]),
-    }),
-  ).toEqual({
+  expect(advertisedJsonSchema(tool)).toEqual({
     type: "object",
     properties: {
       label: { type: "string" },
       deadlineAt: { anyOf: [{ type: "string" }, { type: "null" }] },
+      nested: {
+        type: "object",
+        properties: {
+          resettable: {
+            description: "Can be cleared with null.",
+            anyOf: [{ type: "integer" }, { type: "null" }],
+          },
+          plain: { type: "integer" },
+        },
+      },
       target: {
         anyOf: [
           {
