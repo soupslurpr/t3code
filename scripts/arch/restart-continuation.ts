@@ -4,27 +4,30 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as Schema from "effect/Schema";
-import { legacyTurnExecuted, providerTurnExecuted } from "./restart-execution.ts";
+import { providerTurnExecuted } from "./restart-execution.ts";
 import { assertRestartSettings } from "./restart-settings.ts";
 
-export const RestartContinuation = Schema.Union([
-  Schema.Struct({
-    type: Schema.Literal("active-run"),
-    runId: Schema.NonEmptyString,
-    attemptId: Schema.NonEmptyString,
-    providerThreadId: Schema.NonEmptyString,
-    providerSessionId: Schema.NonEmptyString,
-    providerTurnId: Schema.NonEmptyString,
-    nativeThreadId: Schema.NonEmptyString,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("migration-monitor"),
-    monitorId: Schema.NonEmptyString,
-    turnId: Schema.NonEmptyString,
-    wakeAt: Schema.NonEmptyString,
-  }),
-]);
+export const RestartContinuation = Schema.Struct({
+  type: Schema.Literal("active-run"),
+  runId: Schema.NonEmptyString,
+  attemptId: Schema.NonEmptyString,
+  providerThreadId: Schema.NonEmptyString,
+  providerSessionId: Schema.NonEmptyString,
+  providerTurnId: Schema.NonEmptyString,
+  nativeThreadId: Schema.NonEmptyString,
+});
 export type RestartContinuation = typeof RestartContinuation.Type;
+
+export function assertSupportedRestartContinuation(continuation: unknown): void {
+  if (
+    typeof continuation === "object" &&
+    continuation !== null &&
+    "type" in continuation &&
+    continuation.type === "migration-monitor"
+  ) {
+    throw new Error("unsupported legacy migration-monitor restart plan");
+  }
+}
 
 export interface RestartHandoff {
   readonly sourceDatabasePath: string;
@@ -180,10 +183,7 @@ function activeRun(
   );
   assertThreadAvailable(state);
   const projectId = requiredString(state.project_id, "thread has no project");
-  const runId = requiredString(
-    state.run_id,
-    "thread has no V2 run; legacy turns need a migration monitor",
-  );
+  const runId = requiredString(state.run_id, "thread has no V2 run");
   NodeAssert.equal(state.run_status, "running", "keep the V2 run running through restart");
   const instance = requiredString(state.run_instance, "run has no provider instance");
   NodeAssert.equal(
@@ -255,113 +255,42 @@ function activeRun(
   };
 }
 
-/** Verifies the explicit one-time handoff before V1 state is copied into statev2.sqlite. */
-function migrationMonitor(
-  database: NodeSqlite.DatabaseSync,
-  threadId: string,
-  monitorId: string,
-): RestartContinuation {
-  const state = database
-    .prepare(`SELECT threads.*,
-      sessions.status, sessions.active_turn_id,
-      runtime.status AS provider_status,
-      json_extract(runtime.runtime_payload_json, '$.activeTurnId') AS provider_turn_id
-    FROM projection_threads threads
-    JOIN projection_thread_sessions sessions USING (thread_id)
-    JOIN provider_session_runtime runtime USING (thread_id)
-    WHERE threads.thread_id = ?`)
-    .get(threadId);
-  NodeAssert.ok(state, "migration thread has no active V1 provider session");
-  assertThreadAvailable(state);
-  NodeAssert.equal(state.status, "running", "keep the V1 thread running through migration");
-  NodeAssert.equal(state.provider_status, "running", "V1 provider session is not running");
-  const turnId = requiredString(state.active_turn_id, "V1 thread has no active turn");
-  NodeAssert.equal(
-    state.provider_turn_id,
-    turnId,
-    "V1 durable records disagree on the active turn",
-  );
-  const monitor = database
-    .prepare(`SELECT thread_id, condition_type, wake_at,
-      continuation_mode, resume_prompt, status, delivered_at, cancelled_at
-    FROM thread_monitors WHERE monitor_id = ?`)
-    .get(monitorId);
-  NodeAssert.ok(monitor, "migration monitor does not exist");
-  NodeAssert.equal(monitor.thread_id, threadId, "migration monitor belongs to another thread");
-  NodeAssert.equal(monitor.condition_type, "time", "migration monitor must have a time condition");
-  NodeAssert.equal(
-    monitor.continuation_mode,
-    "resume-thread",
-    "migration monitor must resume the thread",
-  );
-  requiredString(monitor.resume_prompt, "migration monitor has no resume prompt");
-  NodeAssert.ok(
-    monitor.status === "active" || monitor.status === "triggered",
-    "migration monitor is no longer pending",
-  );
-  NodeAssert.equal(monitor.delivered_at, null, "migration monitor was already delivered");
-  NodeAssert.equal(monitor.cancelled_at, null, "migration monitor was cancelled");
-  const wakeAt = requiredString(monitor.wake_at, "migration monitor has no deadline");
-  NodeAssert.ok(Number.isFinite(Date.parse(wakeAt)), "migration monitor has an invalid deadline");
-  NodeAssert.ok(
-    legacyTurnExecuted(database, threadId, turnId),
-    "no durable provider execution for the active V1 turn",
-  );
-  return { type: "migration-monitor", monitorId, turnId, wakeAt };
-}
-
-/** Captures the durable V2 active run or migration monitor for a supervised restart. */
+/** Captures the durable V2 active run for a supervised restart. */
 export function captureRestartContinuation(
   sourceDatabasePath: string,
   restartDatabasePath: string,
   threadId: string,
-  migrationMonitorId?: string,
   policyPath?: string,
 ): RestartContinuation {
   const directory = NodeFS.realpathSync(NodePath.dirname(sourceDatabasePath));
   NodeAssert.equal(
     sourceDatabasePath,
-    NodePath.join(directory, migrationMonitorId === undefined ? "statev2.sqlite" : "state.sqlite"),
-    migrationMonitorId === undefined
-      ? "native restart requires statev2.sqlite; the first V2 upgrade needs --migration-monitor"
-      : "migration monitor requires the original state.sqlite",
+    NodePath.join(directory, "statev2.sqlite"),
+    "native restart requires statev2.sqlite",
   );
   NodeAssert.equal(
     restartDatabasePath,
     NodePath.join(directory, "statev2.sqlite"),
     "restart must use statev2.sqlite in the same T3 home",
   );
-  if (migrationMonitorId !== undefined) {
-    requiredString(migrationMonitorId, "migration monitor id is empty");
-    NodeAssert.equal(
-      NodeFS.lstatSync(restartDatabasePath, { throwIfNoEntry: false }),
-      undefined,
-      "statev2.sqlite already exists; V1 state and its monitor would not be imported again",
-    );
-  }
   const database = new NodeSqlite.DatabaseSync(sourceDatabasePath, { readOnly: true });
   try {
-    // Keep the thread and monitor checks in one read snapshot while the app writes concurrently.
+    // Keep the thread and run checks in one read snapshot while the app writes concurrently.
     database.exec("BEGIN");
-    return migrationMonitorId === undefined
-      ? activeRun(database, directory, threadId, policyPath)
-      : migrationMonitor(database, threadId, migrationMonitorId);
+    return activeRun(database, directory, threadId, policyPath);
   } finally {
     database.close();
   }
 }
 
-/** Rechecks the same captured work and the one-time migration guard immediately before shutdown. */
+/** Rechecks the same captured work immediately before shutdown. */
 export function verifyRestartContinuation(plan: RestartHandoff, policyPath?: string): void {
-  NodeAssert.ok(
-    plan.continuation.type === "active-run" || plan.continuation.type === "migration-monitor",
-    "invalid restart continuation",
-  );
+  assertSupportedRestartContinuation(plan.continuation);
+  NodeAssert.equal(plan.continuation.type, "active-run", "invalid restart continuation");
   const current = captureRestartContinuation(
     plan.sourceDatabasePath,
     plan.restartDatabasePath,
     plan.threadId,
-    plan.continuation.type === "migration-monitor" ? plan.continuation.monitorId : undefined,
     policyPath,
   );
   NodeAssert.deepEqual(

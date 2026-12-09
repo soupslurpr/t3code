@@ -60,7 +60,7 @@ vp run package:desktop:arch:restart --package /absolute/package.pkg.tar.zst \
   --state-db /absolute/userdata/statev2.sqlite --thread-id THREAD
 ```
 
-Use `--backend-unit UNIT` for a separate backend or `--migration-monitor ID` for the first V1 upgrade.
+Use `--backend-unit UNIT` for a separate backend.
 `--apply` installs and schedules the restart after 60 seconds (`--delay-seconds` accepts 1–600).
 Before signalling, the worker rechecks the package, hashes, PIDs, units, cgroups and database.
 Project settings and managed policy must allow continuation. A stop, blocking request, settlement
@@ -71,8 +71,7 @@ vp run package:desktop:arch:verify restart /absolute/restart-directory/plan.json
 ```
 
 Verification checks provider output, executed tools or generated tokens for the exact turn that
-continued, superseded or finished the captured work. V1 requires execution of the imported monitor’s
-input. Delivery into an existing turn also needs a provider receipt for that message. `terminalOutcome`
+continued, superseded or finished the captured work. `terminalOutcome`
 reports completion, interruption or failure when known. Silent turns and older records without proof
 stay pending. Verify again after work appears. `--cleanup` removes recovery files only on success.
 

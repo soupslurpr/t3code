@@ -85,7 +85,7 @@ function parsePublishedPackage(raw: string): PublishedPackage {
   const receipt = JSON.parse(raw) as Partial<PublishedPackage>;
   NodeAssert.equal(
     receipt.packageFilename,
-    `t3code-soupslurpr-bin-${manifest.version}-${manifest.packageRelease}-x86_64.pkg.tar.zst`,
+    `${PACKAGE_NAME}-${manifest.version}-${manifest.packageRelease}-${PACKAGE_ARCH}.pkg.tar.zst`,
     "unexpected published package filename",
   );
   NodeAssert.match(receipt.packageSha256 ?? "", /^[0-9a-f]{64}$/, "invalid package SHA-256");

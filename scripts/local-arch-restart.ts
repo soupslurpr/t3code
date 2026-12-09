@@ -12,6 +12,8 @@ import * as NodeUtil from "node:util";
 
 import { extractFile } from "@electron/asar";
 
+import { parseEmbeddedBuildInfo } from "./arch/artifact.ts";
+import { PACKAGE_NAME } from "./arch/common.ts";
 import { snapshotPublishedPackage, verifyPublishedPackage } from "./arch/manifest.ts";
 import {
   captureProcess,
@@ -65,20 +67,11 @@ export function pacmanUpgradeArguments(packagePath: string, replaceLegacy: boole
 
 /** Checks installed metadata against the exact selected source pin. */
 export function verifyInstalledBuild(raw: string, version: string, commit: string): void {
-  const build = JSON.parse(raw) as {
-    version?: unknown;
-    buildVersion?: unknown;
-    t3codeCommitHash?: unknown;
-  };
+  const build = parseEmbeddedBuildInfo(raw, { allowShortCommit: true });
   NodeAssert.match(commit, /^[0-9a-f]{40}$/, "expected a full source commit");
   NodeAssert.equal(build.version, version, "installed desktop version mismatch");
   NodeAssert.equal(build.buildVersion, version, "installed build version mismatch");
-  NodeAssert.ok(
-    typeof build.t3codeCommitHash === "string" &&
-      /^[0-9a-f]{12,40}$/.test(build.t3codeCommitHash) &&
-      commit.startsWith(build.t3codeCommitHash),
-    "installed desktop commit mismatch",
-  );
+  NodeAssert.ok(commit.startsWith(build.commitHash), "installed desktop commit mismatch");
 }
 
 /** Reads only non-secret state-location overrides from the captured app, never provider credentials. */
@@ -106,7 +99,6 @@ async function main(): Promise<void> {
       "backend-pid": { type: "string" },
       "state-db": { type: "string" },
       "thread-id": { type: "string" },
-      "migration-monitor": { type: "string" },
       "delay-seconds": { type: "string" },
       apply: { type: "boolean", default: false },
       help: { type: "boolean", default: false },
@@ -115,7 +107,7 @@ async function main(): Promise<void> {
   if (values.help) {
     console.log(
       [
-        "usage: node scripts/local-arch-restart.ts --package <path> --commit <sha> --unit <unit> --backend-pid <pid> --state-db <path> --thread-id <id> [--backend-unit <unit>] [--migration-monitor <id>] [--delay-seconds <1-600>] [--apply]",
+        "usage: node scripts/local-arch-restart.ts --package <path> --commit <sha> --unit <unit> --backend-pid <pid> --state-db <path> --thread-id <id> [--backend-unit <unit>] [--delay-seconds <1-600>] [--apply]",
         "",
         "Validates the published package, running desktop/backend ownership, and durable V2 continuation.",
         "Dry run by default; pass --apply to install via pacman if needed and queue the guarded systemd-run restart worker.",
@@ -175,7 +167,6 @@ async function main(): Promise<void> {
     sourceDatabasePath,
     restartDatabasePath,
     values["thread-id"],
-    values["migration-monitor"],
   );
   const handoff = {
     unit: values.unit,
@@ -231,17 +222,14 @@ async function main(): Promise<void> {
     hashInstalledFile(NodePath.join(packageDir.path, asarMember)),
     hashInstalledFile(NodePath.join(packageDir.path, executableMember)),
   ]);
-  const installed = NodeChildProcess.spawnSync("pacman", ["-Q", "t3code-soupslurpr-bin"], {
+  const installed = NodeChildProcess.spawnSync("pacman", ["-Q", PACKAGE_NAME], {
     encoding: "utf8",
   });
   NodeAssert.ok(
     !installed.error && (installed.status === 0 || installed.status === 1),
     "could not query installed fork package",
   );
-  if (
-    installed.status !== 0 ||
-    installed.stdout.trim() !== `t3code-soupslurpr-bin ${packageVersion}`
-  ) {
+  if (installed.status !== 0 || installed.stdout.trim() !== `${PACKAGE_NAME} ${packageVersion}`) {
     const legacy = NodeChildProcess.spawnSync("pacman", ["-Qq", "t3code-bin"], {
       encoding: "utf8",
     });
@@ -259,7 +247,7 @@ async function main(): Promise<void> {
   }
   NodeAssert.equal(
     verifyPackageOwnership(INSTALLED_ASAR, INSTALLED_EXECUTABLE),
-    `t3code-soupslurpr-bin ${packageVersion}`,
+    `${PACKAGE_NAME} ${packageVersion}`,
     "installed package version mismatch",
   );
   verifyInstalledBuild(
@@ -307,9 +295,7 @@ async function main(): Promise<void> {
   );
   console.log(`queued ${unit}.timer; recovery plan ${planPath}`);
   console.log(
-    continuation.type === "migration-monitor"
-      ? "save this path and unit in your work notes and keep the turn running; the imported monitor will resume this thread with a fresh provider session"
-      : "save this path and unit in your work notes and keep the turn running; T3 will continue the V2 run after restart",
+    "save this path and unit in your work notes and keep the turn running; T3 will continue the V2 run after restart",
   );
 }
 

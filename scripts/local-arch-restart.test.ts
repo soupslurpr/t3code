@@ -5,13 +5,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import {
-  activeRunFixture,
-  capture,
-  handoff,
-  migrationFixture,
-  nativeContinuation,
-} from "./arch/restartTestkit.ts";
+import { activeRunFixture, capture, handoff, nativeContinuation } from "./arch/restartTestkit.ts";
 import * as NodeURL from "node:url";
 
 import { assert, describe, expect, it } from "@effect/vitest";
@@ -461,87 +455,7 @@ describe("guarded restart", () => {
     );
   });
 
-  it.each(["active", "triggered"])(
-    "accepts an undelivered %s time monitor for the first V2 launch",
-    (status) => {
-      using fixture = migrationFixture();
-      fixture.database.prepare("UPDATE thread_monitors SET status = ?").run(status);
-      const before = NodeFS.readFileSync(fixture.databasePath);
-      assert.deepEqual(capture(fixture, "migration-monitor"), {
-        type: "migration-monitor",
-        monitorId: "migration-monitor",
-        turnId: "legacy-turn",
-        wakeAt: "2030-01-01T00:00:00.000Z",
-      });
-      verifyRestartContinuation(handoff(fixture, "migration-monitor"));
-      assert.deepEqual(NodeFS.readFileSync(fixture.databasePath), before);
-      assert.isFalse(NodeFS.existsSync(fixture.restartDatabasePath));
-    },
-  );
-
-  it("requires an explicit migration monitor instead of promising native V1 continuation", () => {
-    using fixture = migrationFixture();
-    assert.throws(() => capture(fixture), "first V2 upgrade needs --migration-monitor");
-    assert.throws(() => capture(fixture, "missing-monitor"), "does not exist");
-  });
-
-  it.each([
-    ["UPDATE projection_threads SET archived_at = '2030-01-01'", "thread is archived"],
-    ["UPDATE projection_threads SET deleted_at = '2030-01-01'", "thread is deleted"],
-    ["UPDATE projection_thread_sessions SET status = 'ready'", "keep the V1 thread running"],
-    ["UPDATE projection_thread_sessions SET active_turn_id = NULL", "no active turn"],
-    ["UPDATE provider_session_runtime SET status = 'stopped'", "not running"],
-    ["UPDATE provider_session_runtime SET runtime_payload_json = '{}'", "records disagree"],
-    ["UPDATE projection_thread_messages SET turn_id = 'older-turn'", "provider execution"],
-    ["UPDATE projection_thread_messages SET role = 'user'", "provider execution"],
-    ["UPDATE thread_monitors SET thread_id = 'other-thread'", "belongs to another thread"],
-    ["UPDATE thread_monitors SET condition_type = 'signal'", "time condition"],
-    ["UPDATE thread_monitors SET continuation_mode = 'record-only'", "must resume the thread"],
-    ["UPDATE projection_threads SET settled_override = 'settled'", "thread is settled"],
-    ["UPDATE projection_threads SET snoozed_until = '2099-01-01T00:00:00Z'", "thread is snoozed"],
-    ["UPDATE thread_monitors SET status = 'delivered'", "no longer pending"],
-    ["UPDATE thread_monitors SET status = 'cancelled'", "no longer pending"],
-    ["UPDATE thread_monitors SET status = 'failed'", "no longer pending"],
-    ["UPDATE thread_monitors SET delivered_at = '2030-01-01'", "already delivered"],
-    ["UPDATE thread_monitors SET cancelled_at = '2030-01-01'", "was cancelled"],
-    ["UPDATE thread_monitors SET wake_at = NULL", "no deadline"],
-    ["UPDATE thread_monitors SET wake_at = 'not-a-time'", "invalid deadline"],
-    ["UPDATE thread_monitors SET resume_prompt = NULL", "no resume prompt"],
-  ])("rejects an unsafe migration handoff: %s", (sql, reason) => {
-    using fixture = migrationFixture();
-    fixture.database.exec(sql);
-    assert.throws(() => capture(fixture, "migration-monitor"), reason);
-  });
-
-  it("refuses a changed V1 turn before executing the migration handoff", () => {
-    using fixture = migrationFixture();
-    const plan = handoff(fixture, "migration-monitor");
-    fixture.database.exec(`
-      UPDATE projection_thread_sessions SET active_turn_id = 'new-legacy-turn';
-      UPDATE projection_thread_messages SET turn_id='new-legacy-turn';
-      UPDATE provider_session_runtime SET runtime_payload_json = '{"activeTurnId":"new-legacy-turn"}';
-    `);
-    assert.throws(
-      () => verifyRestartContinuation(plan, fixture.policyPath),
-      "continuation changed",
-    );
-  });
-
-  it.each(["file", "dangling-symlink"])(
-    "rejects migration when the V2 destination exists as a %s",
-    (kind) => {
-      using fixture = migrationFixture();
-      const plan = handoff(fixture, "migration-monitor");
-      if (kind === "file") NodeFS.writeFileSync(fixture.restartDatabasePath, "existing V2 state");
-      else NodeFS.symlinkSync("missing.sqlite", fixture.restartDatabasePath);
-      assert.throws(
-        () => verifyRestartContinuation(plan, fixture.policyPath),
-        "statev2.sqlite already exists",
-      );
-    },
-  );
-
-  it("rejects the wrong restart database and migration mode on V2 state", () => {
+  it("rejects the wrong restart database and legacy V1 databases", () => {
     using fixture = activeRunFixture();
     assert.throws(
       () =>
@@ -552,7 +466,12 @@ describe("guarded restart", () => {
         ),
       "restart must use statev2.sqlite",
     );
-    assert.throws(() => capture(fixture, "monitor"), "requires the original state.sqlite");
+    const legacyDb = NodePath.join(NodePath.dirname(fixture.databasePath), "state.sqlite");
+    NodeFS.writeFileSync(legacyDb, "");
+    assert.throws(
+      () => captureRestartContinuation(legacyDb, fixture.restartDatabasePath, "same-thread"),
+      "native restart requires statev2.sqlite",
+    );
   });
 
   it("runs the copied worker's guard outside the checkout with only Node builtins", () => {
@@ -566,7 +485,7 @@ describe("guarded restart", () => {
         "--input-type=module",
         "--eval",
         `const { captureRestartContinuation } = await import(process.argv[1]);
-       process.stdout.write(JSON.stringify(captureRestartContinuation(process.argv[2], process.argv[3], process.argv[4], undefined, process.argv[5])));`,
+       process.stdout.write(JSON.stringify(captureRestartContinuation(process.argv[2], process.argv[3], process.argv[4], process.argv[5])));`,
         NodeURL.pathToFileURL(worker).href,
         fixture.databasePath,
         fixture.restartDatabasePath,

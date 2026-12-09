@@ -1,13 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Exercise the exact SQLite projections on disposable databases.
-import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
-import {
-  activeRunFixture,
-  handoff,
-  migrationFixture,
-  recordProviderOutput,
-} from "./restartTestkit.ts";
+import { activeRunFixture, handoff, recordProviderOutput } from "./restartTestkit.ts";
 import { readRestartReceipt } from "./restart-receipt.ts";
 import { verifyRestartContinuation } from "./restart-continuation.ts";
 
@@ -295,121 +289,20 @@ it.each(["interrupted", "failed"] as const)(
   },
 );
 
-it("requires the imported monitor's own provider-executed input or a matching native steer receipt", () => {
-  using fixture = migrationFixture();
-  const plan = handoff(fixture, "migration-monitor");
-  using v2 = activeRunFixture();
-  NodeFS.copyFileSync(v2.databasePath, fixture.restartDatabasePath);
-  using db = new NodeSqlite.DatabaseSync(fixture.restartDatabasePath);
-  db.prepare("ATTACH DATABASE ? AS legacy").run(fixture.databasePath);
-  db.exec(`CREATE TABLE thread_monitors AS SELECT *, NULL AS delivery_group_id FROM legacy.thread_monitors;
-    CREATE TABLE projection_thread_sessions AS SELECT * FROM legacy.projection_thread_sessions;
-    CREATE TABLE projection_thread_messages AS SELECT * FROM legacy.projection_thread_messages;
-    CREATE TABLE projection_thread_activities AS SELECT * FROM legacy.projection_thread_activities;
-    DETACH DATABASE legacy`);
-  fixture.database.exec("UPDATE thread_monitors SET status='delivered',delivered_at='2030-01-01'");
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  const message = "thread-monitor-group:group:continuation";
-  const id = `turn-item:message:${encodeURIComponent(message)}`;
-  db.exec(`UPDATE thread_monitors SET status='delivered',delivered_at='2030-01-01',delivery_group_id='group';
-    INSERT INTO orchestration_v2_projection_messages VALUES('thread-monitor-group:group:continuation','same-thread','continued','user',
-       '{"createdBy":"system","creationSource":"server","notification":{"source":{"kind":"monitor"},"systemEvent":{"type":"monitor.continuation","deliveryGroupId":"group","monitors":[{"monitorId":"other-monitor"}]}},"notificationDelivery":"accepted"}')`);
-  recordRun(db, "continued", { turn: "running" });
-  const setDelivery = db.prepare(`UPDATE orchestration_v2_projection_messages
-    SET payload_json=json_set(payload_json,'$.notificationDelivery',?) WHERE message_id=?`);
-  db.prepare(`UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.userMessageId',?)
-    WHERE run_id='continued'`).run(message);
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  db.prepare(`UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,
-     '$.notification.systemEvent.monitors[0].monitorId','migration-monitor') WHERE message_id=?`).run(
-    message,
+it("rejects legacy migration-monitor restart plans explicitly", () => {
+  using fixture = activeRunFixture();
+  assert.throws(
+    () =>
+      readRestartReceipt({
+        threadId: "same-thread",
+        restartDatabasePath: fixture.restartDatabasePath,
+        continuation: {
+          type: "migration-monitor",
+          monitorId: "migration-monitor",
+          turnId: "legacy-turn",
+          wakeAt: "2030-01-01T00:00:00.000Z",
+        } as unknown as ReturnType<typeof handoff>["continuation"],
+      }),
+    "unsupported legacy migration-monitor restart plan",
   );
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  recordProviderOutput(db, "continued", "turn:continued");
-  setDelivery.run("pending", message);
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  setDelivery.run("accepted", message);
-  assert.deepEqual(readRestartReceipt(plan), { status: "continued", runId: "continued" });
-
-  db.exec(`UPDATE orchestration_v2_projection_runs SET payload_json=json_set(payload_json,'$.userMessageId','unrelated')
-    WHERE run_id='continued'`);
-  db.prepare(`INSERT INTO orchestration_v2_projection_turn_items
-     (turn_item_id,thread_id,run_id,provider_thread_id,provider_turn_id,type,status,payload_json)
-     VALUES (?,'same-thread','continued','root-provider-thread','turn:continued','notification','completed','{}')`).run(
-    id,
-  );
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  db.exec(`CREATE TABLE orchestration_events (application_event_version INTEGER, aggregate_kind TEXT,
-    stream_id TEXT, event_type TEXT, payload_json TEXT, metadata_json TEXT, command_id TEXT, event_id TEXT)`);
-  const receipt = {
-    id,
-    threadId: "same-thread",
-    runId: "continued",
-    providerThreadId: "root-provider-thread",
-    providerTurnId: "turn:continued",
-    type: "user_message",
-    inputIntent: "steer",
-    messageId: message,
-    status: "completed",
-  };
-  const emit = db.prepare(
-    `INSERT INTO orchestration_events VALUES (2,'thread','same-thread','turn-item.updated',?,?,NULL,'provider-event')`,
-  );
-  emit.run(JSON.stringify(receipt), "{}");
-  emit.run(JSON.stringify({ ...receipt, providerTurnId: "another-turn" }), '{"driver":"codex"}');
-  emit.run(JSON.stringify({ ...receipt, status: "pending" }), '{"driver":"codex"}');
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  const { inputIntent: _intent, messageId: _message, ...base } = receipt;
-  const notification = {
-    ...base,
-    type: "notification",
-    source: { kind: "monitor" },
-    systemEvent: { type: "monitor.continuation", deliveryGroupId: "group" },
-  };
-  const read = db.prepare(`INSERT INTO orchestration_events VALUES
-    (2,'thread','same-thread','turn-item.updated',?,'{"driver":"codex"}',?,'provider-event:monitor-steer-read')`);
-  emit.run(JSON.stringify(notification), '{"driver":"codex"}');
-  read.run(JSON.stringify(notification), "local-command");
-  read.run(JSON.stringify({ ...notification, providerTurnId: "old-turn" }), null);
-  read.run(
-    JSON.stringify({
-      ...notification,
-      systemEvent: { ...notification.systemEvent, deliveryGroupId: "other-group" },
-    }),
-    null,
-  );
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  read.run(JSON.stringify(notification), null);
-  assert.deepEqual(readRestartReceipt(plan), { status: "continued", runId: "continued" });
-  db.exec("DELETE FROM orchestration_events WHERE event_id GLOB '*:monitor-steer-read'");
-  emit.run(JSON.stringify(receipt), '{"driver":"codex"}');
-  assert.deepEqual(readRestartReceipt(plan), { status: "continued", runId: "continued" });
-  db.exec(`DELETE FROM orchestration_v2_projection_turn_items WHERE type='assistant_message'`);
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-
-  db.exec(`UPDATE thread_monitors SET delivery_group_id=NULL;
-    UPDATE orchestration_v2_projection_messages SET message_id='thread-monitor:migration-monitor:continuation',
-      payload_json='{"createdBy":"system","creationSource":"server"}' WHERE message_id='thread-monitor-group:group:continuation';
-    UPDATE orchestration_v2_projection_runs SET status='failed',
-      payload_json=json_set(payload_json,'$.userMessageId','thread-monitor:migration-monitor:continuation') WHERE run_id='continued';
-    UPDATE orchestration_v2_projection_provider_turns SET status='failed' WHERE provider_turn_id='turn:continued'`);
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  db.exec("DELETE FROM orchestration_v2_projection_messages WHERE role='assistant'");
-  recordProviderOutput(db, "continued", "turn:continued");
-  db.exec(
-    `UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.creationSource','web') WHERE role='user'`,
-  );
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  db.exec(
-    `UPDATE orchestration_v2_projection_messages SET payload_json=json_set(payload_json,'$.creationSource','server') WHERE role='user'`,
-  );
-  assert.deepEqual(readRestartReceipt(plan), {
-    status: "continued",
-    runId: "continued",
-    terminalOutcome: "failed",
-  });
-  db.exec("UPDATE projection_thread_messages SET turn_id='another-v1-turn'");
-  assert.deepEqual(readRestartReceipt(plan), { status: "pending" });
-  db.exec("UPDATE thread_monitors SET status='cancelled'");
-  assert.deepEqual(readRestartReceipt(plan), { status: "unavailable" });
 });

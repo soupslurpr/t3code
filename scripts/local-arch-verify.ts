@@ -9,49 +9,26 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 
-import { RestartContinuation } from "./arch/restart-continuation.ts";
+import { readEmbeddedBuildInfo } from "./arch/artifact.ts";
+import { INSTALL_ROOT, PACKAGE_NAME } from "./arch/common.ts";
 import { readRestartReceipt, type RestartReceipt } from "./arch/restart-receipt.ts";
-import { extractFile, uncache } from "@electron/asar";
 import * as Schema from "effect/Schema";
 
 import {
+  decodeRestartPlan,
   hashInstalledFile,
+  ownsDatabase,
   parseProcessStat,
   verifyPackageOwnership,
   type ProcessIdentity,
 } from "./local-arch-restart-worker.ts";
+export { decodeRestartPlan, ownsDatabase };
 
 const execute = NodeUtil.promisify(NodeChildProcess.execFile);
 const MAX_COMMAND_OUTPUT = 1024 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
 const DEFAULT_PORT = 3774;
 const Commit = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
-const Hash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
-const Identity = Schema.Struct({
-  pid: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
-  startTicks: Schema.String.check(Schema.isPattern(/^\d+$/)),
-});
-const decodeBuild = Schema.decodeUnknownSync(
-  Schema.Struct({
-    version: Schema.NonEmptyString,
-    buildVersion: Schema.NonEmptyString,
-    t3codeCommitHash: Schema.String.check(Schema.isPattern(/^[0-9a-f]{12,40}$/)),
-  }),
-);
-export const decodeRestartPlan = Schema.decodeUnknownSync(
-  Schema.Struct({
-    app: Identity,
-    backend: Identity,
-    threadId: Schema.NonEmptyString,
-    continuation: RestartContinuation,
-    sourceDatabasePath: Schema.String.check(Schema.makeFilter(NodePath.isAbsolute)),
-    restartDatabasePath: Schema.String.check(Schema.makeFilter(NodePath.isAbsolute)),
-    packageVersion: Schema.NonEmptyString,
-    gitCommit: Commit,
-    asarSha256: Hash,
-    executableSha256: Hash,
-  }),
-);
 const decodeDescriptor = Schema.decodeUnknownSync(
   Schema.Struct({
     environmentId: Schema.NonEmptyString,
@@ -66,8 +43,12 @@ const decodePort = Schema.decodeUnknownSync(
 
 /** Reads current archive metadata, invalidating offsets cached before an in-place package update. */
 export function readBuild(archive: string) {
-  uncache(archive);
-  return decodeBuild(JSON.parse(extractFile(archive, "package.json").toString("utf8")));
+  const build = readEmbeddedBuildInfo(archive, { allowShortCommit: true });
+  return {
+    version: build.version,
+    buildVersion: build.buildVersion,
+    t3codeCommitHash: build.commitHash,
+  };
 }
 
 /** Captures process identity without inspecting credentials or environment variables. */
@@ -192,23 +173,6 @@ async function unitState(unit: string, signal: AbortSignal) {
   return { unit, state: result.stdout.trim() };
 }
 
-/** Checks database ownership through open descriptors without opening the database. */
-export async function ownsDatabase(pid: number, databasePath: string) {
-  const directory = `/proc/${pid}/fd`;
-  const descriptors = await NodeFSP.readdir(directory);
-  const targets = await Promise.all(
-    descriptors.map(async (descriptor) => {
-      try {
-        return await NodeFSP.readlink(NodePath.join(directory, descriptor));
-      } catch (cause) {
-        if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return null;
-        throw cause;
-      }
-    }),
-  );
-  return targets.includes(databasePath);
-}
-
 /** Reports each restart condition, requiring both captured processes to have exited. */
 export function assessRestart(
   plan: Pick<
@@ -280,7 +244,7 @@ export async function checkRestart(
   );
   NodeAssert.equal(
     installation.build.packageVersion,
-    `t3code-soupslurpr-bin ${plan.packageVersion}`,
+    `${PACKAGE_NAME} ${plan.packageVersion}`,
     "installed package changed after restart",
   );
   const backend = installation.processes.listeners[0];
@@ -428,7 +392,7 @@ async function main() {
     allowPositionals: true,
     options: {
       port: { type: "string", default: String(DEFAULT_PORT) },
-      "app-dir": { type: "string", default: "/opt/t3code-soupslurpr-bin" },
+      "app-dir": { type: "string", default: INSTALL_ROOT },
       commit: { type: "string" },
       hashes: { type: "boolean", default: false },
       cleanup: { type: "boolean", default: false },
