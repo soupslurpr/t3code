@@ -8,6 +8,12 @@ import { resolveTaggedSourceVersion } from "../lib/tagged-source-version.ts";
 
 export const PACKAGE_NAME = "t3code-soupslurpr-bin";
 
+export const INSTALL_ROOT = `/opt/${PACKAGE_NAME}`;
+
+export const INSTALLED_EXECUTABLE = `${INSTALL_ROOT}/t3code`;
+
+export const INSTALLED_ASAR = `${INSTALL_ROOT}/resources/app.asar`;
+
 export const PACKAGE_ARCH = "x86_64";
 
 export const STAGE_MANIFEST_NAME = ".t3code-local-arch-package.json";
@@ -33,9 +39,12 @@ export function assertInvariant(condition: unknown, message: string): asserts co
   }
 }
 
-export async function sha256File(filePath: string): Promise<string> {
+export async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
   const hash = NodeCrypto.createHash("sha256");
-  for await (const chunk of NodeFS.createReadStream(filePath)) {
+  for await (const chunk of NodeFS.createReadStream(
+    filePath,
+    signal === undefined ? undefined : { signal },
+  )) {
     hash.update(chunk);
   }
   return hash.digest("hex");

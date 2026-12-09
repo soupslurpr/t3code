@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- Local Arch packaging runs host tools and verifies files on disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import { extractFile } from "@electron/asar";
+import { extractFile, uncache } from "@electron/asar";
 import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import { assertInvariant, runCommand } from "./common.ts";
 
@@ -27,27 +27,45 @@ export function extractAppImage(appImagePath: string, tempRoot: string): string 
   return appImageRoot;
 }
 
-export function readEmbeddedBuildInfo(asarPath: string): EmbeddedBuildInfo {
-  const packageJson = JSON.parse(extractFile(asarPath, "package.json").toString("utf8")) as {
+export function parseEmbeddedBuildInfo(
+  raw: string,
+  options?: { readonly allowShortCommit?: boolean },
+): EmbeddedBuildInfo {
+  const packageJson = JSON.parse(raw) as {
     readonly version?: unknown;
     readonly buildVersion?: unknown;
     readonly t3codeCommitHash?: unknown;
   };
-  assertInvariant(typeof packageJson.version === "string", "AppImage ASAR has no version");
   assertInvariant(
-    typeof packageJson.buildVersion === "string",
-    "AppImage ASAR has no build version",
+    typeof packageJson.version === "string" && packageJson.version.length > 0,
+    "AppImage ASAR has no version",
   );
   assertInvariant(
+    typeof packageJson.buildVersion === "string" && packageJson.buildVersion.length > 0,
+    "AppImage ASAR has no build version",
+  );
+  const commitPattern = options?.allowShortCommit ? /^[a-f0-9]{12,40}$/u : /^[a-f0-9]{40}$/u;
+  assertInvariant(
     typeof packageJson.t3codeCommitHash === "string" &&
-      /^[a-f0-9]{40}$/u.test(packageJson.t3codeCommitHash),
-    "AppImage ASAR has no commit hash",
+      commitPattern.test(packageJson.t3codeCommitHash),
+    options?.allowShortCommit
+      ? "installed desktop commit mismatch"
+      : "AppImage ASAR has no commit hash",
   );
   return {
     version: packageJson.version,
     buildVersion: packageJson.buildVersion,
     commitHash: packageJson.t3codeCommitHash,
   };
+}
+
+export function readEmbeddedBuildInfo(
+  asarPath: string,
+  options?: { readonly allowShortCommit?: boolean },
+): EmbeddedBuildInfo {
+  // Invalidate cached ASAR offsets before reading so in-place package updates see new metadata.
+  uncache(asarPath);
+  return parseEmbeddedBuildInfo(extractFile(asarPath, "package.json").toString("utf8"), options);
 }
 
 function verifyEmbeddedBundleStamp(

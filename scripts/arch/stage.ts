@@ -307,6 +307,10 @@ export function cleanLocalArchPackageStage(rootDir: string, stageDirOption?: str
     stageDirOption ?? NodePath.join(rootDir, "release", STAGE_DIR_NAME),
   );
   assertSafeStageDir(rootDir, stageDir);
+  if (NodeFS.lstatSync(stageDir, { throwIfNoEntry: false }) === undefined) {
+    console.log(`stage directory already absent: ${stageDir}`);
+    return;
+  }
   const manifestPath = NodePath.join(stageDir, STAGE_MANIFEST_NAME);
   assertInvariant(
     NodeFS.existsSync(manifestPath),

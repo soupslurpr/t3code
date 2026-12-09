@@ -8,12 +8,12 @@ import * as NodeCrypto from "node:crypto";
 
 import { createPackage, uncacheAll } from "@electron/asar";
 import { verifyAppImageBuild } from "./arch/artifact.ts";
-import { verifyExcludedPayloads } from "./arch/audit.ts";
 import {
   recipeFileContents,
   verifyArchiveHeaders,
   verifyArchiveInventory,
-} from "./arch/archive-inventory.ts";
+  verifyExcludedPayloads,
+} from "./arch/audit.ts";
 import { assert, describe, expect, it } from "@effect/vitest";
 
 import { LocalArchPackageError, readDesktopVersion } from "./arch/common.ts";
@@ -24,7 +24,7 @@ import {
   verifyPublishedPackage,
 } from "./arch/manifest.ts";
 import { renderLocalArchPkgbuild, resolveNextPackageRelease } from "./arch/pkgbuild.ts";
-import { verifyPackageSources } from "./arch/stage.ts";
+import { cleanLocalArchPackageStage, verifyPackageSources } from "./arch/stage.ts";
 
 const SHA_A = "a".repeat(64);
 const SHA_B = "b".repeat(64);
@@ -216,6 +216,22 @@ describe("local Arch package workflow", () => {
       LocalArchPackageError,
       "unsupported local Arch package manifest version",
     );
+
+    const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-clean-stage-"));
+    try {
+      const stageDir = NodePath.join(rootDir, "release", "arch-package");
+      // Cleaning an absent stage directory is a no-op (e.g. after publish already removed it).
+      cleanLocalArchPackageStage(rootDir, stageDir);
+      // Cleaning an existing directory without a valid stage manifest must still fail closed.
+      NodeFS.mkdirSync(stageDir, { recursive: true });
+      assert.throws(
+        () => cleanLocalArchPackageStage(rootDir, stageDir),
+        LocalArchPackageError,
+        "refusing to clean unmanaged directory",
+      );
+    } finally {
+      NodeFS.rmSync(rootDir, { recursive: true, force: true });
+    }
   });
   it("rejects a changed publication archive or receipt before installation", async () => {
     const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-package-receipt-"));

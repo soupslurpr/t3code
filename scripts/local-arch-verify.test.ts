@@ -27,10 +27,13 @@ const plan = {
   backend: { pid: 121, startTicks: "1001" },
   threadId: "same-thread",
   continuation: {
-    type: "migration-monitor",
-    monitorId: "timer",
-    turnId: "v1-turn",
-    wakeAt: "2030-01-01T00:00:00Z",
+    type: "active-run" as const,
+    runId: "active-run",
+    attemptId: "active-attempt",
+    providerThreadId: "root-provider-thread",
+    providerSessionId: "provider-session",
+    providerTurnId: "active-turn",
+    nativeThreadId: "native-thread",
   },
   asarSha256: "a".repeat(64),
   executableSha256: "b".repeat(64),
@@ -226,6 +229,19 @@ test("requires the new database after migration even while the old database is s
   context.onTestFinished(() => newDatabase.close());
   NodeAssert.equal(await ownsDatabase(process.pid, decoded.restartDatabasePath), true);
   NodeAssert.throws(() => decodeRestartPlan({ ...decoded, restartDatabasePath: undefined }));
+  NodeAssert.throws(
+    () =>
+      decodeRestartPlan({
+        ...decoded,
+        continuation: {
+          type: "migration-monitor",
+          monitorId: "timer",
+          turnId: "v1-turn",
+          wakeAt: "2030-01-01T00:00:00Z",
+        },
+      }),
+    /unsupported legacy migration-monitor restart plan/u,
+  );
 });
 
 test("reads replaced archives with different header sizes and file offsets", async (context) => {

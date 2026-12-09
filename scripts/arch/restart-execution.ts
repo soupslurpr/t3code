@@ -1,30 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Restart guards read the installed backend's SQLite projections.
 import type * as NodeSqlite from "node:sqlite";
 
-export function legacyTurnExecuted(
-  db: NodeSqlite.DatabaseSync,
-  threadId: string,
-  turnId: string,
-): boolean {
-  // V1's ingestion assigns these IDs to native output. Its Claude assistant stream can include
-  // synthetic CLI errors, so require reasoning or an executed command on that driver.
-  const reply = db
-    .prepare(`SELECT 1 FROM projection_thread_messages m
-    JOIN projection_thread_sessions s USING (thread_id) WHERE m.thread_id = ? AND m.turn_id = ?
-      AND length(trim(m.text, char(9,10,13,32))) > 0
-      AND ((m.role = 'reasoning' AND m.message_id GLOB 'reasoning:?*')
-        OR (m.role = 'assistant' AND m.message_id GLOB 'assistant:?*'
-          AND lower(s.provider_name) NOT IN ('claude','claudeagent','claude-code'))) LIMIT 1`)
-    .get(threadId, turnId);
-  if (reply) return true;
-  return !!db
-    .prepare(`SELECT 1 FROM projection_thread_activities WHERE thread_id = ? AND turn_id = ?
-    AND tone = 'tool' AND kind = 'tool.completed' AND json_extract(payload_json,'$.itemType') = 'command_execution'
-    AND length(trim(json_extract(payload_json,'$.toolCallId'))) > 0
-    AND json_type(payload_json,'$.data.exitCode') = 'integer' LIMIT 1`)
-    .get(threadId, turnId);
-}
-
 interface ExecutionTurn {
   readonly runId: string;
   readonly attemptId: string;
@@ -215,51 +191,4 @@ export function providerTurnExecuted(
       driver: identity.driver,
       event: "turn-item.updated",
     });
-}
-
-// Orchestration initially marks a steer item completed and may acknowledge a local queue. An
-// adapter's later receipt for the exact message distinguishes a native read from those writes.
-export function providerReadSteer(
-  db: NodeSqlite.DatabaseSync,
-  threadId: string,
-  runId: string,
-  messageId: string,
-): string | undefined {
-  const events = providerEvents(db);
-  if (!events) return undefined;
-  const itemId = `turn-item:message:${encodeURIComponent(messageId)}`;
-  const target = db
-    .prepare(`SELECT i.provider_turn_id, i.provider_thread_id, json_extract(p.payload_json,'$.driver') AS driver
-    FROM orchestration_v2_projection_turn_items i JOIN orchestration_v2_projection_provider_threads p USING (provider_thread_id)
-    WHERE i.turn_item_id = ? AND i.thread_id = ? AND i.run_id = ? AND i.status = 'completed'
-      AND i.type IN ('user_message','notification')`)
-    .get(itemId, threadId, runId);
-  if (
-    typeof target?.driver !== "string" ||
-    typeof target.provider_turn_id !== "string" ||
-    typeof target.provider_thread_id !== "string"
-  )
-    return undefined;
-  const read = db
-    .prepare(`SELECT 1 FROM (${events}) WHERE json_extract(payload_json,'$.id') = $item
-      AND json_extract(payload_json,'$.threadId') = $thread AND json_extract(payload_json,'$.runId') = $run
-      AND json_extract(payload_json,'$.providerTurnId') = $turn AND json_extract(payload_json,'$.providerThreadId') = $providerThread
-      AND ((json_extract(payload_json,'$.type') = 'user_message' AND json_extract(payload_json,'$.messageId') = $message
-          AND json_extract(payload_json,'$.inputIntent') IN ('steer','promoted_queued_to_steer'))
-        OR (event_id GLOB '*:monitor-steer-read' AND json_extract(payload_json,'$.type') = 'notification'
-          AND json_extract(payload_json,'$.source.kind') = 'monitor'
-          AND json_extract(payload_json,'$.systemEvent.type') = 'monitor.continuation'
-          AND ('thread-monitor-group:' || json_extract(payload_json,'$.systemEvent.deliveryGroupId') || ':continuation') = $message))
-      AND json_extract(payload_json,'$.status') = 'completed' LIMIT 1`)
-    .get({
-      thread: threadId,
-      driver: target.driver,
-      event: "turn-item.updated",
-      item: itemId,
-      run: runId,
-      turn: target.provider_turn_id,
-      providerThread: target.provider_thread_id,
-      message: messageId,
-    });
-  return read ? target.provider_turn_id : undefined;
 }

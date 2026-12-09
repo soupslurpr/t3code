@@ -126,33 +126,6 @@ export function activeRunFixture() {
   return { ...fixture, settingsPath };
 }
 
-/** Creates a running legacy thread whose one-time monitor will be copied on first V2 launch. */
-export function migrationFixture() {
-  const fixture = databaseFixture("state.sqlite");
-  fixture.database.exec(`
-    CREATE TABLE projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, archived_at TEXT, deleted_at TEXT, settled_override TEXT, snoozed_until TEXT);
-    CREATE TABLE projection_thread_sessions (thread_id TEXT PRIMARY KEY, status TEXT, active_turn_id TEXT, provider_name TEXT);
-    CREATE TABLE projection_thread_messages (message_id TEXT, thread_id TEXT, turn_id TEXT, role TEXT, text TEXT);
-    CREATE TABLE projection_thread_activities (thread_id TEXT, turn_id TEXT, tone TEXT, kind TEXT, payload_json TEXT);
-    CREATE TABLE provider_session_runtime (
-      thread_id TEXT PRIMARY KEY, status TEXT, runtime_payload_json TEXT
-    );
-    CREATE TABLE thread_monitors (
-      monitor_id TEXT PRIMARY KEY, thread_id TEXT, condition_type TEXT, wake_at TEXT,
-      continuation_mode TEXT, resume_prompt TEXT, status TEXT, delivered_at TEXT, cancelled_at TEXT
-    );
-    INSERT INTO projection_threads VALUES ('same-thread', 'same-project', NULL, NULL, NULL, NULL);
-    INSERT INTO projection_thread_sessions VALUES ('same-thread', 'running', 'legacy-turn', 'codex');
-    INSERT INTO projection_thread_messages VALUES ('assistant:native-item', 'same-thread', 'legacy-turn', 'assistant', 'I inspected the change.');
-    INSERT INTO provider_session_runtime VALUES ('same-thread', 'running', '{"activeTurnId":"legacy-turn"}');
-    INSERT INTO thread_monitors VALUES (
-      'migration-monitor', 'same-thread', 'time', '2030-01-01T00:00:00.000Z',
-      'resume-thread', 'Continue the saved deployment handoff.', 'active', NULL, NULL
-    );
-  `);
-  return fixture;
-}
-
 export const nativeContinuation = {
   type: "active-run" as const,
   runId: "active-run",
@@ -163,21 +136,20 @@ export const nativeContinuation = {
   nativeThreadId: "native-thread",
 };
 
-export function capture(fixture: ReturnType<typeof databaseFixture>, migrationMonitorId?: string) {
+export function capture(fixture: ReturnType<typeof databaseFixture>) {
   return captureRestartContinuation(
     fixture.databasePath,
     fixture.restartDatabasePath,
     "same-thread",
-    migrationMonitorId,
     fixture.policyPath,
   );
 }
 
-export function handoff(fixture: ReturnType<typeof databaseFixture>, migrationMonitorId?: string) {
+export function handoff(fixture: ReturnType<typeof databaseFixture>) {
   return {
     sourceDatabasePath: fixture.databasePath,
     restartDatabasePath: fixture.restartDatabasePath,
     threadId: "same-thread",
-    continuation: capture(fixture, migrationMonitorId),
+    continuation: capture(fixture),
   };
 }

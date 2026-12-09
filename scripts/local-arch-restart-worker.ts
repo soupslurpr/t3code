@@ -4,30 +4,64 @@
 /** Runs independently of the app and checkout, without provider credentials or database writes. */
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
-import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
+import * as Schema from "effect/Schema";
 import {
-  type RestartContinuation,
+  INSTALLED_ASAR,
+  INSTALLED_EXECUTABLE,
+  PACKAGE_NAME,
+  SHA256_PATTERN,
+  sha256File,
+} from "./arch/common.ts";
+import {
+  assertSupportedRestartContinuation,
+  RestartContinuation,
+  type RestartContinuation as RestartContinuationType,
   verifyRestartContinuation,
 } from "./arch/restart-continuation.ts";
+export { INSTALLED_ASAR, INSTALLED_EXECUTABLE, sha256File as hashInstalledFile };
 export {
   captureRestartContinuation,
   verifyRestartContinuation,
   type RestartContinuation,
 } from "./arch/restart-continuation.ts";
-import * as NodeTimersPromises from "node:timers/promises";
 
-export const INSTALLED_EXECUTABLE = "/opt/t3code-soupslurpr-bin/t3code";
-export const INSTALLED_ASAR = "/opt/t3code-soupslurpr-bin/resources/app.asar";
 export const SHUTDOWN_TIMEOUT_MS = 180_000;
 const PROCESS_CHECK_INTERVAL_MS = 200;
 const USER_UNIT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.@-]*\.(?:service|scope)$/;
 
-export interface ProcessIdentity {
-  readonly pid: number;
-  readonly startTicks: string;
-}
+const CommitHash = Schema.String.check(Schema.isPattern(/^[0-9a-f]{40}$/));
+const Sha256Hash = Schema.String.check(Schema.isPattern(SHA256_PATTERN));
+const AbsolutePath = Schema.String.check(Schema.makeFilter(NodePath.isAbsolute));
+const ProcessIdentitySchema = Schema.Struct({
+  pid: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+  startTicks: Schema.String.check(Schema.isPattern(/^\d+$/)),
+});
+export type ProcessIdentity = typeof ProcessIdentitySchema.Type;
+
+export const RestartPlanBaseSchema = Schema.Struct({
+  app: ProcessIdentitySchema,
+  backend: ProcessIdentitySchema,
+  threadId: Schema.NonEmptyString,
+  continuation: RestartContinuation,
+  sourceDatabasePath: AbsolutePath,
+  restartDatabasePath: AbsolutePath,
+  packageVersion: Schema.NonEmptyString,
+  gitCommit: CommitHash,
+  asarSha256: Sha256Hash,
+  executableSha256: Sha256Hash,
+});
+
+const WorkerRestartPlanSchema = Schema.Struct({
+  ...RestartPlanBaseSchema.fields,
+  unit: Schema.NonEmptyString,
+  backendUnit: Schema.optional(Schema.NonEmptyString),
+  workingDirectory: AbsolutePath,
+  appEnvironment: Schema.Record(Schema.String, Schema.String),
+});
 
 export interface RestartPlan {
   readonly unit: string;
@@ -37,13 +71,32 @@ export interface RestartPlan {
   readonly sourceDatabasePath: string;
   readonly restartDatabasePath: string;
   readonly threadId: string;
-  readonly continuation: RestartContinuation;
+  readonly continuation: RestartContinuationType;
   readonly packageVersion: string;
   readonly gitCommit: string;
   readonly asarSha256: string;
   readonly executableSha256: string;
   readonly workingDirectory: string;
   readonly appEnvironment: Readonly<Record<string, string>>;
+}
+
+const decodeRestartPlanBase = Schema.decodeUnknownSync(RestartPlanBaseSchema);
+const decodeWorkerRestartPlanSync = Schema.decodeUnknownSync(WorkerRestartPlanSchema);
+
+function rejectLegacyContinuation(raw: unknown): void {
+  if (typeof raw === "object" && raw !== null && "continuation" in raw) {
+    assertSupportedRestartContinuation(raw.continuation);
+  }
+}
+
+export function decodeRestartPlan(raw: unknown) {
+  rejectLegacyContinuation(raw);
+  return decodeRestartPlanBase(raw);
+}
+
+export function decodeWorkerRestartPlan(raw: unknown): RestartPlan {
+  rejectLegacyContinuation(raw);
+  return decodeWorkerRestartPlanSync(raw);
 }
 
 /** Reads Linux start ticks and parent identity without misparsing spaces in process names. */
@@ -96,16 +149,19 @@ export function readCommand(command: string, args: ReadonlyArray<string>): strin
 }
 
 export function verifyPackageOwnership(archive: string, executable: string): string {
-  const name = "t3code-soupslurpr-bin";
   for (const file of [archive, executable]) {
-    NodeAssert.equal(readCommand("pacman", ["-Qqo", file]), name, `unexpected owner of ${file}`);
+    NodeAssert.equal(
+      readCommand("pacman", ["-Qqo", file]),
+      PACKAGE_NAME,
+      `unexpected owner of ${file}`,
+    );
   }
   NodeAssert.match(
-    readCommand("pacman", ["-Qkk", name]),
-    /^t3code-soupslurpr-bin: \d+ total files, 0 altered files$/m,
+    readCommand("pacman", ["-Qkk", PACKAGE_NAME]),
+    new RegExp(`^${PACKAGE_NAME}: \\d+ total files, 0 altered files$`, "m"),
     "installed package has altered files",
   );
-  return readCommand("pacman", ["-Q", name]);
+  return readCommand("pacman", ["-Q", PACKAGE_NAME]);
 }
 
 /** Checks each process's active unit and requires the app as a service's main process. */
@@ -216,22 +272,39 @@ export function verifyDesktopOwnership(
     "backend is not running the installed ASAR",
   );
   const databasePath = NodeFS.realpathSync(plan.sourceDatabasePath);
-  const ownsDatabase = NodeFS.readdirSync(`/proc/${plan.backend.pid}/fd`).some((descriptor) => {
+  NodeAssert.ok(
+    ownsDatabaseSync(plan.backend.pid, databasePath),
+    "backend does not own the continuation database",
+  );
+}
+
+/** Checks database ownership through open descriptors without opening the database. */
+export function ownsDatabaseSync(pid: number, databasePath: string): boolean {
+  return NodeFS.readdirSync(`/proc/${pid}/fd`).some((descriptor) => {
     try {
-      return NodeFS.readlinkSync(`/proc/${plan.backend.pid}/fd/${descriptor}`) === databasePath;
+      return NodeFS.readlinkSync(`/proc/${pid}/fd/${descriptor}`) === databasePath;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;
     }
   });
-  NodeAssert.ok(ownsDatabase, "backend does not own the continuation database");
 }
 
-/** Hashes an installed payload without retaining the whole file in memory. */
-export async function hashInstalledFile(filename: string, signal?: AbortSignal): Promise<string> {
-  const hash = NodeCrypto.createHash("sha256");
-  for await (const chunk of NodeFS.createReadStream(filename, { signal })) hash.update(chunk);
-  return hash.digest("hex");
+/** Async descriptor check for verification CLIs inspecting a live backend process. */
+export async function ownsDatabase(pid: number, databasePath: string): Promise<boolean> {
+  const directory = `/proc/${pid}/fd`;
+  const descriptors = await NodeFSP.readdir(directory);
+  const targets = await Promise.all(
+    descriptors.map(async (descriptor) => {
+      try {
+        return await NodeFSP.readlink(NodePath.join(directory, descriptor));
+      } catch (cause) {
+        if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return null;
+        throw cause;
+      }
+    }),
+  );
+  return targets.includes(databasePath);
 }
 
 /** Removes development overrides while retaining the user service manager's desktop environment. */
@@ -282,20 +355,20 @@ export async function waitForVerifiedShutdown(
 async function main(): Promise<void> {
   const planPath = process.argv[2];
   NodeAssert.ok(planPath, "restart plan path is required");
-  const plan = JSON.parse(NodeFS.readFileSync(planPath, "utf8")) as RestartPlan;
+  const plan = decodeWorkerRestartPlan(JSON.parse(NodeFS.readFileSync(planPath, "utf8")));
   const verifyInstallation = async () => {
     NodeAssert.equal(
       verifyPackageOwnership(INSTALLED_ASAR, INSTALLED_EXECUTABLE),
-      `t3code-soupslurpr-bin ${plan.packageVersion}`,
+      `${PACKAGE_NAME} ${plan.packageVersion}`,
       "installed package changed before restart",
     );
     NodeAssert.equal(
-      await hashInstalledFile(INSTALLED_ASAR),
+      await sha256File(INSTALLED_ASAR),
       plan.asarSha256,
       "installed ASAR changed before restart",
     );
     NodeAssert.equal(
-      await hashInstalledFile(INSTALLED_EXECUTABLE),
+      await sha256File(INSTALLED_EXECUTABLE),
       plan.executableSha256,
       "installed executable changed before restart",
     );

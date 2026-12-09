@@ -1,10 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - The restart guards inspect isolated SQLite fixtures.
 import { assert, it } from "@effect/vitest";
-import { legacyTurnExecuted, providerTurnExecuted } from "./restart-execution.ts";
+import { providerTurnExecuted } from "./restart-execution.ts";
 import {
   activeRunFixture,
   handoff,
-  migrationFixture,
   nativeContinuation,
   recordProviderOutput,
 } from "./restartTestkit.ts";
@@ -245,22 +244,5 @@ it("requires matching turn, thread, provider thread, run and author for assistan
   db.exec(
     'UPDATE orchestration_v2_projection_provider_turns SET payload_json=\'{"model":"claude-model"}\'',
   );
-  assert.isTrue(executed());
-});
-
-it("requires native V1 output or an executed command on the captured legacy turn", () => {
-  using fixture = migrationFixture();
-  const db = fixture.database;
-  const executed = () => legacyTurnExecuted(db, thread, "legacy-turn");
-  assert.isTrue(executed());
-  db.exec("UPDATE projection_thread_sessions SET provider_name='claudeAgent'");
-  assert.isFalse(executed());
-  db.exec("UPDATE projection_thread_messages SET role='reasoning',message_id='reasoning:native'");
-  assert.isTrue(executed());
-  db.exec("UPDATE projection_thread_messages SET turn_id='previous'");
-  db.exec(`INSERT INTO projection_thread_activities VALUES ('same-thread','legacy-turn','tool','tool.started',
-    '{"itemType":"command_execution","toolCallId":"tool","data":{"exitCode":0}}')`);
-  assert.isFalse(executed());
-  db.exec("UPDATE projection_thread_activities SET kind='tool.completed'");
   assert.isTrue(executed());
 });
