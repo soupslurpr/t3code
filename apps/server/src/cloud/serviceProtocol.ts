@@ -33,11 +33,52 @@ const unquoteSystemdValue = (raw: string) =>
     : raw
   ).replaceAll("%%", "%");
 
-const unescapeXmlText = (value: string) =>
-  value.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+const unescapeXmlText = (value: string): string | undefined => {
+  let invalid = false;
+  const decoded = value.replace(
+    /&(?:(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);)?/g,
+    (match, ref?: string) => {
+      if (ref === undefined) {
+        invalid = true;
+        return match;
+      }
+      if (ref.startsWith("#")) {
+        const hex = ref.startsWith("#x");
+        const codePoint = Number.parseInt(ref.slice(hex ? 2 : 1), hex ? 16 : 10);
+        if (
+          !Number.isSafeInteger(codePoint) ||
+          codePoint <= 0 ||
+          codePoint > 0x10ffff ||
+          (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+          (codePoint < 0x20 && codePoint !== 0x09 && codePoint !== 0x0a && codePoint !== 0x0d)
+        ) {
+          invalid = true;
+          return match;
+        }
+        return String.fromCodePoint(codePoint);
+      }
+      switch (ref) {
+        case "lt":
+          return "<";
+        case "gt":
+          return ">";
+        case "amp":
+          return "&";
+        case "apos":
+          return "'";
+        case "quot":
+          return '"';
+        default:
+          invalid = true;
+          return match;
+      }
+    },
+  );
+  return invalid ? undefined : decoded;
+};
 
-const unquoteWindowsArgument = (raw: string) =>
-  unescapeXmlText(raw).replace(/(\\+)$/, (slashes) => slashes.slice(slashes.length / 2));
+const unquoteWindowsArgument = (raw: string): string | undefined =>
+  unescapeXmlText(raw)?.replace(/(\\+)$/, (slashes) => slashes.slice(slashes.length / 2));
 
 /** Whether Task Scheduler's copy of a task is disabled as a whole, not one of its triggers. */
 export const serviceTaskIsDisabled = (taskXml: string): boolean =>

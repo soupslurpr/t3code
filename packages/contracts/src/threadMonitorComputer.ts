@@ -286,18 +286,22 @@ export const ThreadMonitorComputerReviewPolicyInput = Schema.Struct({
         "Ask the controller to review after this many evaluations in the revision. Model watches default to 12; null disables this checkpoint.",
     })
     .annotateKey({ advertiseNull: true }),
-  consecutiveUncertain: Schema.optional(Schema.NullOr(PositiveInt)).annotate({
-    description: "Ask for review after this many consecutive uncertain verdicts.",
-  }),
+  consecutiveUncertain: Schema.optional(Schema.NullOr(PositiveInt))
+    .annotate({
+      description: "Ask for review after this many consecutive uncertain verdicts.",
+    })
+    .annotateKey({ advertiseNull: true }),
   consecutiveFailures: Schema.optional(Schema.NullOr(PositiveInt))
     .annotate({
       description:
         "Ask for review after this many consecutive capture or evaluator failures. Defaults to 3; null disables the automatic health review.",
     })
     .annotateKey({ advertiseNull: true }),
-  at: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
-    description: "Optional wall-clock time for a controller review.",
-  }),
+  at: Schema.optional(Schema.NullOr(IsoDateTime))
+    .annotate({
+      description: "Optional wall-clock time for a controller review.",
+    })
+    .annotateKey({ advertiseNull: true }),
 }).check(
   Schema.makeFilter(
     (input) =>

@@ -232,7 +232,7 @@ it("reports failed handback before allowing a new acquire and supports an explic
   expect(next.open).toHaveBeenCalledExactlyOnceWith("view");
 });
 
-it("allows the very first reopen after a settled close rejection was already reported", async () => {
+it("allows an immediate reopen directly from the catch of a failed close", async () => {
   const slot = createViewerSlot();
   const first = {
     open: vi.fn(async () => {}),
@@ -242,7 +242,12 @@ it("allows the very first reopen after a settled close rejection was already rep
   };
   const next = { open: vi.fn(async () => {}), close: vi.fn(async () => {}) };
   await slot.open(first, "view");
-  await expect(slot.close(first)).rejects.toThrow("Lease release failed");
-  await slot.open(next, "view");
+  let caught: unknown;
+  await slot.close(first).catch((error) => {
+    caught = error;
+    return slot.open(next, "view");
+  });
+  expect(caught).toBeInstanceOf(Error);
+  expect((caught as Error).message).toBe("Lease release failed");
   expect(next.open).toHaveBeenCalledExactlyOnceWith("view");
 });

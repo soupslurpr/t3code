@@ -406,7 +406,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     "checks Task Scheduler registration on Windows when the saved XML is missing or differs from the registered task",
     () =>
       Effect.gen(function* () {
-        const { service, makeService, fs, home, commands } = yield* makeHarness("win32");
+        const { service, makeService, fs, home, commands, control } = yield* makeHarness("win32");
         const plan = yield* service.install();
         commands.length = 0;
         buildProvenance.fork = true;
@@ -439,11 +439,118 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
         // Removing the saved XML leaves uninstall able to unregister the task, after which maintenance proceeds.
         yield* fs.remove(plan.unitPath);
-        expect(yield* service.uninstall).toBe(true);
+        // Another home must still see the registered task as owned by `plan.baseDir` and refuse to delete it.
+        const otherHomeService = yield* makeService(undefined, "1.2.3", `${home}/other-home`);
+        expect(yield* otherHomeService.status).toMatchObject({
+          installed: true,
+          installedBaseDir: plan.baseDir,
+          otherBaseDir: plan.baseDir,
+          current: false,
+        });
+        commands.length = 0;
+        expect((yield* otherHomeService.uninstall.pipe(Effect.flip))._tag).toBe(
+          "BootServiceOtherBaseDirError",
+        );
+        expect(commands.filter((command) => !command.includes("/Query"))).toEqual([]);
+
+        // A stale XML pointing at `other-home` must not let `other-home` delete `plan.baseDir`'s registered task.
+        yield* fs.writeFileString(
+          plan.unitPath,
+          `<Task><Actions><Exec><Arguments>__service-launcher --base-dir "${home}/other-home"</Arguments></Exec></Actions></Task>`,
+        );
+        expect(yield* otherHomeService.status).toMatchObject({
+          installed: true,
+          installedBaseDir: plan.baseDir,
+          otherBaseDir: plan.baseDir,
+          current: false,
+        });
+        commands.length = 0;
+        expect((yield* otherHomeService.uninstall.pipe(Effect.flip))._tag).toBe(
+          "BootServiceOtherBaseDirError",
+        );
+        expect(commands.filter((command) => !command.includes("/Query"))).toEqual([]);
+
+        // With stale XML pointing elsewhere, uninstall for the owning home still waits on the registered home's lock.
+        const staleLockPath = serviceLauncherLockPath(`${home}/other-home`);
+        yield* fs.makeDirectory(`${home}/other-home/runtime`, { recursive: true });
+        const staleLauncher = new NodeSqlite.DatabaseSync(staleLockPath);
+        staleLauncher.exec("BEGIN EXCLUSIVE");
+        const realLauncher = new NodeSqlite.DatabaseSync(serviceLauncherLockPath(plan.baseDir));
+        realLauncher.exec("BEGIN EXCLUSIVE");
+        let realLauncherClosed = false;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            staleLauncher.close();
+            if (!realLauncherClosed) realLauncher.close();
+          }),
+        );
+        const endCalled = Promise.withResolvers<void>();
+        control.launcher = {
+          close: () => {
+            endCalled.resolve();
+          },
+        };
+        const uninstallFiber = yield* Effect.forkChild(service.uninstall);
+        yield* Effect.promise(() => endCalled.promise);
+        expect(uninstallFiber.pollUnsafe()).toBeUndefined();
+        realLauncherClosed = true;
+        realLauncher.close();
+        expect(yield* Fiber.join(uninstallFiber)).toBe(true);
         expect(yield* service.uninstall).toBe(false);
         expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
         expect(yield* service.restart).toBe("skipped");
       }),
+  );
+
+  it.effect("decodes launchd XML entities and refuses maintenance on ambiguous plists", () =>
+    Effect.gen(function* () {
+      const { makeService, fs, home } = yield* makeHarness("darwin");
+      const apostropheHome = `${home}/o'neil/.t3`;
+      const service = yield* makeService(undefined, "1.2.3", apostropheHome);
+      const plan = yield* service.install();
+      buildProvenance.fork = true;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          buildProvenance.fork = false;
+        }),
+      );
+
+      const basePlist = yield* fs.readFileString(plan.unitPath);
+      for (const encoded of ["&apos;", "&#39;", "&#x27;"]) {
+        yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll("o'neil", `o${encoded}neil`));
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+      }
+
+      // Unknown XML entity references and duplicate T3CODE_HOME entries must fail closed.
+      yield* fs.writeFileString(
+        plan.unitPath,
+        basePlist.replaceAll(apostropheHome, `${home}/other&unknown;/.t3`),
+      );
+      expect(
+        yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+
+      yield* fs.writeFileString(
+        plan.unitPath,
+        basePlist.replace(
+          `<key>T3CODE_HOME</key>\n    <string>${apostropheHome}</string>`,
+          `<key>T3CODE_HOME</key>\n    <string>${home}/other/.t3</string>\n    <key>T3CODE_HOME</key>\n    <string>${apostropheHome}</string>`,
+        ),
+      );
+      expect(
+        yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+
+      // A valid decoded plist for a genuinely different home still permits maintenance on this home.
+      const otherEncodedHome = `${home}/someone's/.t3`;
+      yield* fs.writeFileString(
+        plan.unitPath,
+        basePlist.replaceAll(apostropheHome, otherEncodedHome.replace("'", "&apos;")),
+      );
+      expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
+    }),
   );
 
   it.effect(
@@ -1181,7 +1288,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
       commands.length = 0;
       expect(yield* service.uninstall).toBe(true);
-      expect(commands).toEqual([
+      expect(commands.filter((command) => !command.includes("/Query"))).toEqual([
         `${SCHTASKS} /Change /TN t3code-PC-theo /DISABLE`,
         `${SCHTASKS} /End /TN t3code-PC-theo`,
         `${SCHTASKS} /Delete /TN t3code-PC-theo /F`,
