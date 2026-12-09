@@ -135,15 +135,11 @@ export function createViewerSlot() {
     const drain = viewer.close();
     const released = Promise.allSettled([previous, drain]);
     const nextClosing = released.then(([, result]) => {
+      // Clear settled rejections before reporting so an immediate retry in catch does not replay them.
+      if (closing === nextClosing) closing = Promise.resolve();
       if (result.status === "rejected") throw result.reason;
     });
     closing = nextClosing;
-    // Clear settled rejections after reporting so a subsequent reopen does not replay an old close error.
-    void nextClosing
-      .catch(() => {})
-      .finally(() => {
-        if (closing === nextClosing) closing = Promise.resolve();
-      });
     return nextClosing;
   };
   return {

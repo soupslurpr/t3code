@@ -248,10 +248,34 @@ it.effect("advertises compact schemas for ComputerToolkit and MonitorImageToolki
     }
     const watchUpdateProps = (
       byName.get("computer_watch_update")?.inputSchema as {
-        properties?: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
+        properties?: Record<
+          string,
+          {
+            type?: string;
+            anyOf?: Array<{
+              type?: string;
+              properties?: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
+            }>;
+            properties?: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
+          }
+        >;
       }
     )?.properties;
     expect(watchUpdateProps?.review?.anyOf?.some((branch) => branch.type === "null")).toBe(true);
+    const reviewProps = watchUpdateProps?.review?.anyOf?.find(
+      (branch) => branch.type === "object",
+    )?.properties;
+    for (const field of ["afterEvaluations", "consecutiveUncertain", "consecutiveFailures", "at"]) {
+      expect(
+        reviewProps?.[field]?.anyOf?.some((branch) => branch.type === "null"),
+        field,
+      ).toBe(true);
+    }
+    expect(
+      watchUpdateProps?.sampling?.properties?.minEvaluationIntervalMs?.anyOf?.some(
+        (branch) => branch.type === "null",
+      ),
+    ).toBe(true);
     expect(watchUpdateProps?.deadlineAt?.anyOf?.some((branch) => branch.type === "null")).toBe(
       true,
     );
