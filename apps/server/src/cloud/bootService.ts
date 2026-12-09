@@ -1036,11 +1036,16 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const readRegisteredWindowsTask = () =>
     probe(schtasks, ["/Query", ...windowsTask, "/XML"]).pipe(
       Effect.map((result) =>
-        Option.isSome(result) && result.value.code === 0
+        Option.isSome(result) && result.value.code === 0 && !result.value.stdoutInvalidUtf8
           ? Option.some(result.value.stdout)
           : Option.none(),
       ),
     );
+  const windowsTaskActionOf = (contents: string): string | undefined => {
+    const command = /<Command>([^<]*)<\/Command>/.exec(contents)?.[1];
+    const args = /<Arguments>([^<]*)<\/Arguments>/.exec(contents)?.[1];
+    return command === undefined || args === undefined ? undefined : `${command}\0${args}`;
+  };
   // Ending the task closes the launcher's console, which the launcher takes as its SIGTERM.
   // Task Scheduler then reports the task stopped at once, so the lock says when it really is.
   const stopWindowsLauncher = Effect.gen(function* () {
@@ -1888,6 +1893,19 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           ? [...(yield* readSchtasksProblems(Option.some(ownershipUnit)))]
           : [...(yield* readLaunchdProblems())];
     if (yield* fs.exists(restartPendingPath)) problems.push("restart-pending");
+    const expectedUnit = manager.render(planForUnit(unit));
+    const registeredActionMatches =
+      manager.kind !== "schtasks" ||
+      (Option.isSome(registered) &&
+        (() => {
+          const regBaseDir = bootServiceBaseDirOf(registered.value);
+          const normalizedRegistered =
+            regBaseDir !== undefined && otherBaseDir === undefined
+              ? registered.value.replaceAll(regBaseDir, () => input.baseDir)
+              : registered.value;
+          const action = windowsTaskActionOf(normalizedRegistered);
+          return action !== undefined && action === windowsTaskActionOf(expectedUnit);
+        })());
     return {
       supported: true,
       installed: true,
@@ -1897,9 +1915,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       problems,
       current:
         otherBaseDir === undefined &&
+        registeredActionMatches &&
         problems.length === 0 &&
         !(manager.kind === "systemd" && systemdUnsafeValue(planForUnit(unit))) &&
-        normalizeUnit(thisHomeUnit) === normalizeUnit(manager.render(planForUnit(unit))) &&
+        normalizeUnit(thisHomeUnit) === normalizeUnit(expectedUnit) &&
         runtimeEntryExists &&
         Option.isSome(runtimeSentinel) &&
         runtimeSentinel.value.trim() === input.cliVersion &&

@@ -134,7 +134,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     /** A Windows launcher: it holds its lock until its task ends. */
     launcher?: { readonly close: () => void };
     /** Task Scheduler's own copy of the task. */
-    task?: { xml: string; enabled: boolean };
+    task?: { xml: string; enabled: boolean; invalidUtf8?: boolean };
   } = {
     failCommand: undefined,
     linger: "yes",
@@ -276,7 +276,10 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         timedOut: false,
         stdoutTruncated: false,
         stderrTruncated: false,
-        stdoutInvalidUtf8: false,
+        stdoutInvalidUtf8:
+          input.command === SCHTASKS &&
+          input.args.includes("/XML") &&
+          control.task?.invalidUtf8 === true,
         stderrInvalidUtf8: false,
       };
     }, Effect.orDie),
@@ -408,6 +411,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       Effect.gen(function* () {
         const { service, makeService, fs, home, commands, control } = yield* makeHarness("win32");
         const plan = yield* service.install();
+        const originalTaskXml = control.task?.xml ?? "";
         commands.length = 0;
         buildProvenance.fork = true;
         yield* Effect.addFinalizer(() =>
@@ -415,6 +419,37 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
             buildProvenance.fork = false;
           }),
         );
+
+        // Non-UTF-8 Task Scheduler XML must fail closed on maintenance and not misreport another home.
+        control.task = {
+          xml: `<Task><Actions><Exec><Arguments>__service-launcher --base-dir "${home}/other-home"</Arguments></Exec></Actions></Task>`,
+          enabled: true,
+          invalidUtf8: true,
+        };
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect((yield* service.status).otherBaseDir).toBeUndefined();
+        control.task = { xml: originalTaskXml, enabled: true };
+
+        // A matching saved XML with a running launcher registered to an older binary must not report current: true.
+        const runningLauncher = new NodeSqlite.DatabaseSync(serviceLauncherLockPath(plan.baseDir));
+        runningLauncher.exec("BEGIN EXCLUSIVE");
+        let runningLauncherClosed = false;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (!runningLauncherClosed) runningLauncher.close();
+          }),
+        );
+        expect((yield* service.status).current).toBe(true);
+        control.task = {
+          xml: originalTaskXml.replaceAll("1.2.3", "1.2.2"),
+          enabled: true,
+        };
+        expect((yield* service.status).current).toBe(false);
+        runningLauncherClosed = true;
+        runningLauncher.close();
+        control.task = { xml: originalTaskXml, enabled: true };
 
         // Even if the saved XML is removed, a still-registered Windows task must block maintenance and remain uninstallable.
         yield* fs.remove(plan.unitPath);
@@ -523,14 +558,17 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
       }
 
-      // Unknown XML entity references and duplicate T3CODE_HOME entries must fail closed.
-      yield* fs.writeFileString(
-        plan.unitPath,
-        basePlist.replaceAll(apostropheHome, `${home}/other&unknown;/.t3`),
-      );
-      expect(
-        yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
-      ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+      // Unknown XML entity references, XML 1.0 non-characters (U+FFFE/U+FFFF), and duplicate T3CODE_HOME must fail closed.
+      for (const badPath of [
+        `${home}/other&unknown;/.t3`,
+        `${home}/other&#xFFFE;/.t3`,
+        `${home}/other&#xFFFF;/.t3`,
+      ]) {
+        yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll(apostropheHome, badPath));
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+      }
 
       yield* fs.writeFileString(
         plan.unitPath,
