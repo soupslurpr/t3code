@@ -403,6 +403,50 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
   );
 
   it.effect(
+    "checks Task Scheduler registration on Windows when the saved XML is missing or differs from the registered task",
+    () =>
+      Effect.gen(function* () {
+        const { service, makeService, fs, home, commands } = yield* makeHarness("win32");
+        const plan = yield* service.install();
+        commands.length = 0;
+        buildProvenance.fork = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            buildProvenance.fork = false;
+          }),
+        );
+
+        // Even if the saved XML is removed, a still-registered Windows task must block maintenance and remain uninstallable.
+        yield* fs.remove(plan.unitPath);
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(yield* service.restart.pipe(Effect.flip)).toMatchObject({
+          _tag: "BootServiceForkUpdateRefusedError",
+        });
+
+        // A saved XML pointing at another home cannot bypass a registered task still owned by this home.
+        const otherXml = (yield* makeService(undefined, "1.2.3", `${home}/other-home`)).status;
+        const otherUnitPath = (yield* otherXml).unitPath;
+        expect(otherUnitPath).toBe(plan.unitPath);
+        yield* fs.writeFileString(
+          plan.unitPath,
+          `<Task><Actions><Exec><Arguments>__service-launcher --base-dir "${home}/other-home"</Arguments></Exec></Actions></Task>`,
+        );
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+
+        // Removing the saved XML leaves uninstall able to unregister the task, after which maintenance proceeds.
+        yield* fs.remove(plan.unitPath);
+        expect(yield* service.uninstall).toBe(true);
+        expect(yield* service.uninstall).toBe(false);
+        expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
+        expect(yield* service.restart).toBe("skipped");
+      }),
+  );
+
+  it.effect(
     "skips fork restart and allows maintenance when a unit positively serves another home",
     () =>
       Effect.gen(function* () {

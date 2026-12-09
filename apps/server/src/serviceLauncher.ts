@@ -307,8 +307,8 @@ async function serviceLogPath(
   options: LauncherOptions,
   serviceUnit: ServiceUnit | undefined,
 ): Promise<string | undefined> {
-  if (options.logFile !== undefined) return options.logFile;
   if (forkBuildIdentity !== undefined) return undefined;
+  if (options.logFile !== undefined) return options.logFile;
   if (serviceUnit === undefined) return undefined;
   const contents = await NodeFSP.readFile(serviceUnit.path)
     .then(decodeServiceUnit)
@@ -1750,7 +1750,9 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     throw new Error("T3CODE_HOME is required by the T3 Code service launcher.");
   }
   const output =
-    options.logFile === undefined ? undefined : NodeFS.openSync(options.logFile, "a", 0o600);
+    forkBuildIdentity !== undefined || options.logFile === undefined
+      ? undefined
+      : NodeFS.openSync(options.logFile, "a", 0o600);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
   const windows = process.platform === "win32";
   let logTimer: NodeJS.Timeout | undefined;

@@ -1883,6 +1883,57 @@ process.exit(0);
         assert.equal(unit.reloads, 0);
       }),
   );
+
+  it.effect("does not open, append to, or rotate --log-file on fork builds", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-service-launcher-fork-log-" });
+      const statePath = path.join(root, "runtime", "service-state.json");
+      const childSource = `
+if (process.argv[2] === "__ssh-fork-identity") {
+  process.exit(1);
+}
+process.exit(0);
+`;
+      yield* writeFakeRuntime(
+        fs,
+        path,
+        path.join(root, "runtime", "versions", "1.0.0"),
+        childSource,
+      );
+      yield* Effect.promise(() =>
+        writeServiceState(statePath, {
+          protocol: SERVICE_LAUNCHER_PROTOCOL,
+          activeVersion: "1.0.0",
+        }),
+      );
+      const unit = yield* fakeServiceUnit(fs, path, root, "1.0.0");
+      const existingLogPath = path.join(root, "existing.log");
+      const absentLogPath = path.join(root, "absent.log");
+      yield* writeSparseFile(existingLogPath, 11 * 1024 * 1024);
+      forkGuard.enabled = true;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          forkGuard.enabled = false;
+        }),
+      );
+
+      for (const logFile of [existingLogPath, absentLogPath]) {
+        const failure = yield* Effect.promise(() =>
+          main({ baseDir: root, logFile, serviceUnit: unit.path }).then(
+            () => new Error("main unexpectedly completed"),
+            (cause: unknown) => cause as Error,
+          ),
+        );
+        assert.include(failure.message, "not verified as this fork build");
+      }
+
+      assert.equal(Number((yield* fs.stat(existingLogPath)).size), 11 * 1024 * 1024);
+      assert.isFalse(yield* fs.exists(`${existingLogPath}.1`));
+      assert.isFalse(yield* fs.exists(absentLogPath));
+    }),
+  );
 });
 
 // The original rollback fixtures intentionally use opaque database bytes. New fork tests use the real guard.

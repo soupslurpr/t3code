@@ -28,7 +28,9 @@ export interface ActionClient<Input, Output = unknown> {
   permission(input: Input): Atom.Atom<boolean>;
 }
 
-export interface DesktopClient<R> extends DesktopScope, ActionClient<R> {}
+export interface DesktopClient<R> extends DesktopScope, ActionClient<R> {
+  forThread?(threadId?: ThreadId): DesktopClient<R>;
+}
 
 type Command<Input, Output, E> = AtomCommand<
   { environmentId: EnvironmentId; input: Input },
@@ -63,18 +65,27 @@ export function useScopedCommand<Input, Output, E>(
 
 type InvokeInput<R> = { threadId?: ThreadId; request: R };
 
-function useDesktopClient<R, E>(
-  { environmentId, threadId }: DesktopScope,
-  command: Command<InvokeInput<R>, unknown, E>,
+function bindDesktopClient<R>(
+  rpc: ActionClient<InvokeInput<R>>,
+  environmentId: EnvironmentId,
+  threadId?: ThreadId,
 ): DesktopClient<R> {
-  const rpc = useScopedCommand(environmentId, command);
   const input = (request: R) => (threadId === undefined ? { request } : { threadId, request });
   return {
     environmentId,
     threadId,
     permission: (request) => rpc.permission(input(request)),
     invoke: (request, signal) => rpc.invoke(input(request), signal),
+    forThread: (nextThreadId) => bindDesktopClient(rpc, environmentId, nextThreadId ?? threadId),
   };
+}
+
+function useDesktopClient<R, E>(
+  { environmentId, threadId }: DesktopScope,
+  command: Command<InvokeInput<R>, unknown, E>,
+): DesktopClient<R> {
+  const rpc = useScopedCommand(environmentId, command);
+  return bindDesktopClient(rpc, environmentId, threadId);
 }
 
 export const useUserDesktopClient = (scope: DesktopScope): DesktopClient<UserDesktopHumanRequest> =>

@@ -1036,7 +1036,16 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   // Ending the task closes the launcher's console, which the launcher takes as its SIGTERM.
   // Task Scheduler then reports the task stopped at once, so the lock says when it really is.
   const stopWindowsLauncher = Effect.gen(function* () {
-    const unit = yield* readUnit().pipe(Effect.option);
+    const unitFile = yield* readUnit().pipe(Effect.option);
+    const unit = Option.isSome(unitFile)
+      ? unitFile
+      : yield* probe(schtasks, ["/Query", ...windowsTask, "/XML"]).pipe(
+          Effect.map((result) =>
+            Option.isSome(result) && result.value.code === 0
+              ? Option.some(result.value.stdout)
+              : Option.none(),
+          ),
+        );
     yield* runner.run({ command: schtasks, args: ["/End", ...windowsTask] }).pipe(Effect.ignore);
     yield* Effect.tryPromise({
       try: (signal) => waitForServiceLauncherExit(launcherLockPath(unit), signal),
@@ -1092,20 +1101,45 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const refuseInstalledForkService = Effect.fn("cloud.boot_service.refuse_installed_fork_service")(
     function* (operation: "restart" | "maintenance") {
       if (forkBuildUpdateBlockReason() === undefined) return "allow" as const;
-      if (!(yield* fs.exists(unitPath))) return "absent" as const;
-      const unitResult = yield* readUnit().pipe(Effect.result);
-      if (unitResult._tag === "Success") {
-        const installedBaseDir = bootServiceBaseDirOf(unitResult.success);
-        if (installedBaseDir !== undefined && !(yield* isThisHome(installedBaseDir))) {
-          return "other-home" as const;
+      const refuse = () =>
+        Effect.fail(
+          new BootServiceForkUpdateRefusedError({
+            reason:
+              operation === "restart"
+                ? "This fork build does not manage or restart background services. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly."
+                : "Refusing offline maintenance while an installed background service may still own this T3 home. Uninstall the inherited service with `t3 service uninstall` and retry.",
+          }),
+        );
+      const isOwnedByOtherHome = (contents: string) => {
+        const installedBaseDir = bootServiceBaseDirOf(contents);
+        return installedBaseDir === undefined
+          ? Effect.succeed(false)
+          : Effect.map(isThisHome(installedBaseDir), (same) => !same);
+      };
+      let sawOtherHome = false;
+      if (yield* fs.exists(unitPath)) {
+        const unitResult = yield* readUnit().pipe(Effect.result);
+        if (unitResult._tag !== "Success" || !(yield* isOwnedByOtherHome(unitResult.success))) {
+          return yield* refuse();
+        }
+        sawOtherHome = true;
+      }
+      if (detectedManager?.kind === "schtasks") {
+        // Task Scheduler keeps its own registered copy that can outlive or differ from the XML on disk.
+        const registered = yield* probe(schtasks, ["/Query", ...windowsTask, "/XML"]);
+        if (Option.isSome(registered) && registered.value.code === 0) {
+          if (!(yield* isOwnedByOtherHome(registered.value.stdout))) {
+            return yield* refuse();
+          }
+          sawOtherHome = true;
+        } else {
+          const status = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
+          const absent =
+            Option.isSome(status) && Number(status.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND;
+          if (!absent) return yield* refuse();
         }
       }
-      return yield* new BootServiceForkUpdateRefusedError({
-        reason:
-          operation === "restart"
-            ? "This fork build does not manage or restart background services. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly."
-            : "Refusing offline maintenance while an installed background service may still own this T3 home. Uninstall the inherited service with `t3 service uninstall` and retry.",
-      });
+      return sawOtherHome ? ("other-home" as const) : ("absent" as const);
     },
     Effect.mapError((cause) =>
       cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
@@ -1682,16 +1716,22 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const uninstall: BootService["Service"]["uninstall"] = Effect.gen(function* () {
     const manager = yield* requireManager;
-    if (
-      !(yield* fs
-        .exists(unitPath)
-        .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause }))))
-    )
-      return false;
-    yield* runSteps(manager.deactivate);
-    yield* fs
-      .remove(unitPath)
+    const unitExists = yield* fs
+      .exists(unitPath)
       .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
+    if (!unitExists) {
+      if (manager.kind !== "schtasks") return false;
+      const status = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
+      if (Option.isSome(status) && Number(status.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND) {
+        return false;
+      }
+    }
+    yield* runSteps(manager.deactivate);
+    if (unitExists) {
+      yield* fs
+        .remove(unitPath)
+        .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
+    }
     yield* runSteps(manager.finalize);
     return true;
   }).pipe(Effect.withSpan("cloud.boot_service.uninstall"));
