@@ -130,13 +130,16 @@ export function serviceUnitEnvironmentValueOf(
 ): string | undefined {
   const systemd = new RegExp(`^Environment=${name}=(.*)$`, "m").exec(contents)?.[1];
   if (systemd !== undefined) return unquoteSystemdValue(systemd.trim());
-  const plist = new RegExp(`<key>${name}</key>\\s*<string>([^<]*)</string>`).exec(contents)?.[1];
+  const plist = new RegExp(
+    `<key>${name}</key>(?:\\s|<!--[\\s\\S]*?-->)*<string>([^<]*)</string>`,
+  ).exec(contents)?.[1];
   return plist === undefined ? undefined : unescapeXmlText(plist);
 }
 
 export function serviceTaskBaseDirOf(contents: string): string | undefined {
   const args = xmlElementText(contents, "Arguments");
-  const task = args === undefined ? undefined : / "--base-dir" "([^"]*)"/.exec(args)?.[1];
+  const task =
+    args === undefined ? undefined : / (?:"--base-dir"|--base-dir) "([^"]*)"/.exec(args)?.[1];
   return task === undefined ? undefined : unquoteWindowsArgument(task);
 }
 
