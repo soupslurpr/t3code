@@ -448,7 +448,7 @@ const serviceProtectCommand = Command.make("protect", {
             yield* ServiceProtection.removeProtection(installed);
             return yield* Console.log(
               forkBuildUpdateBlockReason() !== undefined
-                ? "Removed T3 Code service protection. Restart the installed fork directly (or run `t3 service uninstall` to remove an inherited background service)."
+                ? "Removed T3 Code service protection drop-ins."
                 : "Removed T3 Code service protection. The server's OOM score returns to normal after `t3 service restart`.",
             );
           }
@@ -491,10 +491,10 @@ const serviceProtectCommand = Command.make("protect", {
           yield* Console.log(
             memoryController
               ? isFork
-                ? "Protected T3 Code. Memory protection applies now; restart the installed fork directly (or run `t3 service uninstall` to remove an inherited background service). Undo with `t3 service protect --undo`."
+                ? "Protected T3 Code. Systemd slice memory protection applies now; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage). Undo with `t3 service protect --undo`."
                 : "Protected T3 Code. Memory protection applies now; the server takes its OOM score after `t3 service restart`. Undo with `t3 service protect --undo`."
               : isFork
-                ? "Protected T3 Code's OOM score; restart the installed fork directly (or run `t3 service uninstall` to remove an inherited background service). Memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`."
+                ? "Wrote T3 Code systemd protection drop-ins; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage), and slice memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`."
                 : "Protected T3 Code's OOM score; the server takes it after `t3 service restart`. Memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`.",
           );
         }).pipe(Effect.provide(ProcessRunner.layer)),

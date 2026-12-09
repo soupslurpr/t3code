@@ -432,9 +432,9 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           windowsTaskOptions,
         );
 
-        // Non-UTF-8 Task Scheduler XML must fail closed on maintenance even without a staged XML file,
-        // and must not misreport another home.
-        yield* fs.remove(plan.unitPath);
+        // Non-UTF-8 Task Scheduler XML must fail closed on maintenance and leave ownership unknown
+        // even when a stale staged XML file points at another home.
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
         control.task = {
           xml: otherRenderedTaskXml,
           enabled: true,
@@ -443,11 +443,27 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         expect(
           yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        expect(yield* service.status).toMatchObject({
+        const unreadableStatus = yield* service.status;
+        expect(unreadableStatus).toMatchObject({
           installed: true,
           current: false,
         });
-        expect((yield* service.status).otherBaseDir).toBeUndefined();
+        expect(unreadableStatus.installedBaseDir).toBeUndefined();
+        expect(unreadableStatus.otherBaseDir).toBeUndefined();
+
+        // A multiline <Description> containing a systemd-style T3CODE_HOME assignment must not override
+        // the real `--base-dir` in <Arguments>.
+        yield* fs.remove(plan.unitPath);
+        control.task = {
+          xml: originalTaskXml.replace(
+            "<Description>T3 Code server</Description>",
+            `<Description>T3 Code server\nEnvironment=T3CODE_HOME=${otherHomeDir}</Description>`,
+          ),
+          enabled: true,
+        };
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
         yield* fs.writeFile(plan.unitPath, encodeServiceTask(originalTaskXml));
         control.task = { xml: originalTaskXml, enabled: true };
 
@@ -632,6 +648,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         expect(yield* otherHomeService.restart).toBe("skipped");
         expect(yield* otherHomeService.withStopped(Effect.succeed("repaired"))).toBe("repaired");
         expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
+
+        // Reporting status for a systemd-unsafe selected path (e.g. an apostrophe) must not throw.
+        const unsafePathService = yield* makeService(undefined, "1.2.3", `${home}/O'Brien/.t3`);
+        expect(yield* unsafePathService.status).toMatchObject({
+          installed: true,
+          current: false,
+        });
       }),
   );
 
