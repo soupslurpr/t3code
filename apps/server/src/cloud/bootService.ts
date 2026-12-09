@@ -687,11 +687,17 @@ export function formatBootServiceProblem(
     case "linger-disabled":
       return 'Lingering is disabled. T3 Code will stop when your last login session ends and will not start at boot. Run `sudo loginctl enable-linger "$(id -un)"` on this machine, then retry the service command as your normal user.';
     case "service-disabled":
-      return `The service is not enabled to start automatically. Run \`${commands.install}\` to repair it.`;
+      return forkBuildUpdateBlockReason() !== undefined
+        ? "The inherited service is not enabled to start automatically. Run `t3 service uninstall` to remove it."
+        : `The service is not enabled to start automatically. Run \`${commands.install}\` to repair it.`;
     case "service-stopped":
-      return `The service is not running. Check the service log (on Linux, also \`systemctl --user status t3code.service\`), then run \`${commands.install}\`.`;
+      return forkBuildUpdateBlockReason() !== undefined
+        ? "The inherited service is not running. Run `t3 service uninstall` to remove it, and start the installed fork directly."
+        : `The service is not running. Check the service log (on Linux, also \`systemctl --user status t3code.service\`), then run \`${commands.install}\`.`;
     case "restart-pending":
-      return `A newer version is installed but the service is still running the previous one. Run \`${commands.restart}\` to switch.`;
+      return forkBuildUpdateBlockReason() !== undefined
+        ? "A previous service update is still pending. Run `t3 service uninstall` to remove the inherited service, and start the installed fork directly."
+        : `A newer version is installed but the service is still running the previous one. Run \`${commands.restart}\` to switch.`;
   }
 }
 
@@ -1165,8 +1171,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           if (
             lines.some(
               (line) =>
-                line.startsWith("EnvironmentFile=") ||
-                (line.startsWith("ExecStart=") && line.includes("--base-dir")),
+                /^EnvironmentFile\s*=/.test(line) ||
+                (/^ExecStart\s*=/.test(line) && line.includes("--base-dir")),
             )
           ) {
             return undefined;
@@ -1174,7 +1180,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           const homeLines = lines.filter((line) => line.startsWith("Environment=T3CODE_HOME="));
           const otherMentions = lines.filter(
             (line) =>
-              line.startsWith("Environment=") &&
+              /^Environment\s*=/.test(line) &&
               !line.startsWith("Environment=T3CODE_HOME=") &&
               line.includes("T3CODE_HOME"),
           );

@@ -679,6 +679,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
             yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
           ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
         }
+        yield* fs.writeFileString(
+          unitFile,
+          `${unitContents}\nEnvironment = T3CODE_HOME=${home}/.t3\n`,
+        );
+        expect(
+          yield* otherHomeService.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
         yield* fs.writeFileString(unitFile, unitContents);
 
         // Reporting status for a systemd-unsafe selected path (e.g. an apostrophe) must not throw.
