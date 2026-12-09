@@ -447,7 +447,9 @@ const serviceProtectCommand = Command.make("protect", {
             if (!(yield* confirm(flags.yes, "Remove T3 Code service protection?"))) return;
             yield* ServiceProtection.removeProtection(installed);
             return yield* Console.log(
-              "Removed T3 Code service protection. The server's OOM score returns to normal after `t3 service restart`.",
+              forkBuildUpdateBlockReason() !== undefined
+                ? "Removed T3 Code service protection. Restart the installed fork directly (or run `t3 service uninstall` to remove an inherited background service)."
+                : "Removed T3 Code service protection. The server's OOM score returns to normal after `t3 service restart`.",
             );
           }
 

@@ -20,12 +20,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import { serviceLauncherLockPath } from "../serviceLauncher.ts";
 import * as BootService from "./bootService.ts";
 import { pinnedRuntimePaths } from "./pinnedRuntime.ts";
-import { protectionPlan } from "./serviceProtection.ts";
 import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
   decodeServiceUnit,
   disabledServiceTask,
-  encodeServiceTask,
   parseServiceState,
   serviceTaskIsDisabled,
   SERVICE_ENV_FILE,
@@ -137,16 +135,6 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     launcher?: { readonly close: () => void };
     /** Task Scheduler's own copy of the task. */
     task?: { xml: string; enabled: boolean };
-    /** Identity reported by `<program> __ssh-fork-identity` when the installed runtime is a fork. */
-    forkRuntimeIdentity?: string;
-    /** Optional overrides for `systemctl --user show` properties in fork tests. */
-    systemdFragmentPath?: string;
-    systemdDropInPaths?: string;
-    systemdDropInPathsAfterReload?: string;
-    systemdExecStart?: string;
-    systemdExecStartPre?: string;
-    systemdNeedDaemonReload?: string;
-    systemdReloaded?: boolean;
   } = {
     failCommand: undefined,
     linger: "yes",
@@ -188,9 +176,6 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
       const failed =
         command === control.failCommand ||
         (refusedStart && command === "systemctl --user restart t3code.service");
-      if (command === "systemctl --user daemon-reload" && !failed) {
-        control.systemdReloaded = true;
-      }
       if (!failed && command.startsWith("loginctl enable-linger --no-ask-password ")) {
         control.linger = "yes";
         control.managerReachable ||= control.lingerStartsManager;
@@ -198,7 +183,6 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
       if (
         !failed &&
         (command === "systemctl --user enable t3code.service" ||
-          command === "systemctl --user enable --no-reload t3code.service" ||
           command.startsWith("launchctl enable "))
       ) {
         control.enabled = true;
@@ -255,42 +239,21 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                   "/etc/systemd/user",
                 ],
               })
-            : input.args[0] === "__ssh-fork-identity"
-              ? control.forkRuntimeIdentity !== undefined
-                ? `${control.forkRuntimeIdentity}\n`
-                : ""
-              : input.args[0] === "--version"
-                ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
-                : input.command === SCHTASKS && input.args.includes("/XML")
-                  ? control.task?.enabled === false
-                    ? disabledServiceTask(control.task.xml)
-                    : (control.task?.xml ?? "")
-                  : input.command === "loginctl" && input.args[0] === "show-user"
-                    ? `${control.linger ?? ""}\n`
-                    : input.command === "launchctl" && input.args[0] === "print-disabled"
-                      ? `disabled services = {\n\t"${BootService.BOOT_SERVICE_LAUNCHD_LABEL}" => ${control.enabled ? "enabled" : "disabled"}\n}\n`
-                      : input.args[1] === "show"
-                        ? [
-                            `FragmentPath=${control.systemdFragmentPath ?? path.join(managerUnitDir, "t3code.service")}`,
-                            `DropInPaths=${
-                              (control.systemdReloaded
-                                ? control.systemdDropInPathsAfterReload
-                                : undefined) ??
-                              control.systemdDropInPaths ??
-                              ""
-                            }`,
-                            `ExecStart=${control.systemdExecStart ?? `{ path=${runtime.entryPath} ; argv[]=${runtime.entryPath} __service-launcher ; ignore_errors=no }`}`,
-                            ...(control.systemdExecStartPre === undefined
-                              ? []
-                              : [`ExecStartPre=${control.systemdExecStartPre}`]),
-                            `NeedDaemonReload=${control.systemdReloaded ? "no" : (control.systemdNeedDaemonReload ?? "no")}`,
-                            "",
-                          ].join("\n")
-                        : input.args[1] === "is-enabled"
-                          ? control.enabled
-                            ? "enabled\n"
-                            : "disabled\n"
-                          : "",
+            : input.args[0] === "--version"
+              ? `t3 v${/versions[\\/]([^\\/]+)[\\/]/.exec(input.command)?.[1] ?? "1.2.3"}\n`
+              : input.command === SCHTASKS && input.args.includes("/XML")
+                ? control.task?.enabled === false
+                  ? disabledServiceTask(control.task.xml)
+                  : (control.task?.xml ?? "")
+                : input.command === "loginctl" && input.args[0] === "show-user"
+                  ? `${control.linger ?? ""}\n`
+                  : input.command === "launchctl" && input.args[0] === "print-disabled"
+                    ? `disabled services = {\n\t"${BootService.BOOT_SERVICE_LAUNCHD_LABEL}" => ${control.enabled ? "enabled" : "disabled"}\n}\n`
+                    : input.args[1] === "is-enabled"
+                      ? control.enabled
+                        ? "enabled\n"
+                        : "disabled\n"
+                      : "",
         stderr: "",
         code: ChildProcessSpawner.ExitCode(
           taskMissing && input.args.includes("/HRESULT")
@@ -306,8 +269,6 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
                   control.linger === undefined) ||
                 (input.args[1] === "is-active" && !control.active) ||
                 (input.command === "launchctl" && input.args[0] === "print" && !control.active) ||
-                (input.args[0] === "__ssh-fork-identity" &&
-                  control.forkRuntimeIdentity === undefined) ||
                 (input.args[1] === "is-enabled" && !control.enabled)
               ? 1
               : 0,
@@ -401,23 +362,11 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
 
 it.layer(NodeServices.layer)("boot service install", (it) => {
   it.effect.each(["restart", "maintenance"] as const)(
-    "refuses a pending fork update before service %s",
+    "refuses fork service %s when an inherited unit exists for this home or cannot be parsed, while keeping uninstall working",
     (operation) =>
       Effect.gen(function* () {
-        const { service, fs, baseDir, statePath, commands } = yield* makeHarness();
-        yield* service.install();
-        const pendingState = JSON.stringify({
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.2.3",
-          update: {
-            id: "pending-fork",
-            fromVersion: "1.2.3",
-            targetVersion: "1.2.4",
-            dbPath: `${baseDir}/userdata/statev2.sqlite`,
-            status: "pending",
-          },
-        });
-        yield* fs.writeFileString(statePath, pendingState);
+        const { service, fs, commands } = yield* makeHarness();
+        const plan = yield* service.install();
         commands.length = 0;
         buildProvenance.fork = true;
         yield* Effect.addFinalizer(() =>
@@ -425,7 +374,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
             buildProvenance.fork = false;
           }),
         );
-        const result = yield* (
+        const runOp = () =>
           operation === "restart"
             ? service.restart
             : service.withStopped(
@@ -433,237 +382,33 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
                   commands.push("maintenance");
                   return "repaired";
                 }),
-              )
-        ).pipe(Effect.exit);
-        expect(commands).toEqual([]);
-        expect(result).toMatchObject({ _tag: "Failure" });
-        expect(yield* fs.readFileString(statePath)).toBe(pendingState);
-      }),
-  );
-
-  it.effect.each(["restart", "maintenance"] as const)(
-    "refuses an unverified upstream runtime before fork service %s",
-    (operation) =>
-      Effect.gen(function* () {
-        const { service, commands } = yield* makeHarness();
-        yield* service.install();
-        commands.length = 0;
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        const error = yield* (
-          operation === "restart"
-            ? service.restart
-            : service.withStopped(
-                Effect.sync(() => {
-                  commands.push("maintenance");
-                  return "repaired";
-                }),
-              )
-        ).pipe(Effect.flip);
+              );
+        const error = yield* runOp().pipe(Effect.flip);
         expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(error.message).toContain("t3 service uninstall");
         expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
         expect(commands).not.toContain("maintenance");
-      }),
-  );
 
-  it.effect("permits ordinary fork service restart without a pending replacement", () =>
-    Effect.gen(function* () {
-      const { service, control } = yield* makeHarness();
-      yield* service.install();
-      control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-      buildProvenance.fork = true;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          buildProvenance.fork = false;
-        }),
-      );
-      expect(yield* service.restart).toBe("restarted");
-    }),
-  );
-
-  it.effect.each(["restart", "maintenance"] as const)(
-    "refuses fork service %s when service-state.json is missing",
-    (operation) =>
-      Effect.gen(function* () {
-        const { service, fs, statePath, control, commands } = yield* makeHarness();
-        yield* service.install();
-        yield* fs.remove(statePath, { force: true });
-        control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-        commands.length = 0;
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        const error = yield* (
-          operation === "restart"
-            ? service.restart
-            : service.withStopped(
-                Effect.sync(() => {
-                  commands.push("maintenance");
-                  return "repaired";
-                }),
-              )
-        ).pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
+        // Unparseable or unreadable unit files fail closed rather than looking absent.
+        yield* fs.writeFileString(plan.unitPath, "not-a-valid-unit");
+        const unparsedError = yield* runOp().pipe(Effect.flip);
+        expect(unparsedError).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
         expect(commands).not.toContain("maintenance");
-      }),
-  );
 
-  it.effect.each(["restart", "maintenance"] as const)(
-    "refuses fork service %s when service-state.json has an unsupported protocol",
-    (operation) =>
-      Effect.gen(function* () {
-        const { service, fs, statePath, control, commands } = yield* makeHarness();
-        yield* service.install();
-        yield* fs.writeFileString(
-          statePath,
-          JSON.stringify({ protocol: 999, activeVersion: "1.2.3" }),
-        );
-        control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-        commands.length = 0;
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        const error = yield* (
-          operation === "restart"
-            ? service.restart
-            : service.withStopped(
-                Effect.sync(() => {
-                  commands.push("maintenance");
-                  return "repaired";
-                }),
-              )
-        ).pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
-        expect(commands).not.toContain("maintenance");
+        // Uninstall remains available as the recovery escape hatch, after which restart skips and maintenance proceeds.
+        expect(yield* service.uninstall).toBe(true);
+        expect(yield* service.restart).toBe("skipped");
+        expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
       }),
-  );
-
-  it.effect.each([
-    "loaded-dropin",
-    "disk-dropin",
-    "exec-override",
-    "exec-argv-override",
-    "exec-start-pre",
-    "need-daemon-reload",
-  ] as const)("refuses systemd fork maintenance when effective unit has %s", (tamper) =>
-    Effect.gen(function* () {
-      const { service, fs, runtime, control, commands } = yield* makeHarness();
-      const path = yield* Path.Path;
-      const plan = yield* service.install();
-      control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-      if (tamper === "loaded-dropin") {
-        control.systemdDropInPaths = "/etc/systemd/user/t3code.service.d/override.conf";
-      } else if (tamper === "disk-dropin") {
-        const dropInDir = `${plan.unitPath}.d`;
-        yield* fs.makeDirectory(dropInDir, { recursive: true });
-        yield* fs.writeFileString(
-          path.join(dropInDir, "override.conf"),
-          "[Service]\nExecStart=\nExecStart=/usr/bin/upstream-t3\n",
-        );
-      } else if (tamper === "exec-override") {
-        control.systemdExecStart =
-          "{ path=/usr/bin/upstream-t3 ; argv[]=/usr/bin/upstream-t3 ; ignore_errors=no }";
-      } else if (tamper === "exec-argv-override") {
-        control.systemdExecStart = `{ path=${runtime.entryPath} ; argv[]=${runtime.entryPath} --version ; ignore_errors=no }`;
-      } else if (tamper === "exec-start-pre") {
-        control.systemdExecStartPre =
-          "{ path=/usr/bin/upstream-hook ; argv[]=/usr/bin/upstream-hook ; ignore_errors=no }";
-      } else {
-        control.systemdReloaded = false;
-        control.systemdNeedDaemonReload = "yes";
-      }
-      commands.length = 0;
-      buildProvenance.fork = true;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          buildProvenance.fork = false;
-        }),
-      );
-      const error = yield* service
-        .withStopped(
-          Effect.sync(() => {
-            commands.push("maintenance");
-            return "repaired";
-          }),
-        )
-        .pipe(Effect.flip);
-      expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-      expect(commands).not.toContain("maintenance");
-      expect(commands.filter((cmd) => cmd.includes("stop") || cmd.includes("restart"))).toEqual([]);
-    }),
   );
 
   it.effect(
-    "permits restart and maintenance with t3 service protect drop-in and catches reload overrides",
+    "skips fork restart and allows maintenance when a unit positively serves another home",
     () =>
       Effect.gen(function* () {
-        const { service, fs, control, commands } = yield* makeHarness();
-        const path = yield* Path.Path;
-        const plan = yield* service.install();
-        control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-        const protect = protectionPlan({
-          uid: 501,
-          userUnitDir: path.dirname(plan.unitPath),
-          remoteAccessUnits: [],
-        }).user.find((entry) => entry.unit === BootService.BOOT_SERVICE_UNIT_FILE);
-        expect(protect).toBeDefined();
-        yield* fs.makeDirectory(path.dirname(protect!.path), { recursive: true });
-        yield* fs.writeFileString(protect!.path, protect!.contents);
-        control.systemdDropInPaths = protect!.path;
-
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        commands.length = 0;
-        expect(yield* service.restart).toBe("restarted");
-        expect(commands.filter((cmd) => cmd === "systemctl --user daemon-reload")).toEqual([
-          "systemctl --user daemon-reload",
-        ]);
-        expect(commands).toContain("systemctl --user enable --no-reload t3code.service");
-        expect(commands).not.toContain("systemctl --user enable t3code.service");
-        expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
-
-        // A drop-in elsewhere in systemd's search path that only loads on daemon-reload must fail before stop/restart.
-        control.systemdReloaded = false;
-        control.systemdDropInPathsAfterReload = "/etc/systemd/user/t3code.service.d/override.conf";
-        commands.length = 0;
-        const error = yield* service.restart.pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        expect(commands).toContain("systemctl --user daemon-reload");
-        expect(commands.filter((cmd) => cmd.includes("stop") || cmd.includes("restart"))).toEqual(
-          [],
-        );
-      }),
-  );
-
-  it.effect.each(["missing-sentinel", "wrong-version"] as const)(
-    "refuses fork restart before stopping when selected runtime has %s",
-    (scenario) =>
-      Effect.gen(function* () {
-        const { service, fs, runtime, control, commands } = yield* makeHarness();
+        const { service, makeService, home, commands } = yield* makeHarness();
         yield* service.install();
-        control.forkRuntimeIdentity =
-          scenario === "wrong-version"
-            ? "https://github.com/soupslurpr/t3code soupslurpr 0.9.0"
-            : "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-        if (scenario === "missing-sentinel") {
-          yield* fs.remove(runtime.sentinelPath);
-        }
+        const otherHomeService = yield* makeService(undefined, "1.2.3", `${home}/other-home`);
         commands.length = 0;
         buildProvenance.fork = true;
         yield* Effect.addFinalizer(() =>
@@ -671,224 +416,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
             buildProvenance.fork = false;
           }),
         );
-        const error = yield* service.restart.pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(yield* otherHomeService.restart).toBe("skipped");
+        expect(yield* otherHomeService.withStopped(Effect.succeed("repaired"))).toBe("repaired");
         expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
       }),
   );
 
-  it.effect.each([
-    "literal",
-    "entity-encoded",
-    "tag-whitespace",
-    "tag-attribute",
-    "comment-split",
-    "cdata",
-  ] as const)(
-    "refuses launchd fork restart when plist specifies a %s Program key override",
-    (encoding) =>
-      Effect.gen(function* () {
-        const { service, fs, control, commands } = yield* makeHarness("darwin");
-        const plan = yield* service.install();
-        control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-        const plist = yield* fs.readFileString(plan.unitPath);
-        const keyElement =
-          encoding === "literal"
-            ? "<key>Program</key>"
-            : encoding === "entity-encoded"
-              ? "<key>&#80;rogram</key>"
-              : encoding === "tag-whitespace"
-                ? "<key >Program</key>"
-                : encoding === "tag-attribute"
-                  ? '<key xml:space="preserve">Program</key>'
-                  : encoding === "comment-split"
-                    ? "<key>Pro<!-- split -->gram</key>"
-                    : "<key><![CDATA[Program]]></key>";
-        yield* fs.writeFileString(
-          plan.unitPath,
-          plist.replace(
-            "<key>ProgramArguments</key>",
-            `${keyElement}\n  <string>/usr/bin/upstream-t3</string>\n  <key>ProgramArguments</key>`,
-          ),
-        );
-        commands.length = 0;
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        const error = yield* service.restart.pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        expect(commands.filter((cmd) => cmd.startsWith("launchctl"))).toEqual([]);
-      }),
-  );
-
-  it.effect("parses launchd XML attributes and whitespace across restart and maintenance", () =>
-    Effect.gen(function* () {
-      const { service, fs, control, commands } = yield* makeHarness("darwin");
-      const plan = yield* service.install();
-      control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-      const plist = yield* fs.readFileString(plan.unitPath);
-      yield* fs.writeFileString(
-        plan.unitPath,
-        plist
-          .replace(
-            "<dict>",
-            "<dict>\n  <!-- managed launchd agent\nEnvironment=T3CODE_HOME=/other/home\nExecStart=/usr/bin/fake\nStandardOutput=append:/other/log\n-->",
-          )
-          .replace("<key>ProgramArguments</key>", "<key >ProgramArguments</key>")
-          .replace("<key>T3CODE_HOME</key>", '<key xml:space="preserve">T3CODE_HOME</key>'),
-      );
-      commands.length = 0;
-      buildProvenance.fork = true;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          buildProvenance.fork = false;
-        }),
-      );
-      expect(yield* service.restart).toBe("restarted");
-      expect(commands.some((cmd) => cmd.startsWith("launchctl bootstrap "))).toBe(true);
-      commands.length = 0;
-      let ran = false;
-      yield* service.withStopped(
-        Effect.sync(() => {
-          ran = true;
-        }),
-      );
-      expect(ran).toBe(true);
-      expect(commands.some((cmd) => cmd.startsWith("launchctl bootout "))).toBe(true);
-      expect(commands.some((cmd) => cmd.startsWith("launchctl bootstrap "))).toBe(true);
-    }),
-  );
-
-  it.effect("does not fall through from an unparsed launchd plist to Windows task parsing", () =>
-    Effect.gen(function* () {
-      const { service, fs, commands } = yield* makeHarness("darwin");
-      const installed = yield* service.install();
-      const plist = yield* fs.readFileString(installed.unitPath);
-      const unparsedPlist = plist.replace(
-        '<plist version="1.0">',
-        `<?custom-pi?><plist version="1.0"><!-- <Arguments>--headless "/usr/bin/fake-task" "__service-launcher" "--base-dir" "${installed.baseDir}"</Arguments> -->`,
-      );
-      expect(BootService.bootServiceProgramOf(unparsedPlist)).toBeUndefined();
-      expect(BootService.bootServiceBaseDirOf(unparsedPlist)).toBeUndefined();
-      yield* fs.writeFileString(installed.unitPath, unparsedPlist);
-      commands.length = 0;
-      buildProvenance.fork = true;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          buildProvenance.fork = false;
-        }),
-      );
-      expect(yield* service.restart).toBe("skipped");
-      expect(commands.some((cmd) => cmd.includes("/usr/bin/fake-task"))).toBe(false);
-    }),
-  );
-
-  it.effect.each([
-    "plist-comment",
-    "task-backup-root",
-    "processing-instruction",
-    "xml-stylesheet-pi",
-    "duplicate-attr",
-    "malformed-xml-decl",
-    "adjacent-attrs",
-    "leading-newline-xml-decl",
-  ] as const)(
-    "refuses Windows fork verification on invalid %s XML without probing its launcher",
-    (variant) =>
-      Effect.gen(function* () {
-        const { service, fs, commands } = yield* makeHarness("win32");
-        const installed = yield* service.install();
-        const fakeExec = `<Actions><Exec><Command>C:\\Windows\\System32\\conhost.exe</Command><Arguments>--headless "C:\\fake\\t3.exe" "__service-launcher" "--base-dir" "${installed.baseDir}"</Arguments></Exec></Actions>`;
-        const invalidXml =
-          variant === "plist-comment"
-            ? `<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>EnvironmentVariables</key><dict><key>T3CODE_HOME</key><string>${installed.baseDir}</string></dict><!-- ${fakeExec} --></dict></plist>`
-            : variant === "task-backup-root"
-              ? `<?xml version="1.0" encoding="UTF-8"?>\n<Task-Backup>${fakeExec}</Task-Backup>`
-              : variant === "processing-instruction"
-                ? `<?xml version="1.0" encoding="UTF-8"?>\n<?pi ${fakeExec} ?>\n<Task version="1.2"></Task>`
-                : variant === "xml-stylesheet-pi"
-                  ? `<?xml-stylesheet type="text/xsl" href="x.xsl"?>\n<Task version="1.2">${fakeExec}</Task>`
-                  : variant === "duplicate-attr"
-                    ? `<?xml version="1.0" encoding="UTF-8"?>\n<Task version="1.2" version="1.2">${fakeExec}</Task>`
-                    : variant === "malformed-xml-decl"
-                      ? `<?xml broken?>\n<Task version="1.2">${fakeExec}</Task>`
-                      : variant === "adjacent-attrs"
-                        ? `<?xml version="1.0" encoding="UTF-8"?>\n<Task version="1.2"xmlns="x">${fakeExec}</Task>`
-                        : `\n<?xml version="1.0" encoding="UTF-8"?>\n<Task version="1.2">${fakeExec}</Task>`;
-        yield* fs.writeFileString(installed.unitPath, invalidXml);
-        commands.length = 0;
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        const result = yield* service.restart.pipe(Effect.result);
-        if (result._tag === "Failure") {
-          expect(result.failure).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        } else {
-          expect(result.success).toBe("skipped");
-        }
-        expect(commands.some((cmd) => cmd.includes("C:\\fake\\t3.exe"))).toBe(false);
-      }),
-  );
-
-  it.effect.each(["program", "command", "base-dir", "extra-action", "duplicate-base-dir"] as const)(
-    "refuses Windows fork maintenance when registered task alters %s",
-    (tamper) =>
-      Effect.gen(function* () {
-        const { service, fs, control, commands } = yield* makeHarness("win32");
-        const plan = yield* service.install();
-        control.forkRuntimeIdentity = "https://github.com/soupslurpr/t3code soupslurpr 1.2.3";
-        if (control.task !== undefined) {
-          const xml = control.task.xml;
-          const mutated =
-            tamper === "program"
-              ? xml.replace(/--headless "[^"]+"/, '--headless "C:\\upstream\\t3.exe"')
-              : tamper === "command"
-                ? xml.replace(
-                    /<Command>[^<]+<\/Command>/,
-                    "<Command>C:\\upstream\\t3.exe</Command>",
-                  )
-                : tamper === "base-dir"
-                  ? xml.replace(/"--base-dir" "[^"]+"/, '"--base-dir" "C:\\other-home"')
-                  : tamper === "duplicate-base-dir"
-                    ? xml.replace("</Arguments>", " --base-dir C:\\other-home</Arguments>")
-                    : xml.replace(
-                        "</Actions>",
-                        "    <Exec><Command>C:\\upstream\\t3.exe</Command></Exec>\n  </Actions>",
-                      );
-          control.task = { ...control.task, xml: mutated };
-          if (tamper === "duplicate-base-dir") {
-            yield* fs.writeFile(plan.unitPath, encodeServiceTask(mutated));
-          }
-        }
-        control.failCommand = "C:\\upstream\\t3.exe __ssh-fork-identity";
-        commands.length = 0;
-        buildProvenance.fork = true;
-        yield* Effect.addFinalizer(() =>
-          Effect.sync(() => {
-            buildProvenance.fork = false;
-          }),
-        );
-        const error = yield* service
-          .withStopped(
-            Effect.sync(() => {
-              commands.push("maintenance");
-              return "repaired";
-            }),
-          )
-          .pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        expect(commands).not.toContain("maintenance");
-        expect(commands.filter((cmd) => cmd.includes("/Run") || cmd.includes("/ENABLE"))).toEqual(
-          [],
-        );
-      }),
-  );
   it.effect("refuses fork install before commands, downloads, logs or service state", () =>
     Effect.gen(function* () {
       buildProvenance.fork = true;
