@@ -24,7 +24,7 @@ export const layerNativeDesktopAuthorization = NativeDesktopAuthorization.layer.
   Layer.provideMerge(DesktopLifecycle.layer),
 );
 
-export const layerComputerServices = Layer.mergeAll(
+const layerComputerServices = Layer.mergeAll(
   ComputerAutomationRouter.layer.pipe(Layer.provide(AgentDesktopService.backend)),
   ComputerObservationStore.layer,
 ).pipe(
