@@ -2,7 +2,6 @@ import * as DesktopOperationIds from "@t3tools/provider-core/server/IdAllocator"
 import * as Layer from "effect/Layer";
 
 import * as AgentDesktopService from "./agentDesktop/AgentDesktopService.ts";
-import * as AgentComputerHost from "./computer/AgentComputerHost.ts";
 import * as ComputerAutomationRouter from "./computer/ComputerAutomationRouter.ts";
 import * as ComputerObservationStore from "./computer/ComputerObservationStore.ts";
 import * as NativeDesktopAuthorization from "./computer/DesktopExecutionAuthorizationChannel.ts";
@@ -26,9 +25,7 @@ export const layerNativeDesktopAuthorization = NativeDesktopAuthorization.layer.
 );
 
 export const layerComputerServices = Layer.mergeAll(
-  ComputerAutomationRouter.layer.pipe(
-    Layer.provide(AgentComputerHost.layer.pipe(Layer.provide(AgentDesktopService.backend))),
-  ),
+  ComputerAutomationRouter.layer.pipe(Layer.provide(AgentDesktopService.backend)),
   ComputerObservationStore.layer,
 ).pipe(
   Layer.provideMerge(UserDesktopHosts.layer),

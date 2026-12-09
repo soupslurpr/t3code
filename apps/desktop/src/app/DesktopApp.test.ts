@@ -3,7 +3,7 @@ import { DesktopExecutionAuthorizationHost } from "../process/DesktopExecutionAu
 import * as DesktopScreenPermissions from "../computer/DesktopScreenPermissions.ts";
 import * as UserDesktopIdentity from "../computer/UserDesktopIdentity.ts";
 import * as DesktopGrants from "../computer/DesktopGrants.ts";
-import * as ComputerUseRouter from "../computer/ComputerUseRouter.ts";
+import * as ComputerUseCoordinator from "../computer/ComputerUseCoordinator.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -219,7 +219,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
             current: () => undefined,
             start: Effect.void,
           }),
-          Layer.mock(ComputerUseRouter.ComputerUseRouter)({}),
+          Layer.mock(ComputerUseCoordinator.ComputerUseCoordinator)({}),
           Layer.mock(DesktopExecution)({}),
           Layer.mock(DesktopGrants.DesktopGrants)({
             now: () => 0,

@@ -1,8 +1,4 @@
-import * as AgentHost from "./AgentComputerHost.ts";
-import {
-  AgentDesktopOperations,
-  type AgentDesktopOperationsPort,
-} from "./AgentDesktopOperations.ts";
+import { makeAgentComputerBackend, type AgentDesktopOperationsPort } from "./AgentComputerHost.ts";
 import type { DesktopJobPort } from "@t3tools/shared/desktopJobs";
 import { DesktopJobList, UserDesktopTransferResult } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -125,7 +121,7 @@ it.effect(
           layer.pipe(
             Layer.provide(noUserHosts),
             Layer.provide(
-              AgentHost.layer.pipe(Layer.provide(Layer.succeed(AgentDesktopOperations, guest))),
+              Layer.succeed(AgentComputerBackend, makeAgentComputerBackend({ operations: guest })),
             ),
           ),
         ),

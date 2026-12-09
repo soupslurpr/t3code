@@ -434,24 +434,3 @@ export const UserDesktopExecutionResult = Schema.Union([
   DesktopProcessAccepted,
 ]);
 export type UserDesktopExecutionResult = typeof UserDesktopExecutionResult.Type;
-
-/** Bounded lists retain exact owners. Cursors are process identities, never PIDs. */
-export function desktopProcessPage(
-  processes: readonly DesktopProcess[],
-  input: { readonly cursor?: string | undefined; readonly limit?: number | undefined },
-) {
-  const ordered = [...processes].sort(
-    (a, b) => b.startedAt.localeCompare(a.startedAt) || b.processId.localeCompare(a.processId),
-  );
-  const after =
-    input.cursor === undefined
-      ? 0
-      : ordered.findIndex((process) => process.processId === input.cursor) + 1;
-  // A forgotten cursor is exhausted, rather than silently replaying the first page.
-  if (input.cursor !== undefined && after === 0) return { processes: [], nextCursor: null };
-  const page = ordered.slice(after, after + (input.limit ?? 50));
-  return {
-    processes: page,
-    nextCursor: after + page.length < ordered.length ? page.at(-1)!.processId : null,
-  };
-}

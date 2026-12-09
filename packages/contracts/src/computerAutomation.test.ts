@@ -19,7 +19,6 @@ import {
   ComputerAutomationStatus,
   ComputerAutomationTargetInput,
   ComputerAutomationTypeInput,
-  findComputerAutomationFailureKind,
 } from "./computerAutomation.ts";
 
 const decodeAvailability = Schema.decodeUnknownSync(ComputerAutomationAvailabilityInput);
@@ -594,20 +593,6 @@ describe("computer automation contracts", () => {
         cursor: null,
       }),
     ).toMatchObject({ displayState: "locked", keepAwake: false });
-  });
-
-  it("finds only bounded public failure kinds in an error chain", () => {
-    expect(
-      findComputerAutomationFailureKind({
-        cause: { code: "display-locked", cause: "private lock diagnostic" },
-      }),
-    ).toBe("display-locked");
-    expect(findComputerAutomationFailureKind({ code: "permission-denied" })).toBeUndefined();
-    expect(
-      findComputerAutomationFailureKind({
-        cause: { cause: { cause: { cause: { code: "display-inactive" } } } },
-      }),
-    ).toBeUndefined();
   });
 
   it("bounds the total requested typing delay", () => {

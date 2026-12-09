@@ -130,24 +130,29 @@ it.live(
         Effect.promise(fixture.dispose),
       );
       const frames: string[] = [];
-      const runtime = Layer.succeed(AgentComputerHost.AgentDesktopRuntime, {
-        invoke: () => Effect.die("unexpected operation"),
-        openCapture: () =>
-          connectPrivateFrameSocket(fixture.path).pipe(
-            Effect.orDie,
-            Effect.map((socket) => ({
-              socket,
-              display: display(1600, 900),
-              frameId: "owned",
-              pointer: null,
-              sourceFrames: [],
-              remember: (records) =>
-                Effect.sync(() => {
-                  frames.push(...records.map((r) => r.id));
-                }),
-            })),
-          ),
-      });
+      const agentBackend = Layer.succeed(
+        AgentComputerBackend,
+        AgentComputerHost.makeAgentComputerBackend({
+          runtime: {
+            invoke: () => Effect.die("unexpected operation"),
+            openCapture: () =>
+              connectPrivateFrameSocket(fixture.path).pipe(
+                Effect.orDie,
+                Effect.map((socket) => ({
+                  socket,
+                  display: display(1600, 900),
+                  frameId: "owned",
+                  pointer: null,
+                  sourceFrames: [],
+                  remember: (records) =>
+                    Effect.sync(() => {
+                      frames.push(...records.map((r) => r.id));
+                    }),
+                })),
+              ),
+          },
+        }),
+      );
       const caller = {
         environmentId: EnvironmentId.make("env"),
         threadId: ThreadId.make("thread"),
@@ -163,9 +168,7 @@ it.live(
           { desktop: { kind: "agent", desktopId: "user" } },
           10_000,
         );
-      }).pipe(
-        Effect.provide(AgentComputerHost.layer.pipe(Layer.provide(runtime))),
-      )) as ComputerAutomationSnapshot;
+      }).pipe(Effect.provide(agentBackend))) as ComputerAutomationSnapshot;
       yield* Effect.promise(() => fixture.accepted);
       expect(result.display.bounds).toMatchObject({ width: 2, height: 1 });
       expect(frames).toEqual(["owned"]);

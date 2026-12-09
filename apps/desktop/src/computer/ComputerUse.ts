@@ -25,83 +25,6 @@ const ComputerUseOperation = Schema.Literals([
 ]);
 type ComputerUseOperation = typeof ComputerUseOperation.Type;
 
-/** Reports that an observed desktop display is no longer present. */
-export class ComputerUseDisplayNotFoundError extends Schema.TaggedError<ComputerUseDisplayNotFoundError>()(
-  "ComputerUseDisplayNotFoundError",
-  {
-    displayId: Schema.String,
-  },
-) {
-  override get message(): string {
-    return `desktop display ${JSON.stringify(this.displayId)} is no longer available.`;
-  }
-}
-
-/** Reports a pointer coordinate outside its referenced screenshot frame. */
-export class ComputerUseCoordinateOutOfBoundsError extends Schema.TaggedError<ComputerUseCoordinateOutOfBoundsError>()(
-  "ComputerUseCoordinateOutOfBoundsError",
-  {
-    frameId: Schema.String,
-    field: Schema.String,
-    received: Schema.String,
-    expected: Schema.Array(Schema.String),
-    x: Schema.Number,
-    y: Schema.Number,
-    width: Schema.Int,
-    height: Schema.Int,
-  },
-) {
-  override get message(): string {
-    return `desktop coordinate (${this.x}, ${this.y}) is outside frame ${JSON.stringify(this.frameId)} (${this.width}x${this.height}).`;
-  }
-}
-
-/** Reports an expired or unknown screenshot frame. */
-export class ComputerUseFrameNotFoundError extends Schema.TaggedError<ComputerUseFrameNotFoundError>()(
-  "ComputerUseFrameNotFoundError",
-  {
-    frameId: Schema.String,
-  },
-) {
-  override get message(): string {
-    return `desktop frame ${JSON.stringify(this.frameId)} is stale or unavailable.`;
-  }
-}
-
-/** Reports a requested screenshot region outside its source frame. */
-export class ComputerUseRegionOutOfBoundsError extends Schema.TaggedError<ComputerUseRegionOutOfBoundsError>()(
-  "ComputerUseRegionOutOfBoundsError",
-  {
-    frameId: Schema.String,
-    x: Schema.Int,
-    y: Schema.Int,
-    width: Schema.Int,
-    height: Schema.Int,
-    frameWidth: Schema.Int,
-    frameHeight: Schema.Int,
-    field: Schema.String,
-    received: Schema.String,
-    expected: Schema.Array(Schema.String),
-  },
-) {
-  override get message(): string {
-    return `desktop region (${this.x}, ${this.y}, ${this.width}x${this.height}) is outside frame ${JSON.stringify(this.frameId)} (${this.frameWidth}x${this.frameHeight}).`;
-  }
-}
-
-export class ComputerUseMixedDisplayCaptureError extends Schema.TaggedError<ComputerUseMixedDisplayCaptureError>()(
-  "ComputerUseMixedDisplayCaptureError",
-  {
-    field: Schema.String,
-    received: Schema.String,
-    expected: Schema.Array(Schema.String),
-  },
-) {
-  override get message(): string {
-    return "all screenshots in one observation must select the same display";
-  }
-}
-
 /** Adds batch progress to one failed desktop action. */
 export class ComputerUseActionError extends Schema.TaggedError<ComputerUseActionError>()(
   "ComputerUseActionError",
@@ -151,11 +74,6 @@ export class ComputerUseLeaseError extends Schema.TaggedError<ComputerUseLeaseEr
 }
 
 export const ComputerUseError = Schema.Union([
-  ComputerUseDisplayNotFoundError,
-  ComputerUseCoordinateOutOfBoundsError,
-  ComputerUseFrameNotFoundError,
-  ComputerUseRegionOutOfBoundsError,
-  ComputerUseMixedDisplayCaptureError,
   ComputerUseActionError,
   ComputerUseOperationError,
   ComputerUseLeaseError,

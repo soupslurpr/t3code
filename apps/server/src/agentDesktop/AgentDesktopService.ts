@@ -20,8 +20,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 import { ServerConfig } from "../config.ts";
-import { AgentDesktopRuntime } from "../computer/AgentComputerHost.ts";
-import { AgentDesktopOperations } from "../computer/AgentDesktopOperations.ts";
+import { makeAgentComputerBackend } from "../computer/AgentComputerHost.ts";
+import { AgentComputerBackend } from "../computer/ComputerAutomationRouter.ts";
 import { hostFailure, type DesktopCaller } from "../computer/ComputerHostConnection.ts";
 import { agentDesktopResource, makeDesktopImages } from "./AgentDesktopImage.ts";
 import { makeGuestTools } from "./GuestTools.ts";
@@ -252,13 +252,9 @@ export class AgentDesktopService extends Context.Service<
   Effect.Success<typeof make>
 >()("t3/agentDesktop/AgentDesktopService") {}
 export const layer = Layer.effect(AgentDesktopService, make);
-export const backend = Layer.mergeAll(
-  Layer.effect(
-    AgentDesktopRuntime,
-    Effect.map(AgentDesktopService, (s) => s.display),
-  ),
-  Layer.effect(
-    AgentDesktopOperations,
-    Effect.map(AgentDesktopService, (s) => s.operations),
+export const backend = Layer.effect(
+  AgentComputerBackend,
+  Effect.map(AgentDesktopService, (service) =>
+    makeAgentComputerBackend({ runtime: service.display, operations: service.operations }),
   ),
 );

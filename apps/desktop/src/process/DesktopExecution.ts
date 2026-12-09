@@ -1,7 +1,6 @@
 import { msg } from "gt-i18n";
 import { m } from "../i18n/messages.ts";
 import {
-  desktopProcessPage,
   isDesktopProcessLive,
   type DesktopComputerAutomationContext,
   type DesktopExecutionAccess,
@@ -13,9 +12,10 @@ import {
 } from "@t3tools/contracts";
 import {
   DesktopJobError,
-  revokeDesktopJobAccess,
   desktopJobCompletion,
+  desktopProcessPage,
   makeDesktopJobs,
+  revokeDesktopJobAccess,
   type DesktopJobAuthority,
 } from "@t3tools/shared/desktopJobs";
 import { AgentDesktopBundleError, DesktopTransferError } from "@t3tools/shared/desktopTransfer";

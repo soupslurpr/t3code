@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { expect, it, vi } from "vite-plus/test";
 import { makeDesktopImages } from "./AgentDesktopImage.ts";
+import { PROFILE } from "./lifecycle/Inventory.ts";
 
 it("atomically selects a complete build, coalesces provisioning and retains referenced generations", async () => {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "agent-images-"));
@@ -57,4 +58,37 @@ it("opens an existing pre-manifest base without rebuilding and fails closed on a
   } finally {
     await NodeFSP.rm(root, { recursive: true, force: true });
   }
+});
+
+it("keeps image-profile.mjs, maintenance.sh, and Inventory.ts aligned on profile version and packages", async () => {
+  const resourcesDir = NodePath.resolve(import.meta.dirname, "../../resources/agent-desktop");
+  const [imageProfile, maintenance] = await Promise.all([
+    NodeFSP.readFile(NodePath.join(resourcesDir, "image-profile.mjs"), "utf8"),
+    NodeFSP.readFile(NodePath.join(resourcesDir, "maintenance.sh"), "utf8"),
+  ]);
+  const profileMatch = /export const AGENT_DESKTOP_PROFILE_VERSION = "([^"]+)";/u.exec(
+    imageProfile,
+  );
+  expect(profileMatch?.[1]).toBe(PROFILE);
+
+  const cloudPackagesMatch = /^packages:\n((?: {2}- [^\n]+\n)+)/mu.exec(imageProfile);
+  expect(cloudPackagesMatch).not.toBeNull();
+  const cloudPackages = cloudPackagesMatch![1]!
+    .trim()
+    .split("\n")
+    .map((line) => line.replace(/^\s*-\s*/u, "").trim())
+    .toSorted();
+
+  const pacmanMatch =
+    /\/usr\/bin\/pacman -Syu --needed --noconfirm --noprogressbar \\\n((?: {2}[^\n]+\n)+)/mu.exec(
+      maintenance,
+    );
+  expect(pacmanMatch).not.toBeNull();
+  const maintenancePackages = pacmanMatch![1]!
+    .trim()
+    .split("\n")
+    .map((line) => line.replace(/\s*\\$/u, "").trim())
+    .toSorted();
+
+  expect(maintenancePackages).toEqual(cloudPackages);
 });

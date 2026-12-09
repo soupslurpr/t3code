@@ -15,14 +15,13 @@ import {
   type EnvironmentId,
   type UserDesktopHumanInvokeInput,
 } from "@t3tools/contracts";
-import { humanDesktopCaller } from "./DesktopCaller.ts";
 import { DesktopTransfers } from "./DesktopTransfers.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as Hosts from "./UserDesktopHosts.ts";
 import * as Observations from "./ComputerObservationStore.ts";
-import { hostFailure } from "./ComputerHostConnection.ts";
+import { hostFailure, humanDesktopCaller } from "./ComputerHostConnection.ts";
 
 const inventoryFailure = () =>
   new UserDesktopInventoryError({

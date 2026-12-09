@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { DesktopTransferManifest } from "@t3tools/contracts";
 import { DesktopTransferError, MAX_DESKTOP_TRANSFER_BYTES } from "@t3tools/shared/desktopTransfer";
-import type { AgentDesktopOperationsPort } from "../computer/AgentDesktopOperations.ts";
+import type { AgentDesktopOperationsPort } from "../computer/AgentComputerHost.ts";
 import { DesktopTransferStream } from "../computer/DesktopTransferStream.ts";
 import { hostFailure } from "../computer/ComputerHostConnection.ts";
 import { checked, type GuestTools } from "./GuestTools.ts";

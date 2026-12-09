@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import { AgentDesktopService } from "../../../agentDesktop/AgentDesktopService.ts";
-import { desktopCaller } from "../../../computer/DesktopCaller.ts";
+import { desktopCaller } from "../../../computer/ComputerHostConnection.ts";
 import * as Invocation from "../../McpInvocationContext.ts";
 import * as Access from "../../McpToolAccess.ts";
 import { AgentDesktopToolkit } from "./tools.ts";

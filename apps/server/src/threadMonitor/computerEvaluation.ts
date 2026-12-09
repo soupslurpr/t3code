@@ -1,4 +1,5 @@
 import {
+  type ModelSelection,
   type ThreadMonitor,
   type ThreadMonitorComputerCondition,
   type ThreadMonitorComputerUsage,
@@ -43,6 +44,35 @@ export function accumulateUsage(
     outputTokens: addUsage(total.outputTokens, next.outputTokens),
   };
 }
+
+export const resolveModelEvaluator = Effect.fn("ThreadMonitorComputer.resolveModelEvaluator")(
+  function* (input: {
+    readonly registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"];
+    readonly modelSelection: ModelSelection;
+    readonly operation: string;
+    readonly unavailableInstanceMessage: string;
+    readonly unavailableModelMessage: string;
+  }) {
+    const instance = yield* input.registry.getInstance(input.modelSelection.instanceId);
+    const evaluator = instance?.textGeneration.evaluateImageCondition;
+    if (instance === undefined || !instance.enabled || evaluator === undefined) {
+      return yield* watchError(
+        input.operation,
+        input.unavailableInstanceMessage,
+        "EVALUATOR_UNAVAILABLE",
+      );
+    }
+    const available = yield* instance.snapshot.getSnapshot;
+    if (!available.models.some((model) => model.slug === input.modelSelection.model)) {
+      return yield* watchError(
+        input.operation,
+        input.unavailableModelMessage,
+        "EVALUATOR_UNAVAILABLE",
+      );
+    }
+    return evaluator;
+  },
+);
 
 export function makeComputerEvaluation(deps: {
   readonly capture: ReturnType<typeof makeComputerCapture>;
@@ -228,24 +258,13 @@ export function makeComputerEvaluation(deps: {
       },
     };
 
-    const instance = yield* registry.getInstance(condition.match.modelSelection.instanceId);
-    const evaluator = instance?.textGeneration.evaluateImageCondition;
-    if (instance === undefined || !instance.enabled || evaluator === undefined) {
-      return yield* watchError(
-        "computer-watch-evaluate",
-        `Provider instance '${condition.match.modelSelection.instanceId}' no longer supports image-condition evaluation.`,
-        "EVALUATOR_UNAVAILABLE",
-      );
-    }
-    const selectedModel = condition.match.modelSelection.model;
-    const available = yield* instance.snapshot.getSnapshot;
-    if (!available.models.some((model) => model.slug === selectedModel)) {
-      return yield* watchError(
-        "computer-watch-evaluate",
-        "The exact evaluator model is no longer available.",
-        "EVALUATOR_UNAVAILABLE",
-      );
-    }
+    const evaluator = yield* resolveModelEvaluator({
+      registry,
+      modelSelection: condition.match.modelSelection,
+      operation: "computer-watch-evaluate",
+      unavailableInstanceMessage: `Provider instance '${condition.match.modelSelection.instanceId}' no longer supports image-condition evaluation.`,
+      unavailableModelMessage: "The exact evaluator model is no longer available.",
+    });
     const baselines = new Map(evidence.baselineImages.map((image) => [image.regionId, image]));
     if (
       condition.match.baseline === "initial" &&

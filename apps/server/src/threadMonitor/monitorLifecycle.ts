@@ -125,11 +125,9 @@ export function makeMonitorLifecycle(deps: MonitorLifecycleDeps) {
         if (input.monitorId === undefined) yield* stopPendingStarts(threadId);
         const targetMonitors =
           input.monitorId === undefined
-            ? (yield* repository
-                .listOutstanding()
-                .pipe(Effect.mapError(mapPersistenceError("cancel")))).filter(
-                (monitor) => monitor.threadId === threadId,
-              )
+            ? yield* repository
+                .listOutstanding({ threadId })
+                .pipe(Effect.mapError(mapPersistenceError("cancel")))
             : [yield* readOwnedMonitor(threadId, input.monitorId, "cancel")];
         const cancelledAt = yield* nowIso;
         const cancelled = yield* Effect.forEach(targetMonitors, (monitor) =>
@@ -594,10 +592,10 @@ export function makeMonitorLifecycle(deps: MonitorLifecycleDeps) {
       Effect.gen(function* () {
         yield* stopPendingStarts(threadId);
         const monitors = yield* repository
-          .listOutstanding()
+          .listOutstanding({ threadId })
           .pipe(Effect.mapError(mapPersistenceError("delete-thread")));
         yield* Effect.forEach(
-          monitors.filter((monitor) => monitor.threadId === threadId),
+          monitors,
           (monitor) =>
             Effect.gen(function* () {
               if (monitor.condition.type === "computer" && isOutstanding(monitor)) {

@@ -102,7 +102,6 @@ async function extractRawBundle(input: {
   readonly loadKoffi?: () => Promise<typeof import("koffi").default>;
   readonly destinationPath: string;
   readonly collision: AgentDesktopBundleCollision;
-  readonly allowExternalSymlinks: boolean;
   readonly signal?: AbortSignal;
 }): Promise<AgentDesktopBundleExtractResult> {
   const { archive } = input;
@@ -208,14 +207,14 @@ async function extractRawBundle(input: {
         fileCount += 1;
         logicalBytes += entry.size;
       } else {
-        if (entry.path === "." && !input.allowExternalSymlinks) {
+        if (entry.path === ".") {
           throw new AgentDesktopBundleError({
             code: "invalid-entry",
             message: "a bundle root cannot be a symlink",
             entryPath: entry.path,
           });
         }
-        if (!input.allowExternalSymlinks) validateSymlinkTarget(entry.path, entry.target);
+        validateSymlinkTarget(entry.path, entry.target);
         symlinks.push({ path: destination, target: entry.target, mtimeMs: entry.mtimeMs });
         symlinkCount += 1;
       }
@@ -388,7 +387,6 @@ export async function extractAgentDesktopBundle(
       destinationPath,
       collision,
       limit,
-      allowExternalSymlinks: !input.workspace && (input.allowExternalSymlinks ?? false),
     });
   } catch (cause) {
     if (

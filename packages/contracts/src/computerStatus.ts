@@ -3,7 +3,6 @@ import { DesktopScreenAuthorization } from "./desktopAuthorization.ts";
 import { ComputerDesktopIdentity } from "./computerDesktop.ts";
 import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 const MAX_ACTION_BATCH_ACTIONS = 32;
-const MAX_FAILURE_CAUSE_DEPTH = 4;
 const MAX_FAILURE_BACKEND_CODE_LENGTH = 128;
 const MAX_FAILURE_DETAIL_LENGTH = 2_000;
 const COMPUTER_AUTOMATION_CONTENT_HASH_PATTERN = /^sha256-bgra8-v2:[A-Za-z0-9_-]{43}$/;
@@ -105,7 +104,6 @@ export const ComputerAutomationFailureKind = Schema.Literals([
   "keep-awake-denied",
 ]);
 export type ComputerAutomationFailureKind = typeof ComputerAutomationFailureKind.Type;
-const isComputerAutomationFailureKind = Schema.is(ComputerAutomationFailureKind);
 
 export const ComputerAutomationFailureCode = Schema.Literals([
   "execution-failed",
@@ -255,19 +253,6 @@ export const ComputerAutomationLeaseStatus = Schema.Struct({
   canReturnControl: Schema.Boolean,
 });
 export type ComputerAutomationLeaseStatus = typeof ComputerAutomationLeaseStatus.Type;
-
-/** Finds a bounded, public computer-use failure in an internal error chain. */
-export function findComputerAutomationFailureKind(
-  cause: unknown,
-): ComputerAutomationFailureKind | undefined {
-  let current = cause;
-  for (let depth = 0; depth < MAX_FAILURE_CAUSE_DEPTH; depth += 1) {
-    if (typeof current !== "object" || current === null) return undefined;
-    if ("code" in current && isComputerAutomationFailureKind(current.code)) return current.code;
-    current = "cause" in current ? current.cause : undefined;
-  }
-  return undefined;
-}
 
 export const ComputerAutomationStatus = Schema.Struct({
   threadGrant: Schema.optionalKey(

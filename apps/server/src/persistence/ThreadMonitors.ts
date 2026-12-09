@@ -96,10 +96,10 @@ export class ThreadMonitorRepository extends Context.Service<
       readonly threadId: ThreadId;
       readonly includeFinished: boolean;
     }) => Effect.Effect<ReadonlyArray<ThreadMonitor>, ProjectionRepositoryError>;
-    readonly listOutstanding: () => Effect.Effect<
-      ReadonlyArray<ThreadMonitor>,
-      ProjectionRepositoryError
-    >;
+    readonly listOutstanding: (filter?: {
+      readonly threadId?: ThreadId;
+      readonly monitorId?: ThreadMonitorId;
+    }) => Effect.Effect<ReadonlyArray<ThreadMonitor>, ProjectionRepositoryError>;
   }
 >()("t3/persistence/ThreadMonitors/ThreadMonitorRepository") {}
 
@@ -322,13 +322,20 @@ const make = Effect.gen(function* () {
   });
 
   const listOutstandingRows = SqlSchema.findAll({
-    Request: Schema.Void,
+    Request: Schema.Struct({
+      threadId: Schema.NullOr(ThreadId),
+      monitorId: Schema.NullOr(ThreadMonitorId),
+    }),
     Result: ThreadMonitorRow,
-    execute: () => sql`
+    execute: ({ threadId, monitorId }) => sql`
       SELECT ${selectColumns} FROM thread_monitors
-      WHERE status IN ('active', 'triggered')
+      WHERE (
+        status IN ('active', 'triggered')
         OR (condition_type = 'process' AND json_extract(condition_json, '$.released') = 0)
         OR (condition_type = 'computer' AND json_extract(condition_json, '$.resourceState') != 'released')
+      )
+        AND (${threadId} IS NULL OR thread_id = ${threadId})
+        AND (${monitorId} IS NULL OR monitor_id = ${monitorId})
       ORDER BY COALESCE(wake_at, '9999-12-31T23:59:59.999Z') ASC, monitor_id ASC
     `,
   });
@@ -452,24 +459,25 @@ const make = Effect.gen(function* () {
       )
     `.pipe(Effect.asVoid);
 
+  const writeInitialMonitor = Effect.fnUntraced(function* (
+    monitor: ThreadMonitor,
+    afterSequence: number,
+  ) {
+    yield* upsertRow(toRow(monitor));
+    if (yield* threadMoved(monitor.threadId)) {
+      yield* sql`DELETE FROM thread_monitors WHERE monitor_id = ${monitor.id}`;
+      return false;
+    }
+    yield* retainAcceptedStops(monitor, afterSequence);
+    return true;
+  });
+
   return ThreadMonitorRepository.of({
     upsert: Effect.fn("ThreadMonitorRepository.upsert")(
-      (monitor, initialCreation) => {
-        const write = upsertRow(toRow(monitor));
-        return initialCreation === undefined
-          ? write.pipe(Effect.as(true))
-          : sql.withTransaction(
-              Effect.gen(function* () {
-                yield* write;
-                if (yield* threadMoved(monitor.threadId)) {
-                  yield* sql`DELETE FROM thread_monitors WHERE monitor_id = ${monitor.id}`;
-                  return false;
-                }
-                yield* retainAcceptedStops(monitor, initialCreation.afterSequence);
-                return true;
-              }),
-            );
-      },
+      (monitor, initialCreation) =>
+        initialCreation === undefined
+          ? upsertRow(toRow(monitor)).pipe(Effect.as(true))
+          : sql.withTransaction(writeInitialMonitor(monitor, initialCreation.afterSequence)),
       Effect.mapError(toPersistenceSqlError("ThreadMonitorRepository.upsert:query")),
     ),
     tryAdvanceRun: Effect.fn("ThreadMonitorRepository.tryAdvanceRun")(
@@ -557,9 +565,12 @@ const make = Effect.gen(function* () {
         (rows) => rows.map(fromRow),
       ),
     ),
-    listOutstanding: Effect.fn("ThreadMonitorRepository.listOutstanding")(() =>
+    listOutstanding: Effect.fn("ThreadMonitorRepository.listOutstanding")((filter) =>
       decodeQueryResult(
-        listOutstandingRows(undefined),
+        listOutstandingRows({
+          threadId: filter?.threadId ?? null,
+          monitorId: filter?.monitorId ?? null,
+        }),
         "ThreadMonitorRepository.listOutstanding:query",
         (rows) => rows.map(fromRow),
       ),
@@ -630,13 +641,10 @@ const make = Effect.gen(function* () {
       (input) =>
         sql.withTransaction(
           Effect.gen(function* () {
-            yield* upsertRow(toRow(input.monitor));
             if (input.afterSequence !== undefined) {
-              if (yield* threadMoved(input.monitor.threadId)) {
-                yield* sql`DELETE FROM thread_monitors WHERE monitor_id = ${input.monitor.id}`;
-                return false;
-              }
-              yield* retainAcceptedStops(input.monitor, input.afterSequence);
+              if (!(yield* writeInitialMonitor(input.monitor, input.afterSequence))) return false;
+            } else {
+              yield* upsertRow(toRow(input.monitor));
             }
             yield* putComputerEvidence(input.monitor.id, input);
             return true;
