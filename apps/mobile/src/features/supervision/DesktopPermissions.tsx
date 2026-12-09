@@ -24,7 +24,10 @@ import {
   useUserRequest,
 } from "./desktopRequests";
 
-import { grantRequest, type GrantChange } from "./desktopGrantRequest";
+import {
+  buildDesktopGrantRequest,
+  type DesktopGrantChange,
+} from "@t3tools/client-runtime/computer/grantRequest";
 import { useDeadlinePassed } from "../../lib/clock";
 type Authority = DesktopScreenAuthorization | DesktopExecutionAccess;
 
@@ -84,9 +87,9 @@ export function DesktopPermissions({
   const [edit, setEdit] = useState<GrantEditorState | null>(null);
   const [remove, setRemove] = useState<DesktopCapabilityGrant | null>(null);
   const action = useDesktopAction();
-  const apply = (change: GrantChange) =>
+  const apply = (change: DesktopGrantChange) =>
     void action.run(async () => {
-      const { request, threadId } = grantRequest(target, execution, change);
+      const { request, threadId } = buildDesktopGrantRequest(target, execution, change);
       await invoke(request, threadId);
       setEdit(null);
       setRemove(null);

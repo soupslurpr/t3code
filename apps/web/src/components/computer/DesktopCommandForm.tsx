@@ -12,7 +12,7 @@ import { randomUUID } from "~/lib/utils";
 import { Input } from "../ui/input";
 import { Textarea } from "../ui/textarea";
 import { DesktopError, GuardedAction } from "./DesktopControls";
-import { executionAccess } from "./DesktopPermissions";
+import { executionAccessRequest } from "@t3tools/client-runtime/computer/grantRequest";
 import { type DesktopClient, useDesktopRead } from "./desktopClient";
 
 const decodeExecutionResult = Schema.decodeUnknownSync(UserDesktopExecutionResult);
@@ -29,7 +29,7 @@ export function DesktopCommandForm({
   const gt = useGT();
   const access = useDesktopRead(
     client,
-    executionAccess(desktop, { action: "status" }),
+    executionAccessRequest(desktop, { action: "status" }),
     DesktopExecutionAccess,
     6000,
   );

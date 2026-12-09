@@ -1,23 +1,23 @@
-import type { createDesktopViewer } from "@t3tools/client-runtime/computer/viewer";
-import type {
-  ComputerAutomationAction,
-  ComputerAutomationFrame,
-  ComputerAutomationSnapshot,
-} from "@t3tools/contracts";
+import {
+  containedViewerPoint,
+  type ViewerFrame,
+  type ViewerPoint,
+  type createDesktopViewer,
+} from "@t3tools/client-runtime/computer/viewer";
+import type { ComputerAutomationAction, ComputerAutomationFrame } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Image, Pressable, StyleSheet, View, type GestureResponderEvent } from "react-native";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { mobileDesktopFramePoint, type MobileDesktopPoint } from "./desktopFrame";
 
 export function DesktopInput({
-  snapshot,
+  frame,
   control,
   viewer,
   onError,
 }: {
-  snapshot: ComputerAutomationSnapshot | null;
+  frame: ViewerFrame | null;
   control: boolean;
   viewer: ReturnType<typeof createDesktopViewer>;
   onError: (cause: unknown) => void;
@@ -27,8 +27,8 @@ export function DesktopInput({
   const [surface, setSurface] = useState({ width: 0, height: 0 });
   const touchStart = useRef<{
     frame: ComputerAutomationFrame;
-    point: MobileDesktopPoint;
-    touch: MobileDesktopPoint;
+    point: ViewerPoint;
+    touch: ViewerPoint;
   } | null>(null);
   const report = useEffectEvent(onError);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Release held desktop keys when the host revokes this viewer's control.
@@ -39,7 +39,6 @@ export function DesktopInput({
       void viewer.blur().catch(report);
     };
   }, [control, viewer]);
-  const image = snapshot?.screenshot;
   const touch = (event: GestureResponderEvent) => ({
     x: event.nativeEvent.locationX,
     y: event.nativeEvent.locationY,
@@ -49,24 +48,26 @@ export function DesktopInput({
     <View className="gap-2">
       <View
         className="w-full overflow-hidden rounded-xl bg-black"
-        style={{ aspectRatio: image ? image.width / image.height : 16 / 9 }}
+        style={{ aspectRatio: frame ? frame.width / frame.height : 16 / 9 }}
         onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
           setSurface({ width, height });
         }}
-        onStartShouldSetResponder={() => control && image?.state === "image"}
+        onStartShouldSetResponder={() => control && frame !== null}
         onResponderGrant={(event) => {
-          const frame = snapshot?.frame;
+          const currentFrame = frame?.frame;
           const location = touch(event);
-          const point = frame && mobileDesktopFramePoint({ frame, surface, touch: location });
-          touchStart.current = frame && point ? { frame, point, touch: location } : null;
+          const point =
+            currentFrame && containedViewerPoint({ frame: currentFrame, surface, touch: location });
+          touchStart.current =
+            currentFrame && point ? { frame: currentFrame, point, touch: location } : null;
         }}
         onResponderRelease={(event) => {
           const start = touchStart.current;
           touchStart.current = null;
           if (!start || !control) return;
           const endTouch = touch(event);
-          const end = mobileDesktopFramePoint({ frame: start.frame, surface, touch: endTouch });
+          const end = containedViewerPoint({ frame: start.frame, surface, touch: endTouch });
           if (!end) return;
           void act(
             Math.hypot(endTouch.x - start.touch.x, endTouch.y - start.touch.y) < 8
@@ -86,10 +87,10 @@ export function DesktopInput({
           void viewer.blur().catch(onError);
         }}
       >
-        {image?.state === "image" && (
+        {frame && (
           <Image
             pointerEvents="none"
-            source={{ uri: `data:${image.mimeType};base64,${image.data}` }}
+            source={{ uri: frame.src }}
             style={StyleSheet.absoluteFill}
             resizeMode="contain"
             accessibilityLabel={gt`Live screen`}

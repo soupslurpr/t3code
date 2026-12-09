@@ -1,3 +1,8 @@
+import {
+  buildDesktopGrantRequest,
+  executionAccessRequest,
+  screenPermissionRequest,
+} from "@t3tools/client-runtime/computer/grantRequest";
 import { Checkbox } from "../ui/checkbox";
 import { useDesktopLabels } from "./desktopLabels";
 import {
@@ -5,10 +10,7 @@ import {
   DesktopScreenAuthorization,
   type DesktopCapabilityGrant,
   type DesktopGrantLifetime,
-  type DesktopGrantPolicy,
   type DesktopGrantScope,
-  type DesktopScreenPermissionRequest,
-  type UserDesktopExecutionAccessInput,
   type UserDesktopHumanRequest,
   type UserDesktopTarget,
 } from "@t3tools/contracts";
@@ -23,43 +25,6 @@ import { useDesktopRead, type DesktopClient } from "./desktopClient";
 type Capability = DesktopCapabilityGrant["capability"];
 type Client = DesktopClient<UserDesktopHumanRequest>;
 const screenSchema = Schema.NullOr(DesktopScreenAuthorization);
-
-export function executionAccess(
-  desktop: UserDesktopTarget,
-  input: Omit<UserDesktopExecutionAccessInput, "desktop">,
-): UserDesktopHumanRequest {
-  return {
-    operation: "execution",
-    input: { operation: "access", desktop, input: { ...input, desktop } },
-  };
-}
-
-function policyRequest(
-  desktop: UserDesktopTarget,
-  capability: Capability,
-  policy: DesktopGrantPolicy,
-  grant?: DesktopCapabilityGrant,
-): UserDesktopHumanRequest {
-  const action = grant ? "edit" : "request";
-  const localPrompt = policy.scope === "desktop" || grant?.scope === "desktop";
-  return capability === "execution"
-    ? executionAccess(desktop, {
-        action,
-        ...policy,
-        deadline: policy.deadline ?? undefined,
-        localPrompt,
-        ...(grant ? { grantId: grant.grantId, revision: grant.revision } : {}),
-      })
-    : {
-        operation: "screen-permission",
-        desktopId: desktop.desktopId,
-        action,
-        capability,
-        policy,
-        localPrompt,
-        ...(grant ? { permission: { grantId: grant.grantId, revision: grant.revision } } : {}),
-      };
-}
 
 function GrantForm({
   client,
@@ -155,7 +120,13 @@ function GrantForm({
       </label>
       <GuardedAction
         client={client}
-        request={policyRequest(desktop, capability, policy, initial)}
+        request={
+          buildDesktopGrantRequest(
+            { desktopId: desktop.desktopId, threadId: client.threadId },
+            capability === "execution",
+            { action: "save", capability, policy, ...(initial ? { grant: initial } : {}) },
+          ).request
+        }
         onSuccess={onSave}
         disabled={
           (lifetime === "until-time" || deadline !== "") && !(time > Date.parse(nowMinute + "Z"))
@@ -179,20 +150,19 @@ export function DesktopPermissions({
   const gt = useGT();
   const label = useDesktopLabels();
   const [edit, setEdit] = useState<string | null>(null);
-  const screen = (input: DesktopScreenPermissionRequest): UserDesktopHumanRequest => ({
-    operation: "screen-permission",
-    desktopId: desktop.desktopId,
-    ...input,
-  });
   const screens = useDesktopRead(
     client,
-    capabilities.some((cap) => cap !== "execution") ? screen({ action: "status" }) : null,
+    capabilities.some((cap) => cap !== "execution")
+      ? screenPermissionRequest(desktop.desktopId, { action: "status" })
+      : null,
     screenSchema,
     6000,
   );
   const commands = useDesktopRead(
     client,
-    capabilities.includes("execution") ? executionAccess(desktop, { action: "status" }) : null,
+    capabilities.includes("execution")
+      ? executionAccessRequest(desktop, { action: "status" })
+      : null,
     DesktopExecutionAccess,
     6000,
   );
@@ -252,18 +222,11 @@ export function DesktopPermissions({
               destructive
               onSuccess={refresh}
               request={
-                g.capability === "execution"
-                  ? executionAccess(desktop, {
-                      action: "revoke",
-                      grantId: g.grantId,
-                      revision: g.revision,
-                      localPrompt: g.scope === "desktop",
-                    })
-                  : screen({
-                      action: "remove",
-                      permission: { grantId: g.grantId, revision: g.revision },
-                      localPrompt: g.scope === "desktop",
-                    })
+                buildDesktopGrantRequest(
+                  { desktopId: desktop.desktopId, threadId: client.threadId },
+                  g.capability === "execution",
+                  { action: "remove", grant: g },
+                ).request
               }
             >
               {gt`Revoke`}
@@ -313,9 +276,11 @@ export function DesktopPermissions({
                   client={client}
                   onSuccess={refresh}
                   request={
-                    p.capability === "execution"
-                      ? executionAccess(desktop, { action, requestId: p.requestId })
-                      : screen({ action, requestId: p.requestId, policy: p.proposedPolicy })
+                    buildDesktopGrantRequest(
+                      { desktopId: desktop.desktopId, threadId: client.threadId },
+                      p.capability === "execution",
+                      { action, pending: p },
+                    ).request
                   }
                 >
                   {action === "approve" ? gt`Approve` : gt`Deny`}
