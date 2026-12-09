@@ -53,7 +53,7 @@ const CODEX_CLI_ACCESS_PROGRAMS = {
 } as const;
 // Plugins/apps add MCP servers; use trailing config overrides because --disable loses to user -c flags.
 // Codex also reads the legacy connectors key for apps.
-const CODEX_NO_PLUGIN_ARGS = [
+export const CODEX_NO_PLUGIN_ARGS = [
   "--config",
   "features.connectors=false",
   "--config",
@@ -64,15 +64,15 @@ const CODEX_NO_PLUGIN_ARGS = [
 const CodexMcpServers = Schema.fromJsonString(
   Schema.Array(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
 );
-const decodeCodexMcpServers = Schema.decodeEffect(CodexMcpServers);
+export const decodeCodexMcpServers = Schema.decodeEffect(CodexMcpServers);
 
 // mcp_servers={} merges instead of replacing; disable named entries and quote dotted names.
-const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
+export const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
   names.length === 0
     ? null
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
 // Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
-const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
+export const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
   names.flatMap((name) =>
     name.includes(".") || name.includes("=")
       ? []

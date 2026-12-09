@@ -19,6 +19,15 @@ import { PromptCacheTiming } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
+declare module "effect/Schema" {
+  namespace Annotations {
+    interface Annotations {
+      /** On an optional tool parameter: `null` means something other than omitting it, so advertise it. */
+      readonly advertiseNull?: boolean | undefined;
+    }
+  }
+}
+
 export const MonitorLabel = TrimmedNonEmptyString.check(Schema.isMaxLength(500));
 export const MonitorResultSummary = TrimmedNonEmptyString.check(Schema.isMaxLength(2_000));
 export const ComputerWatchCriterion = TrimmedNonEmptyString.check(Schema.isMaxLength(8_000));
@@ -271,17 +280,21 @@ export type ThreadMonitorComputerBaselineObservationInput =
   typeof ThreadMonitorComputerBaselineObservationInput.Type;
 
 export const ThreadMonitorComputerReviewPolicyInput = Schema.Struct({
-  afterEvaluations: Schema.optional(Schema.NullOr(PositiveInt)).annotate({
-    description:
-      "Ask the controller to review after this many evaluations in the revision. Model watches default to 12; null disables this checkpoint.",
-  }),
+  afterEvaluations: Schema.optional(Schema.NullOr(PositiveInt))
+    .annotate({
+      description:
+        "Ask the controller to review after this many evaluations in the revision. Model watches default to 12; null disables this checkpoint.",
+    })
+    .annotateKey({ advertiseNull: true }),
   consecutiveUncertain: Schema.optional(Schema.NullOr(PositiveInt)).annotate({
     description: "Ask for review after this many consecutive uncertain verdicts.",
   }),
-  consecutiveFailures: Schema.optional(Schema.NullOr(PositiveInt)).annotate({
-    description:
-      "Ask for review after this many consecutive capture or evaluator failures. Defaults to 3; null disables the automatic health review.",
-  }),
+  consecutiveFailures: Schema.optional(Schema.NullOr(PositiveInt))
+    .annotate({
+      description:
+        "Ask for review after this many consecutive capture or evaluator failures. Defaults to 3; null disables the automatic health review.",
+    })
+    .annotateKey({ advertiseNull: true }),
   at: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
     description: "Optional wall-clock time for a controller review.",
   }),
@@ -321,10 +334,12 @@ export const ThreadMonitorComputerStartInput = Schema.Struct({
       evaluateOnlyAfterChange: Schema.optional(Schema.Boolean),
     }),
   ),
-  review: Schema.optional(Schema.NullOr(ThreadMonitorComputerReviewPolicyInput)).annotate({
-    description:
-      "Model watches default to review after 12 evaluations. Every watch also defaults to health review after three failures. Review pauses model calls until acknowledged; null disables all review checkpoints.",
-  }),
+  review: Schema.optional(Schema.NullOr(ThreadMonitorComputerReviewPolicyInput))
+    .annotate({
+      description:
+        "Model watches default to review after 12 evaluations. Every watch also defaults to health review after three failures. Review pauses model calls until acknowledged; null disables all review checkpoints.",
+    })
+    .annotateKey({ advertiseNull: true }),
   deadlineAt: Schema.optional(IsoDateTime),
   continuation: Schema.optional(Schema.Literals(["resume-thread", "record-only"])),
 }).annotate({
@@ -352,15 +367,19 @@ export const ThreadMonitorComputerUpdateInput = Schema.Struct({
   sampling: Schema.optional(
     Schema.Struct({
       intervalMs: Schema.optional(ComputerWatchIntervalMs),
-      minEvaluationIntervalMs: Schema.optional(Schema.NullOr(ComputerWatchIntervalMs)),
+      minEvaluationIntervalMs: Schema.optional(Schema.NullOr(ComputerWatchIntervalMs)).annotateKey({
+        advertiseNull: true,
+      }),
       evaluateOnlyAfterChange: Schema.optional(Schema.Boolean),
     }),
   ),
-  review: Schema.optional(Schema.NullOr(ThreadMonitorComputerReviewPolicyInput)).annotate({
-    description:
-      "Replacement review policy. Null disables all reviews; consecutiveFailures:null disables only the automatic health review.",
-  }),
-  deadlineAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  review: Schema.optional(Schema.NullOr(ThreadMonitorComputerReviewPolicyInput))
+    .annotate({
+      description:
+        "Replacement review policy. Null disables all reviews; consecutiveFailures:null disables only the automatic health review.",
+    })
+    .annotateKey({ advertiseNull: true }),
+  deadlineAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotateKey({ advertiseNull: true }),
   continuation: Schema.optional(Schema.Literals(["resume-thread", "record-only"])),
   acknowledgeReview: Schema.optional(Schema.Boolean).annotate({
     description: "Clear the delivered or pending review after the controller has inspected it.",

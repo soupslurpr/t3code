@@ -1,5 +1,5 @@
 import * as Predicate from "effect/Predicate";
-import * as SchemaAST from "effect/SchemaAST";
+import * as Schema from "effect/Schema";
 import { Tool } from "effect/ai";
 
 declare module "effect/Schema" {
@@ -101,37 +101,47 @@ const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject
   return objectMap && itemArray ? objectMap : undefined;
 };
 
-const compact = (
-  schema: Json,
-  optional: boolean,
-  keepsNull: ReadonlySet<string> = new Set(),
-  preserveOptionalNullFields?: ReadonlySet<string>,
-): Json => {
-  if (Array.isArray(schema))
-    return schema.map((item) => compact(item, false, undefined, preserveOptionalNullFields));
+const hasAdvertiseNull = (schema: Json): boolean => {
+  if (!Predicate.isObject(schema)) return false;
+  if (schema.advertiseNull === true) return true;
+  return (
+    Array.isArray(schema.allOf) &&
+    schema.allOf.some((branch) => Predicate.isObject(branch) && branch.advertiseNull === true)
+  );
+};
+
+const stripAdvertiseNullFromAllOf = (value: ReadonlyArray<Json>): Array<Json> =>
+  value.flatMap((branch) => {
+    if (!Predicate.isObject(branch) || !("advertiseNull" in branch)) return [branch];
+    const { advertiseNull: _advertiseNull, ...rest } = branch;
+    return Object.keys(rest).length === 0 ? [] : [rest];
+  });
+
+const compact = (schema: Json, optional: boolean): Json => {
+  if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
   if (!Predicate.isObject(schema)) return schema;
   const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   let result: JsonObject = {};
   for (const [key, value] of Object.entries(schema)) {
+    if (key === "advertiseNull") continue;
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
+    if (key === "allOf" && Array.isArray(value)) {
+      const cleaned = stripAdvertiseNullFromAllOf(value);
+      if (cleaned.length === 0) continue;
+      result[key] = cleaned.map((item) => compact(item, false));
+      continue;
+    }
     result[key] =
       key === "properties" && Predicate.isObject(value)
         ? Object.fromEntries(
             Object.entries(value).map(([name, property]) => [
               name,
-              compact(
-                property,
-                !required.has(name) &&
-                  !keepsNull.has(name) &&
-                  preserveOptionalNullFields?.has(name) !== true,
-                undefined,
-                preserveOptionalNullFields,
-              ),
+              compact(property, !required.has(name) && !hasAdvertiseNull(property)),
             ]),
           )
-        : compact(value, false, undefined, preserveOptionalNullFields);
+        : compact(value, false);
   }
   if (Array.isArray(result.anyOf)) {
     const branches = result.anyOf
@@ -157,28 +167,20 @@ const compact = (
   return result;
 };
 
+const rawToolJsonSchema = (tool: Tool.Any): Json => {
+  if (Tool.isDynamic(tool) && tool.jsonSchema !== undefined) return tool.jsonSchema;
+  const document = Schema.toJsonSchemaDocument(tool.parametersSchema, {
+    includeAnnotationKey: (key) => key === "advertiseNull",
+  });
+  return Object.keys(document.definitions).length > 0
+    ? { ...document.schema, $defs: document.definitions }
+    : document.schema;
+};
+
 /**
  * The input schema T3 advertises for a tool, without JSON noise every thread pays for. Optional
- * properties lose their `null` branch unless annotated `advertiseNull` or listed in
- * `preserveOptionalNullFields`. Tagged unions become one object, array-or-object maps the object
- * map. Decoding still uses the full schema.
+ * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
+ * object, array-or-object maps the object map. Decoding still uses the full schema.
  */
-export const advertisedJsonSchema = (
-  tool: Tool.Any,
-  options?: { readonly preserveOptionalNullFields?: ReadonlySet<string> },
-) => {
-  const parameters = tool.parametersSchema.ast;
-  const keepsNull = new Set(
-    SchemaAST.isObjects(parameters)
-      ? parameters.propertySignatures
-          .filter((property) => property.type.context?.annotations?.advertiseNull === true)
-          .map((property) => String(property.name))
-      : [],
-  );
-  return compact(
-    Tool.getJsonSchema(tool),
-    false,
-    keepsNull,
-    options?.preserveOptionalNullFields,
-  ) as ReturnType<typeof Tool.getJsonSchema>;
-};
+export const advertisedJsonSchema = (tool: Tool.Any) =>
+  compact(rawToolJsonSchema(tool), false) as ReturnType<typeof Tool.getJsonSchema>;

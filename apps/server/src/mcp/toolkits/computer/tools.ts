@@ -65,6 +65,12 @@ const safeComputerTool = <T extends Tool.Any>(tool: T): T =>
 const readonlyComputerTool = <T extends Tool.Any>(tool: T): T =>
   safeComputerTool(tool).annotate(Tool.Readonly, true).annotate(Tool.Idempotent, true) as T;
 
+const computerToolFailure = Schema.Union([
+  ComputerHostError,
+  McpCapabilityUnavailableError,
+  OrchestratorMcpFailure,
+]);
+
 const UserDesktopListTool = readonlyComputerTool(
   Tool.make("user_desktop_list", {
     description:
@@ -87,11 +93,7 @@ const ComputerStatusTool = readonlyComputerTool(
       "Check the selected desktop, effective view and control thread grants, OS permission, availability, and active lease. Status does not prompt.",
     parameters: ComputerAutomationTargetInput,
     success: ComputerAutomationStatus,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Get computer-control status"),
 );
@@ -102,11 +104,7 @@ const ComputerRequestAvailabilityTool = safeComputerTool(
       "Keep the selected User desktop available across lock and idle without opening a screen session.",
     parameters: ComputerAutomationAvailabilityInput,
     success: ComputerAutomationStatus,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   })
     .annotate(Tool.Title, "Keep user desktop available")
@@ -119,11 +117,7 @@ const ComputerReleaseAvailabilityTool = safeComputerTool(
       "Release this caller’s availability request and allow the User desktop to idle again.",
     parameters: ComputerAutomationAvailabilityInput,
     success: ComputerAutomationStatus,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   })
     .annotate(Tool.Title, "Allow user desktop locking")
@@ -136,11 +130,7 @@ const ComputerRequestViewTool = safeComputerTool(
       "Request permission to view the selected desktop. For a User desktop, acquireLease:false prepares thread permission and availability without opening a view or capturing a screenshot.",
     parameters: ComputerAutomationAccessInput,
     success: ComputerAutomationObservation,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   })
     .annotate(Tool.Title, "Request view-only computer access")
@@ -153,11 +143,7 @@ const ComputerRequestControlTool = safeComputerTool(
       "Request permission to view and control the selected desktop. For a User desktop, acquireLease:false prepares thread permission and availability without acquiring control or capturing a screenshot.",
     parameters: ComputerAutomationAccessInput,
     success: ComputerAutomationObservation,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   })
     .annotate(Tool.Title, "Request computer control")
@@ -170,11 +156,7 @@ const ComputerSnapshotTool = readonlyComputerTool(
       "Capture the selected display once with optional named detail crops and semantic targets. Requires a view lease.",
     parameters: ComputerAutomationSnapshotInput,
     success: ComputerAutomationSnapshot,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Capture computer display"),
 );
@@ -185,11 +167,7 @@ const ComputerObserveSequenceTool = readonlyComputerTool(
       "Capture a bounded sequence from one desktop for motion or transient state. Requires a view lease.",
     parameters: ComputerAutomationObserveSequenceInput,
     success: ComputerAutomationTemporalSequence,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Observe a desktop sequence"),
 );
@@ -200,11 +178,7 @@ const ComputerActTool = computerTool(
       "Execute an ordered action batch under the caller’s control lease and return one configurable observation.",
     parameters: ComputerAutomationActInput,
     success: ComputerAutomationObservation,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Act on computer desktop"),
 );
@@ -215,11 +189,7 @@ const ComputerReleaseTool = safeComputerTool(
       "Release this caller’s view and control leases and any held input on the selected desktop.",
     parameters: ComputerAutomationTargetInput,
     success: ComputerAutomationStatus,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   })
     .annotate(Tool.Title, "Release computer control")
@@ -231,11 +201,7 @@ const ComputerForgetControlTool = safeComputerTool(
     description: "Forget this caller’s saved screen authorization and release its active access.",
     parameters: ComputerAutomationTargetInput,
     success: Schema.Null,
-    failure: Schema.Union([
-      ComputerHostError,
-      McpCapabilityUnavailableError,
-      OrchestratorMcpFailure,
-    ]),
+    failure: computerToolFailure,
     dependencies,
   })
     .annotate(Tool.Title, "Forget computer access")

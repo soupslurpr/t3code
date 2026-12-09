@@ -1,20 +1,4 @@
-import {
-  ThreadWorktreeRemoveInput,
-  ThreadWorktreeDetachInput,
-  ThreadWorktreeRemoveResult,
-  ThreadWorktreeDetachResult,
-  ThreadWorktreeError,
-} from "./threadWorktree.ts";
-import {
-  ComputerHostRegistration,
-  ComputerHostEvent,
-  ComputerHostFocus,
-  ComputerHostError,
-} from "./computerHost.ts";
-import { UserDesktopHumanInvokeInput } from "./computerHuman.ts";
-import { AgentDesktopHumanInvokeInput } from "./agentDesktopHuman.ts";
-import { PreviewAutomationResponse } from "./previewAutomation.ts";
-import { UserDesktopManagementError, UserDesktopInventoryError } from "./userDesktop.ts";
+import { FORK_WS_METHODS, ForkWsRpcs } from "./forkRpc.ts";
 import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
@@ -75,18 +59,9 @@ import {
   NonNegativeInt,
   ProjectId,
   ThreadId,
-  ThreadMonitorId,
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./baseSchemas.ts";
-import {
-  ThreadMonitorError,
-  ThreadMonitorSummaryList,
-  ThreadMonitorComputerInspectInput,
-  ThreadMonitorComputerInspection,
-  ThreadMonitorComputerUpdateInput,
-  ThreadMonitorComputerRevisionResult,
-} from "./threadMonitor.ts";
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
@@ -608,8 +583,6 @@ export const WS_METHODS = {
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsListRefs: "vcs.listRefs",
   vcsCreateWorktree: "vcs.createWorktree",
-  threadWorktreeRemove: "threadWorktree.remove",
-  threadWorktreeDetach: "threadWorktree.detach",
   vcsRemoveWorktree: "vcs.removeWorktree",
   vcsCreateRef: "vcs.createRef",
   vcsSwitchRef: "vcs.switchRef",
@@ -635,11 +608,6 @@ export const WS_METHODS = {
   previewResize: "preview.resize",
   previewAdjust: "preview.adjust",
   previewClose: "preview.close",
-  previewAutomationConnect: "previewAutomation.connect",
-  previewAutomationRespond: "previewAutomation.respond",
-  previewAutomationFocusHost: "previewAutomation.focusHost",
-  userDesktopHumanInvoke: "userDesktop.humanInvoke",
-  agentDesktopHumanInvoke: "agentDesktop.humanInvoke",
   previewList: "preview.list",
   previewClearProfile: "preview.clearProfile",
   previewReportProfiles: "preview.reportProfiles",
@@ -740,10 +708,7 @@ export const WS_METHODS = {
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
 
-  threadMonitorsSubscribe: "threadMonitors.subscribe",
-  threadMonitorsCancel: "threadMonitors.cancel",
-  threadMonitorsInspectWatch: "threadMonitors.inspectWatch",
-  threadMonitorsUpdateWatch: "threadMonitors.updateWatch",
+  ...FORK_WS_METHODS,
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2137,17 +2102,6 @@ const WsVcsCreateWorktreeRpc = Rpc.make(WS_METHODS.vcsCreateWorktree, {
   error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
 });
 
-const WsThreadWorktreeRemoveRpc = Rpc.make(WS_METHODS.threadWorktreeRemove, {
-  payload: ThreadWorktreeRemoveInput,
-  success: ThreadWorktreeRemoveResult,
-  error: Schema.Union([ThreadWorktreeError, EnvironmentAuthorizationError]),
-});
-const WsThreadWorktreeDetachRpc = Rpc.make(WS_METHODS.threadWorktreeDetach, {
-  payload: ThreadWorktreeDetachInput,
-  success: ThreadWorktreeDetachResult,
-  error: Schema.Union([ThreadWorktreeError, EnvironmentAuthorizationError]),
-});
-
 const WsVcsRemoveWorktreeRpc = Rpc.make(WS_METHODS.vcsRemoveWorktree, {
   payload: VcsRemoveWorktreeInput,
   error: Schema.Union([GitCommandError, EnvironmentAuthorizationError]),
@@ -2249,37 +2203,6 @@ const WsPreviewAdjustRpc = Rpc.make(WS_METHODS.previewAdjust, {
 const WsPreviewCloseRpc = Rpc.make(WS_METHODS.previewClose, {
   payload: PreviewCloseInput,
   error: Schema.Union([PreviewError, EnvironmentAuthorizationError]),
-});
-
-const WsComputerHostConnectRpc = Rpc.make(WS_METHODS.previewAutomationConnect, {
-  payload: ComputerHostRegistration,
-  success: ComputerHostEvent,
-  error: EnvironmentAuthorizationError,
-  stream: true,
-});
-const WsComputerHostRespondRpc = Rpc.make(WS_METHODS.previewAutomationRespond, {
-  payload: PreviewAutomationResponse,
-  error: EnvironmentAuthorizationError,
-});
-const WsComputerHostFocusRpc = Rpc.make(WS_METHODS.previewAutomationFocusHost, {
-  payload: ComputerHostFocus,
-  error: EnvironmentAuthorizationError,
-});
-const WsUserDesktopHumanInvokeRpc = Rpc.make(WS_METHODS.userDesktopHumanInvoke, {
-  payload: UserDesktopHumanInvokeInput,
-  success: Schema.Unknown,
-  error: Schema.Union([
-    ComputerHostError,
-    UserDesktopInventoryError,
-    UserDesktopManagementError,
-    EnvironmentAuthorizationError,
-  ]),
-});
-
-const WsAgentDesktopHumanInvokeRpc = Rpc.make(WS_METHODS.agentDesktopHumanInvoke, {
-  payload: AgentDesktopHumanInvokeInput,
-  success: Schema.Unknown,
-  error: Schema.Union([ComputerHostError, EnvironmentAuthorizationError]),
 });
 
 const WsPreviewListRpc = Rpc.make(WS_METHODS.previewList, {
@@ -2692,31 +2615,6 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
-const WsThreadMonitorsSubscribeRpc = Rpc.make(WS_METHODS.threadMonitorsSubscribe, {
-  payload: Schema.Struct({ threadId: ThreadId }),
-  success: ThreadMonitorSummaryList,
-  error: Schema.Union([ThreadMonitorError, EnvironmentAuthorizationError]),
-  stream: true,
-});
-
-const WsThreadMonitorsCancelRpc = Rpc.make(WS_METHODS.threadMonitorsCancel, {
-  payload: Schema.Struct({ threadId: ThreadId, monitorId: ThreadMonitorId }),
-  success: Schema.Void,
-  error: Schema.Union([ThreadMonitorError, EnvironmentAuthorizationError]),
-});
-
-const WsThreadMonitorsInspectWatchRpc = Rpc.make(WS_METHODS.threadMonitorsInspectWatch, {
-  payload: Schema.Struct({ threadId: ThreadId, inspect: ThreadMonitorComputerInspectInput }),
-  success: ThreadMonitorComputerInspection,
-  error: Schema.Union([ThreadMonitorError, EnvironmentAuthorizationError]),
-});
-
-const WsThreadMonitorsUpdateWatchRpc = Rpc.make(WS_METHODS.threadMonitorsUpdateWatch, {
-  payload: Schema.Struct({ threadId: ThreadId, update: ThreadMonitorComputerUpdateInput }),
-  success: ThreadMonitorComputerRevisionResult,
-  error: Schema.Union([ThreadMonitorError, EnvironmentAuthorizationError]),
-});
-
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2920,10 +2818,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsAgentFeedbackAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
-  WsThreadMonitorsSubscribeRpc,
-  WsThreadMonitorsCancelRpc,
-  WsThreadMonitorsInspectWatchRpc,
-  WsThreadMonitorsUpdateWatchRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
@@ -3025,8 +2919,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsGitPreparePullRequestThreadRpc,
   WsVcsListRefsRpc,
   WsVcsCreateWorktreeRpc,
-  WsThreadWorktreeRemoveRpc,
-  WsThreadWorktreeDetachRpc,
   WsVcsRemoveWorktreeRpc,
   WsVcsCreateRefRpc,
   WsVcsSwitchRefRpc,
@@ -3046,11 +2938,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsPreviewResizeRpc,
   WsPreviewAdjustRpc,
   WsPreviewCloseRpc,
-  WsComputerHostConnectRpc,
-  WsComputerHostRespondRpc,
-  WsComputerHostFocusRpc,
-  WsUserDesktopHumanInvokeRpc,
-  WsAgentDesktopHumanInvokeRpc,
   WsPreviewListRpc,
   WsPreviewClearProfileRpc,
   WsPreviewReportProfilesRpc,
@@ -3097,4 +2984,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+  ...ForkWsRpcs,
 ).middleware(RpcScopeAuthorization);
