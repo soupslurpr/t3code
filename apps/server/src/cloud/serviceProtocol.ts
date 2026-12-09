@@ -50,6 +50,8 @@ const unescapeXmlText = (value: string): string | undefined => {
           codePoint <= 0 ||
           codePoint > 0x10ffff ||
           (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
+          codePoint === 0xfffe ||
+          codePoint === 0xffff ||
           (codePoint < 0x20 && codePoint !== 0x09 && codePoint !== 0x0a && codePoint !== 0x0d)
         ) {
           invalid = true;

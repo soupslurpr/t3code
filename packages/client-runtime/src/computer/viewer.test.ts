@@ -251,3 +251,27 @@ it("allows an immediate reopen directly from the catch of a failed close", async
   expect((caught as Error).message).toBe("Lease release failed");
   expect(next.open).toHaveBeenCalledExactlyOnceWith("view");
 });
+
+it("propagates an earlier failed release when a pending viewer is superseded, then allows immediate retry", async () => {
+  const slot = createViewerSlot();
+  const firstRelease = Promise.withResolvers<void>();
+  const first = { open: vi.fn(async () => {}), close: vi.fn(() => firstRelease.promise) };
+  const middle = { open: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+  const last = { open: vi.fn(async () => {}), close: vi.fn(async () => {}) };
+
+  await slot.open(first, "control");
+  const waitingMiddle = slot.open(middle, "view");
+  const waitingLast = slot.open(last, "control");
+  firstRelease.reject(new Error("First lease release failed"));
+
+  await expect(waitingMiddle).rejects.toThrow("First lease release failed");
+  let lastError: unknown;
+  await waitingLast.catch((error) => {
+    lastError = error;
+    return slot.open(last, "control");
+  });
+  expect(lastError).toBeInstanceOf(Error);
+  expect((lastError as Error).message).toBe("First lease release failed");
+  expect(middle.open).not.toHaveBeenCalled();
+  expect(last.open).toHaveBeenCalledExactlyOnceWith("control");
+});
