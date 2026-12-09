@@ -44,6 +44,7 @@ import {
   decodeServiceUnit,
   disabledServiceTask,
   encodeServiceTask,
+  serviceTaskActionOf,
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf as bootServiceBaseDirOf,
   serviceUnitEnvironmentValueOf,
@@ -1041,11 +1042,6 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
           : Option.none(),
       ),
     );
-  const windowsTaskActionOf = (contents: string): string | undefined => {
-    const command = /<Command>([^<]*)<\/Command>/.exec(contents)?.[1];
-    const args = /<Arguments>([^<]*)<\/Arguments>/.exec(contents)?.[1];
-    return command === undefined || args === undefined ? undefined : `${command}\0${args}`;
-  };
   // Ending the task closes the launcher's console, which the launcher takes as its SIGTERM.
   // Task Scheduler then reports the task stopped at once, so the lock says when it really is.
   const stopWindowsLauncher = Effect.gen(function* () {
@@ -1141,9 +1137,13 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
             contents.includes("<!--") ||
             contents.includes("<![CDATA[") ||
             contents.includes("<!ENTITY") ||
-            contents.match(/<Arguments>/g)?.length !== 1 ||
-            contents.match(/--base-dir/g)?.length !== 1
+            contents.match(/<Command>/g)?.length !== 1 ||
+            contents.match(/<Arguments>/g)?.length !== 1
           ) {
+            return undefined;
+          }
+          const action = serviceTaskActionOf(contents);
+          if (action === undefined || action.arguments.match(/--base-dir/g)?.length !== 1) {
             return undefined;
           }
           return bootServiceBaseDirOf(contents);
@@ -1898,13 +1898,18 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       manager.kind !== "schtasks" ||
       (Option.isSome(registered) &&
         (() => {
+          const registeredAction = serviceTaskActionOf(registered.value);
+          const expectedAction = serviceTaskActionOf(expectedUnit);
+          if (registeredAction === undefined || expectedAction === undefined) return false;
           const regBaseDir = bootServiceBaseDirOf(registered.value);
-          const normalizedRegistered =
+          const normalizedArgs =
             regBaseDir !== undefined && otherBaseDir === undefined
-              ? registered.value.replaceAll(regBaseDir, () => input.baseDir)
-              : registered.value;
-          const action = windowsTaskActionOf(normalizedRegistered);
-          return action !== undefined && action === windowsTaskActionOf(expectedUnit);
+              ? registeredAction.arguments.replaceAll(regBaseDir, () => input.baseDir)
+              : registeredAction.arguments;
+          return (
+            registeredAction.command === expectedAction.command &&
+            normalizedArgs === expectedAction.arguments
+          );
         })());
     return {
       supported: true,

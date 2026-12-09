@@ -24,6 +24,7 @@ import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
   decodeServiceUnit,
   disabledServiceTask,
+  encodeServiceTask,
   parseServiceState,
   serviceTaskIsDisabled,
   SERVICE_ENV_FILE,
@@ -420,19 +421,38 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           }),
         );
 
-        // Non-UTF-8 Task Scheduler XML must fail closed on maintenance and not misreport another home.
+        const otherHomeDir = `${home}/other-home`;
+        const otherRenderedTaskXml = BootService.renderBootServiceTask(
+          {
+            program: [`${otherHomeDir}/runtime/versions/1.2.3/t3`, "__service-launcher"],
+            baseDir: otherHomeDir,
+            logPath: `${otherHomeDir}/userdata/logs/service.log`,
+            unitPath: plan.unitPath,
+          },
+          windowsTaskOptions,
+        );
+
+        // Non-UTF-8 Task Scheduler XML must fail closed on maintenance even without a staged XML file,
+        // and must not misreport another home.
+        yield* fs.remove(plan.unitPath);
         control.task = {
-          xml: `<Task><Actions><Exec><Arguments>__service-launcher --base-dir "${home}/other-home"</Arguments></Exec></Actions></Task>`,
+          xml: otherRenderedTaskXml,
           enabled: true,
           invalidUtf8: true,
         };
         expect(
           yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(yield* service.status).toMatchObject({
+          installed: true,
+          current: false,
+        });
         expect((yield* service.status).otherBaseDir).toBeUndefined();
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(originalTaskXml));
         control.task = { xml: originalTaskXml, enabled: true };
 
-        // A matching saved XML with a running launcher registered to an older binary must not report current: true.
+        // A matching saved XML with a running launcher registered to an older binary must not report current: true,
+        // while XML with &quot;-encoded quotes in <Arguments> still matches the expected action.
         const runningLauncher = new NodeSqlite.DatabaseSync(serviceLauncherLockPath(plan.baseDir));
         runningLauncher.exec("BEGIN EXCLUSIVE");
         let runningLauncherClosed = false;
@@ -441,6 +461,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
             if (!runningLauncherClosed) runningLauncher.close();
           }),
         );
+        expect((yield* service.status).current).toBe(true);
+        const quotEncodedTaskXml = originalTaskXml.replace(
+          /<Arguments>([^<]*)<\/Arguments>/,
+          (_, args: string) => `<Arguments>${args.replaceAll('"', "&quot;")}</Arguments>`,
+        );
+        control.task = { xml: quotEncodedTaskXml, enabled: true };
         expect((yield* service.status).current).toBe(true);
         control.task = {
           xml: originalTaskXml.replaceAll("1.2.3", "1.2.2"),
@@ -461,21 +487,19 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         });
 
         // A saved XML pointing at another home cannot bypass a registered task still owned by this home.
-        const otherXml = (yield* makeService(undefined, "1.2.3", `${home}/other-home`)).status;
+        const otherXml = (yield* makeService(undefined, "1.2.3", otherHomeDir)).status;
         const otherUnitPath = (yield* otherXml).unitPath;
         expect(otherUnitPath).toBe(plan.unitPath);
-        yield* fs.writeFileString(
-          plan.unitPath,
-          `<Task><Actions><Exec><Arguments>__service-launcher --base-dir "${home}/other-home"</Arguments></Exec></Actions></Task>`,
-        );
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
         expect(
           yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
 
         // Removing the saved XML leaves uninstall able to unregister the task, after which maintenance proceeds.
         yield* fs.remove(plan.unitPath);
-        // Another home must still see the registered task as owned by `plan.baseDir` and refuse to delete it.
-        const otherHomeService = yield* makeService(undefined, "1.2.3", `${home}/other-home`);
+        // Another home must still see the registered task (even with &quot;-encoded quotes) as owned by `plan.baseDir` and refuse to delete it.
+        const otherHomeService = yield* makeService(undefined, "1.2.3", otherHomeDir);
+        control.task = { xml: quotEncodedTaskXml, enabled: true };
         expect(yield* otherHomeService.status).toMatchObject({
           installed: true,
           installedBaseDir: plan.baseDir,
@@ -487,12 +511,10 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
           "BootServiceOtherBaseDirError",
         );
         expect(commands.filter((command) => !command.includes("/Query"))).toEqual([]);
+        control.task = { xml: originalTaskXml, enabled: true };
 
         // A stale XML pointing at `other-home` must not let `other-home` delete `plan.baseDir`'s registered task.
-        yield* fs.writeFileString(
-          plan.unitPath,
-          `<Task><Actions><Exec><Arguments>__service-launcher --base-dir "${home}/other-home"</Arguments></Exec></Actions></Task>`,
-        );
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
         expect(yield* otherHomeService.status).toMatchObject({
           installed: true,
           installedBaseDir: plan.baseDir,
@@ -558,11 +580,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
       }
 
-      // Unknown XML entity references, XML 1.0 non-characters (U+FFFE/U+FFFF), and duplicate T3CODE_HOME must fail closed.
+      // Unknown XML entity references, numeric or literal XML 1.0 non-characters (U+FFFE/U+FFFF), and duplicate T3CODE_HOME must fail closed.
       for (const badPath of [
         `${home}/other&unknown;/.t3`,
         `${home}/other&#xFFFE;/.t3`,
         `${home}/other&#xFFFF;/.t3`,
+        `${home}/other\uFFFE/.t3`,
+        `${home}/other\uFFFF/.t3`,
       ]) {
         yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll(apostropheHome, badPath));
         expect(

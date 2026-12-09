@@ -487,10 +487,15 @@ const serviceProtectCommand = Command.make("protect", {
           }
           if (!(yield* confirm(flags.yes, "Apply these settings?"))) return;
           yield* ServiceProtection.applyProtection(plan);
+          const isFork = forkBuildUpdateBlockReason() !== undefined;
           yield* Console.log(
             memoryController
-              ? "Protected T3 Code. Memory protection applies now; the server takes its OOM score after `t3 service restart`. Undo with `t3 service protect --undo`."
-              : "Protected T3 Code's OOM score; the server takes it after `t3 service restart`. Memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`.",
+              ? isFork
+                ? "Protected T3 Code. Memory protection applies now; restart the installed fork directly (or run `t3 service uninstall` to remove an inherited background service). Undo with `t3 service protect --undo`."
+                : "Protected T3 Code. Memory protection applies now; the server takes its OOM score after `t3 service restart`. Undo with `t3 service protect --undo`."
+              : isFork
+                ? "Protected T3 Code's OOM score; restart the installed fork directly (or run `t3 service uninstall` to remove an inherited background service). Memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`."
+                : "Protected T3 Code's OOM score; the server takes it after `t3 service restart`. Memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`.",
           );
         }).pipe(Effect.provide(ProcessRunner.layer)),
       );

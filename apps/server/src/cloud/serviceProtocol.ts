@@ -33,7 +33,21 @@ const unquoteSystemdValue = (raw: string) =>
     : raw
   ).replaceAll("%%", "%");
 
+const isValidXmlChar = (codePoint: number): boolean =>
+  Number.isSafeInteger(codePoint) &&
+  codePoint > 0 &&
+  codePoint <= 0x10ffff &&
+  !(codePoint >= 0xd800 && codePoint <= 0xdfff) &&
+  codePoint !== 0xfffe &&
+  codePoint !== 0xffff &&
+  (codePoint >= 0x20 || codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d);
+
 const unescapeXmlText = (value: string): string | undefined => {
+  for (let index = 0; index < value.length; index += 1) {
+    const codePoint = value.codePointAt(index);
+    if (codePoint === undefined || !isValidXmlChar(codePoint)) return undefined;
+    if (codePoint > 0xffff) index += 1;
+  }
   let invalid = false;
   const decoded = value.replace(
     /&(?:(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);)?/g,
@@ -45,15 +59,7 @@ const unescapeXmlText = (value: string): string | undefined => {
       if (ref.startsWith("#")) {
         const hex = ref.startsWith("#x");
         const codePoint = Number.parseInt(ref.slice(hex ? 2 : 1), hex ? 16 : 10);
-        if (
-          !Number.isSafeInteger(codePoint) ||
-          codePoint <= 0 ||
-          codePoint > 0x10ffff ||
-          (codePoint >= 0xd800 && codePoint <= 0xdfff) ||
-          codePoint === 0xfffe ||
-          codePoint === 0xffff ||
-          (codePoint < 0x20 && codePoint !== 0x09 && codePoint !== 0x0a && codePoint !== 0x0d)
-        ) {
+        if (!isValidXmlChar(codePoint)) {
           invalid = true;
           return match;
         }
@@ -79,8 +85,24 @@ const unescapeXmlText = (value: string): string | undefined => {
   return invalid ? undefined : decoded;
 };
 
-const unquoteWindowsArgument = (raw: string): string | undefined =>
-  unescapeXmlText(raw)?.replace(/(\\+)$/, (slashes) => slashes.slice(slashes.length / 2));
+const unquoteWindowsArgument = (raw: string): string =>
+  raw.replace(/(\\+)$/, (slashes) => slashes.slice(slashes.length / 2));
+
+const xmlElementText = (contents: string, tag: "Command" | "Arguments"): string | undefined => {
+  const raw = new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(contents)?.[1];
+  return raw === undefined ? undefined : unescapeXmlText(raw);
+};
+
+export function serviceTaskActionOf(contents: string):
+  | {
+      readonly command: string;
+      readonly arguments: string;
+    }
+  | undefined {
+  const command = xmlElementText(contents, "Command");
+  const args = xmlElementText(contents, "Arguments");
+  return command === undefined || args === undefined ? undefined : { command, arguments: args };
+}
 
 /** Whether Task Scheduler's copy of a task is disabled as a whole, not one of its triggers. */
 export const serviceTaskIsDisabled = (taskXml: string): boolean =>
@@ -115,7 +137,8 @@ export function serviceUnitEnvironmentValueOf(
 export function serviceUnitBaseDirOf(contents: string): string | undefined {
   const unix = serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME");
   if (unix !== undefined) return unix;
-  const task = /<Arguments>[^<]* "--base-dir" "([^"]*)"/.exec(contents)?.[1];
+  const args = xmlElementText(contents, "Arguments");
+  const task = args === undefined ? undefined : / "--base-dir" "([^"]*)"/.exec(args)?.[1];
   return task === undefined ? undefined : unquoteWindowsArgument(task);
 }
 
@@ -149,7 +172,8 @@ export function serviceUnitProgramOf(contents: string): string | undefined {
     contents,
   )?.[1];
   if (plist !== undefined) return unescapeXmlText(plist);
-  const task = /<Arguments>--headless "([^"]*)"/.exec(contents)?.[1];
+  const args = xmlElementText(contents, "Arguments");
+  const task = args === undefined ? undefined : /^--headless "([^"]*)"/.exec(args)?.[1];
   return task === undefined ? undefined : unquoteWindowsArgument(task);
 }
 
