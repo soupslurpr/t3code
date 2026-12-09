@@ -674,11 +674,17 @@ type BootServiceProblem = typeof BootServiceProblem.Type;
 
 export function formatBootServiceProblem(
   problem: BootServiceProblem,
-  commands: { readonly install: string; readonly restart: string } = {
+  commands: {
+    readonly install: string;
+    readonly restart: string;
+    readonly uninstall?: string;
+  } = {
     install: "t3 service install",
     restart: "t3 service restart",
+    uninstall: "t3 service uninstall",
   },
 ): string {
+  const uninstall = commands.uninstall ?? "t3 service uninstall";
   switch (problem) {
     case "user-manager-unavailable":
       return "Cannot reach the systemd user manager. Run `systemctl --user status` in a login session for the service user. Install your distribution's systemd user-session support if it is missing; do not run T3 with sudo.";
@@ -688,15 +694,15 @@ export function formatBootServiceProblem(
       return 'Lingering is disabled. T3 Code will stop when your last login session ends and will not start at boot. Run `sudo loginctl enable-linger "$(id -un)"` on this machine, then retry the service command as your normal user.';
     case "service-disabled":
       return forkBuildUpdateBlockReason() !== undefined
-        ? "The inherited service is not enabled to start automatically. Run `t3 service uninstall` to remove it."
+        ? `The inherited service is not enabled to start automatically. Run \`${uninstall}\` to remove it.`
         : `The service is not enabled to start automatically. Run \`${commands.install}\` to repair it.`;
     case "service-stopped":
       return forkBuildUpdateBlockReason() !== undefined
-        ? "The inherited service is not running. Run `t3 service uninstall` to remove it, and start the installed fork directly."
+        ? `The inherited service is not running. Run \`${uninstall}\` to remove it, and start the installed fork directly.`
         : `The service is not running. Check the service log (on Linux, also \`systemctl --user status t3code.service\`), then run \`${commands.install}\`.`;
     case "restart-pending":
       return forkBuildUpdateBlockReason() !== undefined
-        ? "A previous service update is still pending. Run `t3 service uninstall` to remove the inherited service, and start the installed fork directly."
+        ? `A previous service update is still pending. Run \`${uninstall}\` to remove the inherited service, and start the installed fork directly.`
         : `A newer version is installed but the service is still running the previous one. Run \`${commands.restart}\` to switch.`;
   }
 }
@@ -1119,115 +1125,17 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const refuseInstalledForkService = Effect.fn("cloud.boot_service.refuse_installed_fork_service")(
     function* (operation: "restart" | "maintenance") {
       if (forkBuildUpdateBlockReason() === undefined) return "allow" as const;
-      const refuse = () =>
-        Effect.fail(
-          new BootServiceForkUpdateRefusedError({
-            reason:
-              operation === "restart"
-                ? "This fork build does not manage or restart background services. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly."
-                : "Refusing offline maintenance while an installed background service may still own this T3 home. Uninstall the inherited service with `t3 service uninstall` and retry.",
-          }),
-        );
-      const unambiguousBaseDirOf = (contents: string): string | undefined => {
-        if (detectedManager?.kind === "launchd") {
-          if (
-            contents.includes("<!--") ||
-            contents.includes("<![CDATA[") ||
-            contents.includes("<!ENTITY") ||
-            contents.includes("--base-dir") ||
-            contents.match(/<key>EnvironmentVariables<\/key>/g)?.length !== 1 ||
-            contents.match(/<key>T3CODE_HOME<\/key>/g)?.length !== 1
-          ) {
-            return undefined;
-          }
-          const envDict = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(
-            contents,
-          )?.[1];
-          if (envDict === undefined || envDict.includes("<dict>")) return undefined;
-          return serviceUnitEnvironmentValueOf(envDict, "T3CODE_HOME");
-        }
-        if (detectedManager?.kind === "schtasks") {
-          if (
-            contents.includes("<!--") ||
-            contents.includes("<![CDATA[") ||
-            contents.includes("<!ENTITY") ||
-            contents.match(/<Command>/g)?.length !== 1 ||
-            contents.match(/<Arguments>/g)?.length !== 1
-          ) {
-            return undefined;
-          }
-          const action = serviceTaskActionOf(contents);
-          if (action === undefined || action.arguments.match(/--base-dir/g)?.length !== 1) {
-            return undefined;
-          }
-          return serviceTaskBaseDirOf(contents);
-        }
-        if (detectedManager?.kind === "systemd") {
-          const rawLines = contents.split(/\r?\n/);
-          if (rawLines.some((line) => line.trimEnd().endsWith("\\"))) return undefined;
-          const lines = rawLines
-            .map((line) => line.trim())
-            .filter((line) => line !== "" && !line.startsWith("#") && !line.startsWith(";"));
-          if (
-            lines.some(
-              (line) =>
-                /^EnvironmentFile\s*=/.test(line) ||
-                (/^ExecStart\s*=/.test(line) && line.includes("--base-dir")),
-            )
-          ) {
-            return undefined;
-          }
-          const homeLines = lines.filter((line) => line.startsWith("Environment=T3CODE_HOME="));
-          const otherMentions = lines.filter(
-            (line) =>
-              /^Environment\s*=/.test(line) &&
-              !line.startsWith("Environment=T3CODE_HOME=") &&
-              line.includes("T3CODE_HOME"),
-          );
-          if (homeLines.length !== 1 || otherMentions.length > 0) return undefined;
-          const rawHome = homeLines[0]!.slice("Environment=T3CODE_HOME=".length).trim();
-          if (
-            rawHome.replaceAll("%%", "").includes("%") ||
-            (!(rawHome.startsWith('"') && rawHome.endsWith('"')) && /\s/.test(rawHome))
-          ) {
-            return undefined;
-          }
-          return serviceUnitEnvironmentValueOf(contents, "T3CODE_HOME");
-        }
-        return bootServiceBaseDirOf(contents);
-      };
-      const isOwnedByOtherHome = (contents: string) => {
-        const installedBaseDir = unambiguousBaseDirOf(contents);
-        const isAbsoluteHome =
-          installedBaseDir !== undefined &&
-          (detectedManager?.kind === "schtasks"
-            ? /^(?:[a-zA-Z]:[\\/]|\\\\|\/)/.test(installedBaseDir)
-            : installedBaseDir.startsWith("/"));
-        return !isAbsoluteHome
-          ? Effect.succeed(false)
-          : Effect.map(isThisHome(installedBaseDir), (same) => !same);
-      };
-      let sawOtherHome = false;
-      if (yield* fs.exists(unitPath)) {
-        const unitResult = yield* readUnit().pipe(Effect.result);
-        if (unitResult._tag !== "Success" || !(yield* isOwnedByOtherHome(unitResult.success))) {
-          return yield* refuse();
-        }
-        sawOtherHome = true;
-      }
-      if (detectedManager?.kind === "schtasks") {
-        // Task Scheduler keeps its own registered copy that can outlive or differ from the XML on disk.
-        const registered = yield* readRegisteredWindowsTask();
-        if (registered.state === "present") {
-          if (!(yield* isOwnedByOtherHome(registered.xml))) {
-            return yield* refuse();
-          }
-          sawOtherHome = true;
-        } else if (registered.state === "unreadable") {
-          return yield* refuse();
-        }
-      }
-      return sawOtherHome ? ("other-home" as const) : ("absent" as const);
+      const unitExists = yield* fs.exists(unitPath);
+      const windowsRegistered =
+        detectedManager?.kind === "schtasks" &&
+        (yield* readRegisteredWindowsTask()).state !== "absent";
+      if (!unitExists && !windowsRegistered) return "absent" as const;
+      return yield* new BootServiceForkUpdateRefusedError({
+        reason:
+          operation === "restart"
+            ? "This fork build does not manage or restart background services. Uninstall the inherited service with `t3 service uninstall` and start the installed fork directly."
+            : "Refusing offline maintenance while an installed background service exists for this user. Uninstall the inherited service with `t3 service uninstall` and retry.",
+      });
     },
     Effect.mapError((cause) =>
       cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,

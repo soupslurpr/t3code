@@ -6,6 +6,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
@@ -182,7 +183,13 @@ function formatProtection(
 function formatServiceStatus(
   status: BootService.BootServiceStatus,
   cliVersion: string,
-  commands: { readonly install: string; readonly restart: string; readonly update: string },
+  commands: {
+    readonly install: string;
+    readonly restart: string;
+    readonly uninstall: string;
+    readonly otherUninstall?: string;
+    readonly update: string;
+  },
   protection?: ServiceProtection.ServiceProtectionState,
 ): string {
   if (!status.supported) {
@@ -200,7 +207,7 @@ function formatServiceStatus(
       "  Status: installed for another T3 home",
       `  Base dir: ${status.otherBaseDir}`,
       isFork
-        ? `  Next: Run \`t3 service uninstall ${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to remove it.`
+        ? `  Next: Run \`${commands.otherUninstall ?? `t3 service uninstall ${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}`}\` to remove it.`
         : `  Next: Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to manage it.`,
     ].join("\n");
   }
@@ -221,7 +228,7 @@ function formatServiceStatus(
       ...formatProtection(protection),
       ...problems,
       isFork
-        ? "  Next: Run `t3 service uninstall` to remove the inherited background service, and start the installed fork directly."
+        ? `  Next: Run \`${commands.uninstall}\` to remove the inherited background service, and start the installed fork directly.`
         : `  Next: Run \`${commands.update}\` to match it, or pass \`--allow-downgrade\` to \`${commands.install}\` explicitly.`,
     ].join("\n");
   }
@@ -236,7 +243,7 @@ function formatServiceStatus(
       ? []
       : [
           isFork
-            ? "  Next: Run `t3 service uninstall` to remove the inherited background service, and start the installed fork directly."
+            ? `  Next: Run \`${commands.uninstall}\` to remove the inherited background service, and start the installed fork directly.`
             : `  Next: Run \`${commands.install}\` to repair it.`,
         ]),
   ].join("\n");
@@ -323,14 +330,18 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
         const outcome = yield* service.restart;
         const onVersion =
           status.installedVersion === undefined ? "" : ` on t3@${status.installedVersion}`;
+        const otherUninstall =
+          status.otherBaseDir !== undefined && forkBuildUpdateBlockReason() !== undefined
+            ? yield* resolveHostCliHint("service uninstall", Option.some(status.otherBaseDir))
+            : undefined;
         yield* Console.log(
           outcome === "restarted"
             ? `Restarted the T3 Code service${onVersion}.`
             : outcome === "queued"
               ? `Queued a restart of the T3 Code service${onVersion}. This session runs inside the service and disconnects when it goes down.\nLogs: ${status.logPath}`
               : status.otherBaseDir !== undefined
-                ? forkBuildUpdateBlockReason() !== undefined
-                  ? `The T3 Code service serves ${status.otherBaseDir}, and this fork build does not manage or restart background services. Run \`t3 service uninstall ${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to remove it.`
+                ? otherUninstall !== undefined
+                  ? `The T3 Code service serves ${status.otherBaseDir}, and this fork build does not manage or restart background services. Run \`${otherUninstall}\` to remove it.`
                   : `The T3 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
                 : status.installed
                   ? `A T3 Code service definition was found, but its T3 home could not be determined, so it was not restarted. Check ${status.unitPath}.`
@@ -386,6 +397,15 @@ const serviceStatusCommand = Command.make("status", projectLocationFlags).pipe(
         const commands = {
           install: yield* resolveHostCliHint("service install", flags.baseDir),
           restart: yield* resolveHostCliHint("service restart", flags.baseDir),
+          uninstall: yield* resolveHostCliHint("service uninstall", flags.baseDir),
+          ...(status.otherBaseDir === undefined
+            ? {}
+            : {
+                otherUninstall: yield* resolveHostCliHint(
+                  "service uninstall",
+                  Option.some(status.otherBaseDir),
+                ),
+              }),
           update: yield* resolveHostCliHint("update", flags.baseDir, [
             status.installedVersion ?? packageJson.version,
           ]),

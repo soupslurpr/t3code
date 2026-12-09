@@ -589,67 +589,67 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       }),
   );
 
-  it.effect("decodes launchd XML entities and refuses maintenance on ambiguous plists", () =>
-    Effect.gen(function* () {
-      const { makeService, fs, home } = yield* makeHarness("darwin");
-      const apostropheHome = `${home}/o'neil/.t3`;
-      const service = yield* makeService(undefined, "1.2.3", apostropheHome);
-      const plan = yield* service.install();
-      buildProvenance.fork = true;
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          buildProvenance.fork = false;
-        }),
-      );
+  it.effect(
+    "decodes launchd XML entities for status ownership while refusing fork maintenance whenever a plist exists",
+    () =>
+      Effect.gen(function* () {
+        const { makeService, fs, home } = yield* makeHarness("darwin");
+        const apostropheHome = `${home}/o'neil/.t3`;
+        const service = yield* makeService(undefined, "1.2.3", apostropheHome);
+        const plan = yield* service.install();
+        buildProvenance.fork = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            buildProvenance.fork = false;
+          }),
+        );
 
-      const basePlist = yield* fs.readFileString(plan.unitPath);
-      for (const encoded of ["&apos;", "&#39;", "&#x27;"]) {
-        yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll("o'neil", `o${encoded}neil`));
+        const basePlist = yield* fs.readFileString(plan.unitPath);
+        for (const encoded of ["&apos;", "&#39;", "&#x27;"]) {
+          yield* fs.writeFileString(
+            plan.unitPath,
+            basePlist.replaceAll("o'neil", `o${encoded}neil`),
+          );
+          expect((yield* service.status).otherBaseDir).toBeUndefined();
+          expect((yield* service.status).installedBaseDir).toBe(apostropheHome);
+          expect(
+            yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+          ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        }
+
+        // Unknown XML entity references and XML 1.0 non-characters (U+FFFE/U+FFFF) must not decode as a home.
+        for (const badPath of [
+          `${home}/other&unknown;/.t3`,
+          `${home}/other&#xFFFE;/.t3`,
+          `${home}/other&#xFFFF;/.t3`,
+          `${home}/other\uFFFE/.t3`,
+          `${home}/other\uFFFF/.t3`,
+        ]) {
+          yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll(apostropheHome, badPath));
+          expect((yield* service.status).installedBaseDir).toBeUndefined();
+          expect(
+            yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+          ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        }
+
+        // Even a plist for a different home refuses fork maintenance until uninstalled.
+        const otherEncodedHome = `${home}/someone's/.t3`;
+        yield* fs.writeFileString(
+          plan.unitPath,
+          basePlist.replaceAll(apostropheHome, otherEncodedHome.replace("'", "&apos;")),
+        );
+        expect((yield* service.status).otherBaseDir).toBe(otherEncodedHome);
         expect(
           yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-      }
-
-      // Unknown XML entity references, numeric or literal XML 1.0 non-characters (U+FFFE/U+FFFF), and duplicate T3CODE_HOME must fail closed.
-      for (const badPath of [
-        `${home}/other&unknown;/.t3`,
-        `${home}/other&#xFFFE;/.t3`,
-        `${home}/other&#xFFFF;/.t3`,
-        `${home}/other\uFFFE/.t3`,
-        `${home}/other\uFFFF/.t3`,
-      ]) {
-        yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll(apostropheHome, badPath));
-        expect(
-          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
-        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-      }
-
-      yield* fs.writeFileString(
-        plan.unitPath,
-        basePlist.replace(
-          `<key>T3CODE_HOME</key>\n    <string>${apostropheHome}</string>`,
-          `<key>T3CODE_HOME</key>\n    <string>${home}/other/.t3</string>\n    <key>T3CODE_HOME</key>\n    <string>${apostropheHome}</string>`,
-        ),
-      );
-      expect(
-        yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
-      ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-
-      // A valid decoded plist for a genuinely different home still permits maintenance on this home.
-      const otherEncodedHome = `${home}/someone's/.t3`;
-      yield* fs.writeFileString(
-        plan.unitPath,
-        basePlist.replaceAll(apostropheHome, otherEncodedHome.replace("'", "&apos;")),
-      );
-      expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
-    }),
+      }),
   );
 
   it.effect(
-    "skips fork restart and allows maintenance when a unit positively serves another home",
+    "refuses fork restart and maintenance even when an inherited unit serves another home, without crashing status on unsafe paths",
     () =>
       Effect.gen(function* () {
-        const { service, makeService, fs, home, commands } = yield* makeHarness();
+        const { service, makeService, home, commands } = yield* makeHarness();
         yield* service.install();
         const otherHomeService = yield* makeService(undefined, "1.2.3", `${home}/other-home`);
         commands.length = 0;
@@ -659,34 +659,13 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
             buildProvenance.fork = false;
           }),
         );
-        expect(yield* otherHomeService.restart).toBe("skipped");
-        expect(yield* otherHomeService.withStopped(Effect.succeed("repaired"))).toBe("repaired");
-        expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
-
-        // Systemd specifier (e.g. %h/.t3) or relative path in T3CODE_HOME must fail closed on maintenance.
-        const systemdPlan = yield* makeService();
-        const unitFile = (yield* systemdPlan.status).unitPath;
-        const unitContents = yield* fs.readFileString(unitFile);
-        for (const nonLiteralHome of ["%h/.t3", ".t3"]) {
-          yield* fs.writeFileString(
-            unitFile,
-            unitContents.replace(
-              /^Environment=T3CODE_HOME=.*$/m,
-              `Environment=T3CODE_HOME=${nonLiteralHome}`,
-            ),
-          );
-          expect(
-            yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
-          ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        }
-        yield* fs.writeFileString(
-          unitFile,
-          `${unitContents}\nEnvironment = T3CODE_HOME=${home}/.t3\n`,
-        );
+        expect(yield* otherHomeService.restart.pipe(Effect.flip)).toMatchObject({
+          _tag: "BootServiceForkUpdateRefusedError",
+        });
         expect(
           yield* otherHomeService.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
         ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
-        yield* fs.writeFileString(unitFile, unitContents);
+        expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
 
         // Reporting status for a systemd-unsafe selected path (e.g. an apostrophe) must not throw.
         const unsafePathService = yield* makeService(undefined, "1.2.3", `${home}/O'Brien/.t3`);
