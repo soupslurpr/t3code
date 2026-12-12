@@ -56,12 +56,12 @@ const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot",
 
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
 
-The \`t3-code\` MCP server exposes \`device_*\` tools for sharing iOS Simulator and Android Emulator sessions with the user, locally or on an SSH device host.${loadTools}
+Prefer \`device_*\` tools when driving or viewing an iOS Simulator, Android Emulator, or connected Android device (locally or on an SSH device host) so the user can watch in the Device panel.${loadTools}
 1. Call \`device_list\` unless you already have the device's \`hostId\` and \`deviceId\`.
 2. Call \`device_open\` with both to stream it in the Device panel. It returns an \`agent-device\` command bound to that device; use its exact executable and any returned host/session flags so concurrent devices stay independent. If you lose it, call \`device_open\` again. For this managed command, its snapshots, screenshots and input need \`open <app>\` first, and \`help <command>\` lists the options.
 3. Call \`device_screenshot\` to look at the screen.
 
-Helpers are installed on first use. Native tools such as adb, simctl, xcrun, ssh and standalone automation remain available; choose the approach that fits the task. A platform unavailable through T3 may still be usable through another route. If a managed tool or command fails, quote its error and follow its advice once, but never reuse or close another session unless the user explicitly asked; if it still fails, report that limitation. When delegating managed device work, pass the \`hostId\` and \`deviceId\` so the child can open its own session.\`;
+Helpers install on first \`device_list\`/\`device_open\` call (not preinstalled on \`PATH\`). A platform unavailable through T3 may still be usable through another route. If a managed tool or command fails, quote its error and follow its advice once, but never reuse or close another session unless the user explicitly asked; if it still fails, report that limitation. When delegating managed device work, pass the \`hostId\` and \`deviceId\` so the child can open its own session.`;
 
 /** Device guidance for sessions holding the `device` capability, from top-level threads to delegated children. */
 export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS = deviceToolInstructions("");
