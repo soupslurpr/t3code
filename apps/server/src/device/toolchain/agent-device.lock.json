@@ -8,13 +8,13 @@
       "name": "t3-agent-device",
       "version": "1.0.0",
       "dependencies": {
-        "agent-device": "0.21.41"
+        "agent-device": "0.22.0"
       }
     },
     "node_modules/agent-device": {
-      "version": "0.21.41",
-      "resolved": "https://registry.npmjs.org/agent-device/-/agent-device-0.21.41.tgz",
-      "integrity": "sha512-VQMYEXzcNBwCPLrWHDM0ic1pWD+GroWukj0jHCzS9zob9eeHSVYJTVSgydLaDn2c2aMH3NuCHr1vLvZ2Bgl7Uw==",
+      "version": "0.22.0",
+      "resolved": "https://registry.npmjs.org/agent-device/-/agent-device-0.22.0.tgz",
+      "integrity": "sha512-NFcWfsypSHlH1uZ7AejwtC5RLzmYTHyvPoqNezdgr5ONB/tie5ZeFni8Di5ZXkKSMf0EegM8BnjkcUercghngg==",
       "license": "MIT",
       "bin": {
         "agent-device": "bin/agent-device.mjs"
