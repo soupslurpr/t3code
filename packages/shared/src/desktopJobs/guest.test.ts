@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Only the supervision ledger lives on this test host.
+// oxlint-disable effecttsgo/node-builtin-import -- Only the supervision ledger lives on this test host.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

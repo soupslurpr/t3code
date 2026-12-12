@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - This private wire codec needs Node streams and zlib.
+// oxlint-disable effecttsgo/node-builtin-import -- This private wire codec needs Node streams and zlib.
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

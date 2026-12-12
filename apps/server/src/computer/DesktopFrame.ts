@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Node passes the connected private RFB stream to fd 3.
+// oxlint-disable effecttsgo/node-builtin-import -- Node passes the connected private RFB stream to fd 3.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";

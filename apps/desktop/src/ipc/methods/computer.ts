@@ -170,10 +170,9 @@ function actAndObserve(
   context: DesktopComputerAutomationContext = LOCAL_RENDERER_CONTEXT,
 ): Effect.Effect<ComputerAutomationObservation, ComputerUse.ComputerUseError> {
   return action.pipe(
-    Effect.flatMap((actionResults) =>
-      observeComputer(computer, options, undefined, context).pipe(
-        Effect.map((observation) => ({ ...observation, actionResults })),
-      ),
+    Effect.zipWith(
+      observeComputer(computer, options, undefined, context),
+      (actionResults, observation) => ({ ...observation, actionResults }),
     ),
   );
 }

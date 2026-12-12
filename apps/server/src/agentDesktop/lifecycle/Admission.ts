@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Host admission uses kernel memory, CPU affinity and filesystem capacity.
+// oxlint-disable effecttsgo/node-builtin-import -- Host admission uses kernel memory, CPU affinity and filesystem capacity.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import type { AgentDesktopRequirements } from "@t3tools/contracts";

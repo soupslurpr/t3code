@@ -109,6 +109,7 @@ const handlers = {
       return yield* hosts.list().pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- The tool returns this error to the model without host inventory details.
             new UserDesktopInventoryError({
               code: "user-desktop-inventory-unavailable",
               detail: "The user-desktop inventory is temporarily unavailable.",

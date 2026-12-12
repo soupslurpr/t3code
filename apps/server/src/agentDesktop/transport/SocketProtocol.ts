@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - QMP and QGA use private host Unix sockets and binary framing.
+// oxlint-disable effecttsgo/node-builtin-import -- QMP and QGA use private host Unix sockets and binary framing.
 import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import * as Schema from "effect/Schema";

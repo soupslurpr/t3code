@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Semantic ids are private to one controller observation.
+// oxlint-disable effecttsgo/node-builtin-import -- Semantic ids are private to one controller observation.
 import * as NodeCrypto from "node:crypto";
 import {
   ComputerAutomationAccessibilitySnapshot,

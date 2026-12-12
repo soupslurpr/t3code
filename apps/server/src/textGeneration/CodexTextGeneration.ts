@@ -344,7 +344,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         fellBack ? undefined : codexCyberAccess(models, model),
       ).pipe(
         Effect.mapError(
-          () => new TextGenerationError({ operation, detail: "Invalid Codex access program." }),
+          (cause) =>
+            new TextGenerationError({ operation, detail: "Invalid Codex access program.", cause }),
         ),
       );
       const binary = effectiveConfig.binaryPath || "codex";
@@ -509,7 +510,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   });
 
   return {
-    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, { enforcesOutputSchema: true }),
+    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
+      enforcesOutputSchema: true,
+    }),
     evaluateImageCondition,
     imageConditionTokenUsage: "exact" as const,
   };

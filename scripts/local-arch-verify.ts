@@ -1,5 +1,8 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off globalFetch:off - This host CLI inspects local installations and workspaces, with opt-in restart recovery cleanup.
+// oxlint-disable effecttsgo/node-builtin-import -- This host CLI inspects local installations and workspaces, with opt-in restart recovery cleanup.
+// oxlint-disable effecttsgo/global-console -- This host CLI inspects local installations and workspaces, with opt-in restart recovery cleanup.
+// oxlint-disable effecttsgo/global-date -- This host CLI inspects local installations and workspaces, with opt-in restart recovery cleanup.
+// oxlint-disable effecttsgo/global-fetch -- This host CLI inspects local installations and workspaces, with opt-in restart recovery cleanup.
 
 /** Verifies local builds, workspaces, and restarts, with opt-in cleanup after restart verification passes. */
 import * as NodeAssert from "node:assert/strict";

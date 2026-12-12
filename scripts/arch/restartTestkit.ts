@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Disposable databases isolate restart proof from installed state.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable databases isolate restart proof from installed state.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

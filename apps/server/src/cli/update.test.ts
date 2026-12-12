@@ -241,6 +241,10 @@ it.layer(NodeServices.layer)("t3 update launcher", (it) => {
           Layer.mergeAll(
             ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
             NetService.layer,
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("unexpected release lookup")),
+            ),
           ),
         ),
         Effect.flip,

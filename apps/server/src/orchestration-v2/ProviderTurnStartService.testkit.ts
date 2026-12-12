@@ -32,27 +32,13 @@ export const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
   find: () => Effect.succeed(null),
 });
 
-export const layer = Layer.mergeAll(
-  BackgroundCompactionService.layer,
-  Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
-    runForThread: () => Effect.succeed({ status: "no-script" }),
-  }),
-  layerNoTaskFolders,
-  Layer.mock(GitWorkflow.GitWorkflowService)({
-    pruneWorktrees: () => Effect.void,
-    createWorktree: () => Effect.succeed({} as never),
-  }),
-  Layer.mock(ProjectService.ProjectService)({
-    getById: () => Effect.succeedNone,
-  }),
-);
-
 export const layerReplayWorkspaces = Layer.unwrap(
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const git = yield* GitVcsDriver.GitVcsDriver;
     const fs = yield* FileSystem.FileSystem;
     return Layer.mergeAll(
+      BackgroundCompactionService.layer,
       Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
         runForThread: () => Effect.succeed({ status: "no-script" }),
       }),

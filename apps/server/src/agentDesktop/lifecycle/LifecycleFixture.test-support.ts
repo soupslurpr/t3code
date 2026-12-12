@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Tests use isolated machine inventories and disk directories.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests use isolated machine inventories and disk directories.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

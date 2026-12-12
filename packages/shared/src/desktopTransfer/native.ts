@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native filesystem publication is a Node boundary.
 import * as NodeProcess from "node:process";
 
 export type Koffi = typeof import("koffi").default;

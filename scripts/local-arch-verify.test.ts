@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These tests inspect disposable archives, descriptors, and child processes.
+// oxlint-disable effecttsgo/node-builtin-import -- These tests inspect disposable archives, descriptors, and child processes.
 
 /** Exercises restart proof, archive replacement, and opt-in cleanup using disposable fixtures. */
 import * as NodeAssert from "node:assert/strict";

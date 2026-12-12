@@ -138,7 +138,9 @@ function markdownThreadFindText(
       : insightProcessor
     : processor;
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
-  const paths = extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true }))
+  const paths = extractMarkdownLinkHrefs(
+    renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true }),
+  )
     .map((href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true))
     .flatMap((href) => {
       const resolved = resolveMarkdownFileLink(href, cwd);

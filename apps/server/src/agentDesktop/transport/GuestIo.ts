@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The guest protocol carries binary files and starts host-timed guest processes.
+// oxlint-disable effecttsgo/node-builtin-import -- The guest protocol carries binary files and starts host-timed guest processes.
 import * as NodeCrypto from "node:crypto";
 import * as NodeTimersPromises from "node:timers/promises";
 import type { GuestCommand, GuestIo, MachinePaths } from "../MachinePorts.ts";

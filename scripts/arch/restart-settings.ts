@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The worker reads the installed server's files without starting services.
+// oxlint-disable effecttsgo/node-builtin-import -- The worker reads the installed server's files without starting services.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

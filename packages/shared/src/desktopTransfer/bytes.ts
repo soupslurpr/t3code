@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The transfer codec measures streaming input and output.
+// oxlint-disable effecttsgo/node-builtin-import -- The transfer codec measures streaming input and output.
 import * as NodeStream from "node:stream";
 import { DesktopTransferError } from "./errors.ts";
 

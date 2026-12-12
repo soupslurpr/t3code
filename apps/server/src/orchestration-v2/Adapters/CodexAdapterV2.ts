@@ -3319,10 +3319,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // This successor can read results already received, not results arriving after it ends.
               pending.childWakes.length = 0;
               if (input.predecessorTurnIds !== undefined) {
-                context.capacityRetryAttempt = previous.capacityRetryAttempt ?? 0;
+                context.turnRetryAttempts = previous.turnRetryAttempts ?? {};
                 rememberRunContinuation(previous, context);
-                if (previous.capacityRetryPending !== undefined) {
-                  yield* Deferred.succeed(previous.capacityRetryPending, context);
+                if (previous.turnRetryPending !== undefined) {
+                  yield* Deferred.succeed(previous.turnRetryPending, context);
                 }
               }
             }

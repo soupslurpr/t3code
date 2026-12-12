@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the packaged guest updater and verifies a QEMU framebuffer in its private socket directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the packaged guest updater and verifies a QEMU framebuffer in its private socket directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Backing-chain paths are resolved against real disposable files, including symlinks.
+// oxlint-disable effecttsgo/node-builtin-import -- Backing-chain paths are resolved against real disposable files, including symlinks.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

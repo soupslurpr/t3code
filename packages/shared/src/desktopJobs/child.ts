@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - The enrolled desktop owns the lifetime and stdio of this native supervisor.
+// oxlint-disable effecttsgo/node-builtin-import -- The enrolled desktop owns the lifetime and stdio of this native supervisor.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";

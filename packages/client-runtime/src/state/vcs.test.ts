@@ -740,7 +740,7 @@ describe("cached VCS refs", () => {
           disconnect: Effect.void,
           retryNow: Effect.void,
         });
-        const read = (query: string, cursor: number | undefined = undefined) =>
+        const read = (query: string, cursor?: number) =>
           Stream.unwrap(
             makeCachedVcsRefsChanges(vcsRefPageInput("/repo", query, cursor, 100)).pipe(
               Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),

@@ -1458,11 +1458,12 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
     );
     if ("existingRuntime" in parsed) {
       const { pid, port, origin } = parsed.existingRuntime;
+      const ipv6 = origin === `http://[::1]:${port}`;
       if (
         pid <= 0 ||
         port <= 0 ||
         port > 65535 ||
-        ![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(origin)
+        (!ipv6 && ![`http://127.0.0.1:${port}`, `http://localhost:${port}`].includes(origin))
       ) {
         return yield* new SshLaunchError({
           message: `Invalid remote runtime record. ${forkSshRecovery}`,
@@ -1474,7 +1475,11 @@ export const launchOrReuseRemoteServer = Effect.fn("ssh/tunnel.launchOrReuseRemo
         remoteCommandArgs: remoteLoginShellArgs(),
         stdin: `kill -0 ${pid} 2>/dev/null || { printf '%s\\n' ${shellSingleQuote(forkSshRecovery)} >&2; exit 1; }`,
       });
-      return { remotePort: port, remoteServerKind: "external" };
+      return {
+        remotePort: port,
+        remoteHost: ipv6 ? "::1" : "127.0.0.1",
+        remoteServerKind: "external",
+      };
     }
     if (!Number.isInteger(parsed.remotePort)) {
       return yield* new SshLaunchError({

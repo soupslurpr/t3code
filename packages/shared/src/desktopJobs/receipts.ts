@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Completion receipts must survive loss of the enclosing native runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Completion receipts must survive loss of the enclosing native runtime.
 import * as DateTime from "effect/DateTime";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

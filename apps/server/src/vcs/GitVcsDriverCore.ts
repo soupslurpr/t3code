@@ -9117,25 +9117,28 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             : stockCheckout
         ).pipe(
           Effect.andThen(sparseCheckout),
-      // Force replaces only the stale path. Attaching separately keeps Git's branch-in-use check.
-      Effect.andThen(
-        recoverRegistration
-          ? executeGitWithStableDiagnostics(
-              "GitVcsDriver.createWorktree.attachBranch",
-              worktreePath,
-              ["switch", "--no-guess", "--", checkoutRef],
-              {
-                fallbackErrorDetail: "Unable to attach the recovered worktree to its branch.",
-                timeoutMs: null,
-              },
-            ).pipe(
-              Effect.tapError(() =>
-                (lockReason ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true) : removeWorktree({ cwd: input.cwd, path: worktreePath })).pipe(Effect.ignore),
-              ),
-              Effect.asVoid,
-            )
-          : Effect.void,
-      ),
+          // Force replaces only the stale path. Attaching separately keeps Git's branch-in-use check.
+          Effect.andThen(
+            recoverRegistration
+              ? executeGitWithStableDiagnostics(
+                  "GitVcsDriver.createWorktree.attachBranch",
+                  worktreePath,
+                  ["switch", "--no-guess", "--", checkoutRef],
+                  {
+                    fallbackErrorDetail: "Unable to attach the recovered worktree to its branch.",
+                    timeoutMs: null,
+                  },
+                ).pipe(
+                  Effect.tapError(() =>
+                    (lockReason
+                      ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
+                      : removeWorktree({ cwd: input.cwd, path: worktreePath })
+                    ).pipe(Effect.ignore),
+                  ),
+                  Effect.asVoid,
+                )
+              : Effect.void,
+          ),
           Effect.andThen(
             fastCheckout ? checkoutCache.schedule(worktreePath, cacheGeneration) : Effect.void,
           ),

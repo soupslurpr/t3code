@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - This standalone host worker verifies and restarts an exact process.
+// oxlint-disable effecttsgo/node-builtin-import -- This standalone host worker verifies and restarts an exact process.
+// oxlint-disable effecttsgo/global-console -- This standalone host worker verifies and restarts an exact process.
+// oxlint-disable effecttsgo/global-date -- This standalone host worker verifies and restarts an exact process.
 
 /** Runs independently of the app and checkout, without provider credentials or database writes. */
 import * as NodeAssert from "node:assert/strict";

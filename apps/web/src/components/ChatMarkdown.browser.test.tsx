@@ -1286,11 +1286,13 @@ it("verifies settled scratch paths and preserves each written label", async () =
     </RegistryContext.Provider>
   );
   await using screen = await render(message(environmentId, true));
-  const chips = () => [
-    ...screen.container.querySelectorAll<HTMLElement>(".chat-markdown-file-link"),
+  const links = () => [
+    ...screen.container.querySelectorAll<HTMLElement>(
+      ".chat-markdown-file-link, a[data-markdown-copy]",
+    ),
   ];
   expect(screen.container.querySelectorAll("code")).toHaveLength(7);
-  expect(chips()).toHaveLength(0);
+  expect(links()).toHaveLength(0);
   expect(query).not.toHaveBeenCalled();
   await screen.rerender(message(EnvironmentId.make(deniedEnvironmentId), false));
   expect(query).not.toHaveBeenCalled();
@@ -1298,16 +1300,16 @@ it("verifies settled scratch paths and preserves each written label", async () =
   expect(new Set(query.mock.calls.map(([target]) => target.input.path))).toEqual(
     new Set(["/scratch/config/AGENTS.md", "/scratch/config/GEMINI.md"]),
   );
-  expect(chips()).toHaveLength(0);
+  expect(links()).toHaveLength(0);
   const text = spans + " [Instructions](config/AGENTS.md)";
   await screen.rerender(message(environmentId, false, text));
-  expect(chips().map((chip) => chip.textContent)).toEqual(["Instructions"]);
+  expect(links().map((chip) => chip.textContent)).toEqual(["Instructions"]);
   await act(() => registry.set(entry, "file"));
-  expect(chips().map((chip) => chip.textContent)).toEqual(["config/AGENTS.md", "Instructions"]);
-  await expect.element(chips()[0]!).toHaveAttribute("data-markdown-copy", "`config/AGENTS.md`");
+  expect(links().map((chip) => chip.textContent)).toEqual(["config/AGENTS.md", "Instructions"]);
+  await expect.element(links()[0]!).toHaveAttribute("data-markdown-copy", "`config/AGENTS.md`");
   expect(screen.container.querySelectorAll("code")).toHaveLength(6);
   await screen.rerender(message(EnvironmentId.make("other-scratch"), false, text));
-  expect(chips().map((chip) => chip.textContent)).toEqual(["Instructions"]);
+  expect(links().map((chip) => chip.textContent)).toEqual(["Instructions"]);
 });
 
 describe("ChatMarkdown editor deep links", () => {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - synchronous digests define shared local/SSH install paths.
+// oxlint-disable effecttsgo/node-builtin-import -- synchronous digests define shared local/SSH install paths.
 import * as NodeCrypto from "node:crypto";
 import * as Schema from "effect/Schema";
 

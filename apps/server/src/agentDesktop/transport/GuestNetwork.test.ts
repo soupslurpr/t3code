@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Protocol fixtures use real private host sockets and temporary files.
+// oxlint-disable effecttsgo/node-builtin-import -- Protocol fixtures use real private host sockets and temporary files.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

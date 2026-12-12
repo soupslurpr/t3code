@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The host owns QEMU images and publishes its manifest with rename.
+// oxlint-disable effecttsgo/node-builtin-import -- The host owns QEMU images and publishes its manifest with rename.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

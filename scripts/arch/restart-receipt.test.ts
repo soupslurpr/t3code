@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercise the exact SQLite projections on disposable databases.
 import * as NodeSqlite from "node:sqlite";
 import { assert, it } from "@effect/vitest";
 import { activeRunFixture, handoff, recordProviderOutput } from "./restartTestkit.ts";

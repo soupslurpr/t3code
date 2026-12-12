@@ -1,5 +1,5 @@
 /** Coordinates bounded file transfers over the selected desktop's existing connection. */
-// @effect-diagnostics nodeBuiltinImport:off - Owns staged binary archives and capability tokens.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns staged binary archives and capability tokens.
 import * as NodeCrypto from "node:crypto";
 import { DesktopTransferStream } from "./DesktopTransferStream.ts";
 import * as NodeFSP from "node:fs/promises";
@@ -159,6 +159,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       for (const record of records.values()) yield* record.cancel;
       yield* Effect.promise(async () => {
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- These transfers have already started. Drain every outstanding write before removing staging.
         await Promise.allSettled([...records.values()].flatMap((record) => [...record.io]));
         await NodeFSP.rm(staging, { recursive: true, force: true });
       });
@@ -310,7 +311,7 @@ export const make = Effect.gen(function* () {
         update(record, { state: "installing" });
         yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            // @effect-diagnostics-next-line abortControllerInEffect:off - Abort before awaiting the in-flight native receipt.
+            // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Abort before awaiting the in-flight native receipt.
             const controller = new AbortController();
             const signal = AbortSignal.any([record.signal, controller.signal]);
             const settled = extractAgentDesktopBundle({

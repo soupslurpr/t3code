@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - The restart guards inspect isolated SQLite fixtures.
 import { assert, it } from "@effect/vitest";
 import { providerTurnExecuted } from "./restart-execution.ts";
 import {

@@ -1690,13 +1690,29 @@ export const layer: Layer.Layer<
         yield* baseline;
         return CUT_TURN_SETTLED;
       }
+      const sideChatHandoffs = projection.contextHandoffs.filter(
+        (handoff) =>
+          isSideChatHandoff(handoff) &&
+          handoff.status === "ready" &&
+          (handoff.delivery !== undefined || isPendingForRun(handoff, true)),
+      );
+      const sideChatHandoffFor = (targetThread: OrchestrationV2ProviderThread) =>
+        run.freshContext === true ||
+        sideChatHandoffs.some(
+          (handoff) =>
+            handoff.toProviderThreadId === providerThread.id &&
+            handoff.delivery?.nativeThreadId === targetThread.nativeThreadRef?.nativeId &&
+            handoff.delivery?.status === "inline",
+        )
+          ? undefined
+          : sideChatHandoffs[0];
       const preparedCompaction =
         session.applyPreparedCompaction === undefined ||
         cutTurn !== undefined ||
         abandonedTurn !== undefined ||
         nativeForkTransfer !== undefined ||
         handoffs.length > 0 ||
-        sideChatHandoff !== undefined ||
+        sideChatHandoffFor(providerThread) !== undefined ||
         manualResume ||
         run.freshContext === true ||
         run.restartContinuationOfRunId !== undefined ||
@@ -2841,22 +2857,6 @@ export const layer: Layer.Layer<
         budget,
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
-      const sideChatHandoffs = projection.contextHandoffs.filter(
-        (handoff) =>
-          isSideChatHandoff(handoff) &&
-          handoff.status === "ready" &&
-          (handoff.delivery !== undefined || isPendingForRun(handoff, true)),
-      );
-      const sideChatHandoffFor = (targetThread: OrchestrationV2ProviderThread) =>
-        run.freshContext === true ||
-        sideChatHandoffs.some(
-          (handoff) =>
-            handoff.toProviderThreadId === providerThread.id &&
-            handoff.delivery?.nativeThreadId === targetThread.nativeThreadRef?.nativeId &&
-            handoff.delivery?.status === "inline",
-        )
-          ? undefined
-          : sideChatHandoffs[0];
       const sideChatHandoff = sideChatHandoffFor(loadedProviderThread);
       const carriesPendingContext =
         effectiveHandoffs.length > 0 ||

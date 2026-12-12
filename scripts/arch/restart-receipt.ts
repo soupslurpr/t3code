@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Verification reads a snapshot of the database owned by the replacement backend.
+// oxlint-disable effecttsgo/node-builtin-import -- Verification reads a snapshot of the database owned by the replacement backend.
 import * as NodeAssert from "node:assert/strict";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";

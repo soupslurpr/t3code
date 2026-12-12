@@ -1743,6 +1743,10 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       expect(
         woken.messages.find((message) => message.notification?.outcome === "failed")?.text,
       ).toContain(lastError);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
 it.live("refuses moving a thread while a monitor is active", () =>
   Effect.scoped(
     Effect.gen(function* () {

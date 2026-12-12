@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These streams connect private staging to the transfer transport.
+// oxlint-disable effecttsgo/node-builtin-import -- These streams connect private staging to the transfer transport.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeStreamPromises from "node:stream/promises";

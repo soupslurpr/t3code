@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real independent inventory instances are opened under a disposable local directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Real independent inventory instances are opened under a disposable local directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

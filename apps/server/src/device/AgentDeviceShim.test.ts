@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - exercises the actual managed launcher with a fixture CLI.
+// oxlint-disable effecttsgo/node-builtin-import -- exercises the actual managed launcher with a fixture CLI.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import * as NodeServices from "@effect/platform-node/NodeServices";

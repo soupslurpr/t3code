@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Bundles stream between held native entries and private files.
+// oxlint-disable effecttsgo/node-builtin-import -- Bundles stream between held native entries and private files.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";

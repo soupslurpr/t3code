@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Native filesystem publication is a Node boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Native filesystem publication is a Node boundary.
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 

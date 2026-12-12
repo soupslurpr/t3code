@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Binds workspace imports to opened filesystem objects.
+// oxlint-disable effecttsgo/node-builtin-import -- Binds workspace imports to opened filesystem objects.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -197,7 +197,7 @@ export const makeCodexImageConditionEvaluator = Effect.fn("makeCodexImageConditi
           "Codex evaluator turn creation timed out.",
         ).pipe(
           Effect.mapError(mapEvaluatorError("Failed to start the Codex evaluator turn.")),
-          Effect.onExit((exit) => (Exit.isFailure(exit) ? closeLane(lane) : Effect.void)),
+          Effect.onError(() => closeLane(lane)),
           Effect.mapError((error) => {
             const usage = readUnassignedMeasuredUsage(lane);
             return usage === undefined || error.usage !== undefined
@@ -210,9 +210,7 @@ export const makeCodexImageConditionEvaluator = Effect.fn("makeCodexImageConditi
             awaitEvaluation(lane, turn.turn.id),
             "Codex evaluator turn timed out.",
           ).pipe(
-            Effect.onExit((exit) =>
-              exit._tag === "Failure" ? abandonTurn(lane, turn.turn.id) : Effect.void,
-            ),
+            Effect.onError(() => abandonTurn(lane, turn.turn.id)),
             Effect.mapError((error) => {
               const usage = readMeasuredUsage(lane, turn.turn.id);
               return usage === undefined || error.usage !== undefined

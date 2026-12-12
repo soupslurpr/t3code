@@ -184,11 +184,7 @@ export function makeMonitorLifecycle(deps: MonitorLifecycleDeps) {
             (error) => error.code === "MONITOR_NOT_FOUND",
             () => Effect.succeed({ monitors: [], releasing: [] }),
           ),
-          Effect.onExit((exit) =>
-            exit._tag === "Failure"
-              ? Effect.sync(() => cancellationCleanups.delete(request.monitorId))
-              : Effect.void,
-          ),
+          Effect.onError(() => Effect.sync(() => cancellationCleanups.delete(request.monitorId))),
         );
         const acknowledge = repository
           .acknowledgeCancellation(request.monitorId)

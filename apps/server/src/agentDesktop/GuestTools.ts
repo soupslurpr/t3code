@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host resource bytes are copied into a private guest directory through QGA.
+// oxlint-disable effecttsgo/node-builtin-import -- Host resource bytes are copied into a private guest directory through QGA.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import type { GuestIo, GuestCommand, MachinePaths } from "./MachinePorts.ts";

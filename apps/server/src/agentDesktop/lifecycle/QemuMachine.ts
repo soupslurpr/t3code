@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owns the private Unix sockets, device nodes and transient systemd unit of each VM.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns the private Unix sockets, device nodes and transient systemd unit of each VM.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

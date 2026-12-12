@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Only the job ledger and controller bindings live on the host.
+// oxlint-disable effecttsgo/node-builtin-import -- Only the job ledger and controller bindings live on the host.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as Clock from "effect/Clock";

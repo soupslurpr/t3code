@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The broker has already admitted this absolute path.
+// oxlint-disable effecttsgo/node-builtin-import -- The broker has already admitted this absolute path.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

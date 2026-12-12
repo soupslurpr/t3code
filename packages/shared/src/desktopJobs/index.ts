@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - This adapter runs only in an explicitly enrolled, local Node desktop.
+// oxlint-disable effecttsgo/node-builtin-import -- This adapter runs only in an explicitly enrolled, local Node desktop.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

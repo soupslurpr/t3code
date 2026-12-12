@@ -1,4 +1,4 @@
-// @effect-diagnostics globalTimers:off - The visible desktop viewer schedules browser and native captures outside an Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- The visible desktop viewer schedules browser and native captures outside an Effect runtime.
 import type {
   ComputerAutomationAccess,
   ComputerAutomationAction,

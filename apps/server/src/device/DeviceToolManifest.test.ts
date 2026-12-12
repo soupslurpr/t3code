@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - verifies native files before loading in an isolated process.
+// oxlint-disable effecttsgo/node-builtin-import -- verifies native files before loading in an isolated process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import * as NodeFSP from "node:fs/promises";

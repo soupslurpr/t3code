@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The local child streams into positioned files with native backpressure.
+// oxlint-disable effecttsgo/node-builtin-import -- The local child streams into positioned files with native backpressure.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeStream from "node:stream";
 import type { DesktopProcessOutput } from "@t3tools/contracts";

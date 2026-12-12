@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Fault injection exercises durable machine files across independent lifecycle instances.
+// oxlint-disable effecttsgo/node-builtin-import -- Fault injection exercises durable machine files across independent lifecycle instances.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

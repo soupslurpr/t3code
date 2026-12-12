@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These fixtures exercise native file descriptors.
+// oxlint-disable effecttsgo/node-builtin-import -- These fixtures exercise native file descriptors.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

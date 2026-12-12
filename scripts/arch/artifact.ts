@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- Local Arch packaging runs host tools and verifies files on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Local Arch packaging runs host tools and verifies files on disk.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { extractFile, uncache } from "@electron/asar";

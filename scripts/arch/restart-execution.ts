@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Restart guards read the installed backend's SQLite projections.
 import type * as NodeSqlite from "node:sqlite";
 
 interface ExecutionTurn {

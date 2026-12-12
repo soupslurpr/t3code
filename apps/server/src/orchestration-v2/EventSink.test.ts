@@ -334,6 +334,9 @@ it.effect("drops a turn-end cancellation of a question answered after the termin
     );
     assert.equal(projection.nodes.find((entry) => entry.id === nodeId)?.status, "completed");
     assert.equal(projection.turnItems.find((entry) => entry.id === item.id)?.status, "completed");
+  }).pipe(Effect.provide(layer)),
+);
+
 it.effect("rejects a planned departure when a monitor commits before the handoff write", () =>
   Effect.gen(function* () {
     const sink = yield* EventSink.EventSinkV2;

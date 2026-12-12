@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The capture boundary inherits a real private Unix socket.
+// oxlint-disable effecttsgo/node-builtin-import -- The capture boundary inherits a real private Unix socket.
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeNet from "node:net";

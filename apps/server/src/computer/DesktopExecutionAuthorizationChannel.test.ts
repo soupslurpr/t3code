@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises the private pipe protocol in a separate server process.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the private pipe protocol in a separate server process.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import { DesktopExecutionAuthorizationCommand } from "@t3tools/contracts";
@@ -19,7 +19,7 @@ it("binds the native desktop, rejects reverse access and stale sessions, and rel
     ],
     { stdio: ["ignore", "pipe", "pipe", "pipe", "pipe"] },
   );
-  // @effect-diagnostics-next-line globalTimers:off -- Failure watchdog only; success awaits the child exit event.
+  // oxlint-disable-next-line effecttsgo/global-timers -- Failure watchdog only; success awaits the child exit event.
   const watchdog = setTimeout(() => child.kill("SIGKILL"), 15_000);
   let output = "";
   let errors = "";

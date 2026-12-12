@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- Local Arch packaging runs host tools and verifies files on disk.
 import {
   PACKAGE_NAME,
   PACKAGE_ARCH,
