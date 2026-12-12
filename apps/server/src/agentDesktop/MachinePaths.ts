@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These paths address private host Unix sockets and QEMU disks.
+// oxlint-disable effecttsgo/node-builtin-import -- These paths address private host Unix sockets and QEMU disks.
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { MachinePaths } from "./MachinePorts.ts";

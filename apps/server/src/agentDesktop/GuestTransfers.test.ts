@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Run the packaged guest helper against filesystem fixtures.
+// oxlint-disable effecttsgo/node-builtin-import -- Run the packaged guest helper against filesystem fixtures.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

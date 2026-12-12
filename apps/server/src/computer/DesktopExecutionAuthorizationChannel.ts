@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owns the private native desktop descriptor boundary.
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import {
   DesktopAuthorizationError,

@@ -1,5 +1,5 @@
 import { EnvironmentId } from "@t3tools/contracts";
-// @effect-diagnostics nodeBuiltinImport:off -- Exercises durable inventory and interrupted disk recovery in a private directory.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises durable inventory and interrupted disk recovery in a private directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { it as effectTest } from "@effect/vitest";

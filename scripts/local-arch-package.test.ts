@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests inspect the committed upstream PKGBUILD fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests inspect the committed upstream PKGBUILD fixture.
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

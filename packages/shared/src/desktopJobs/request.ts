@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - These are native process arguments and filesystem paths.
+// oxlint-disable effecttsgo/node-builtin-import -- These are native process arguments and filesystem paths.
 import * as Schema from "effect/Schema";
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";

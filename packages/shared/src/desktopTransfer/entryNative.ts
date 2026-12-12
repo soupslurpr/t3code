@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Opens single filesystem entries relative to native directory handles.
+// oxlint-disable effecttsgo/node-builtin-import -- Opens single filesystem entries relative to native directory handles.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeUtil from "node:util";

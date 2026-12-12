@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Private QEMU sockets and per-observation identifiers belong to the host adapter.
+// oxlint-disable effecttsgo/node-builtin-import -- Private QEMU sockets and per-observation identifiers belong to the host adapter.
 import * as NodeCrypto from "node:crypto";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect Crypto does not expose HMAC.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect Crypto does not expose HMAC.
 import * as NodeCrypto from "node:crypto";
 import {
   ThreadMonitorError,
@@ -23,7 +23,10 @@ import * as ThreadMonitorService from "./ThreadMonitorService.ts";
 
 export class SignalCallbackError extends Schema.TaggedError<SignalCallbackError>()(
   "SignalCallbackError",
-  { code: Schema.Literals(["unauthorized", "unavailable", "internal_error"]) },
+  {
+    code: Schema.Literals(["unauthorized", "unavailable", "internal_error"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
 ) {}
 
 /** Issues completion-only credentials without exposing a provider's MCP session. */
@@ -74,6 +77,7 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* eventSink.latestSequence().pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- The callback error crosses RPC and must not expose storage or signing key details.
           new ThreadMonitorError({
             code: "PERSISTENCE_FAILURE",
             operation: "start",
@@ -85,6 +89,7 @@ const make = Effect.gen(function* () {
     yield* signingKey.pipe(
       Effect.mapError(
         () =>
+          // oxlint-disable-next-line t3code/require-error-cause -- The callback error crosses RPC and must not expose storage or signing key details.
           new ThreadMonitorError({
             code: "PERSISTENCE_FAILURE",
             operation: "start",
@@ -115,21 +120,21 @@ const make = Effect.gen(function* () {
     const token = authorizationHeader?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     if (token === undefined) return yield* new SignalCallbackError({ code: "unauthorized" });
     const expected = yield* credential(monitorId).pipe(
-      Effect.mapError(() => new SignalCallbackError({ code: "internal_error" })),
+      Effect.mapError((cause) => new SignalCallbackError({ code: "internal_error", cause })),
     );
     if (!NodeCrypto.timingSafeEqual(Buffer.from(token, "hex"), Buffer.from(expected, "hex"))) {
       return yield* new SignalCallbackError({ code: "unauthorized" });
     }
     const stored = yield* repository
       .getById(monitorId)
-      .pipe(Effect.mapError(() => new SignalCallbackError({ code: "internal_error" })));
+      .pipe(Effect.mapError((cause) => new SignalCallbackError({ code: "internal_error", cause })));
     if (Option.isNone(stored) || stored.value.condition.type !== "signal") {
       return yield* new SignalCallbackError({ code: "unavailable" });
     }
     const monitor = stored.value;
     const owner = yield* projections
       .getThreadShell(monitor.threadId)
-      .pipe(Effect.mapError(() => new SignalCallbackError({ code: "internal_error" })));
+      .pipe(Effect.mapError((cause) => new SignalCallbackError({ code: "internal_error", cause })));
     if (owner === null || owner.archivedAt !== null) {
       return yield* new SignalCallbackError({ code: "unavailable" });
     }

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Publish the completed pair of host disks with a single directory rename.
+// oxlint-disable effecttsgo/node-builtin-import -- Publish the completed pair of host disks with a single directory rename.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { machinePaths } from "../MachinePaths.ts";

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off globalDate:off - This host CLI installs a verified package and schedules a supervised restart.
+// oxlint-disable effecttsgo/node-builtin-import -- This host CLI installs a verified package and schedules a supervised restart.
+// oxlint-disable effecttsgo/global-console -- This host CLI installs a verified package and schedules a supervised restart.
 
 /** Installs a verified fork package and schedules a supervised restart with V2 continuation checks. */
 import { buildSync } from "esbuild";

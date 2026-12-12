@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - passt routes use kernel-assigned ports and host listening sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- passt routes use kernel-assigned ports and host listening sockets.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeDgram from "node:dgram";

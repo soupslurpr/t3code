@@ -144,37 +144,38 @@ export const makeWithHostname = Effect.fn("userDesktopIdentity.makeWithHostname"
   const random = yield* SecureRandom.SecureRandom;
   const identityPath = environment.path.join(environment.stateDir, IDENTITY_FILE_NAME);
   const exists = yield* fileSystem.exists(identityPath);
-  const desktopId = exists
-    ? yield* fileSystem.readFileString(identityPath).pipe(
-        Effect.mapError(
-          (cause) => new UserDesktopIdentityError({ operation: "read", path: identityPath, cause }),
-        ),
-        Effect.flatMap((raw) =>
-          decodeIdentityDocument(raw).pipe(
-            Effect.mapError(
-              (cause) =>
-                new UserDesktopIdentityError({
-                  operation: "decode",
-                  path: identityPath,
-                  cause,
-                }),
-            ),
+  let desktopId: UserDesktopId;
+  if (exists) {
+    desktopId = yield* fileSystem.readFileString(identityPath).pipe(
+      Effect.mapError(
+        (cause) => new UserDesktopIdentityError({ operation: "read", path: identityPath, cause }),
+      ),
+      Effect.flatMap((raw) =>
+        decodeIdentityDocument(raw).pipe(
+          Effect.mapError(
+            (cause) =>
+              new UserDesktopIdentityError({
+                operation: "decode",
+                path: identityPath,
+                cause,
+              }),
           ),
         ),
-        Effect.map((document) => document.desktopId),
-      )
-    : yield* Effect.gen(function* () {
-        const uuid = yield* random.uuidV4();
-        const created = UserDesktopId.make(`user-${uuid}`);
-        yield* writeIdentity({
-          fileSystem,
-          identityPath,
-          path: environment.path,
-          desktopId: created,
-          temporarySuffix: uuid,
-        });
-        return created;
-      });
+      ),
+      Effect.map((document) => document.desktopId),
+    );
+  } else {
+    const uuid = yield* random.uuidV4();
+    const created = UserDesktopId.make(`user-${uuid}`);
+    yield* writeIdentity({
+      fileSystem,
+      identityPath,
+      path: environment.path,
+      desktopId: created,
+      temporarySuffix: uuid,
+    });
+    desktopId = created;
+  }
 
   const platform = platformName(environment.platform);
   return UserDesktopIdentity.of({

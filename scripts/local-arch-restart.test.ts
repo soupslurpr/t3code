@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests use disposable databases and captured child processes.
+// oxlint-disable effecttsgo/node-builtin-import -- Tests use disposable databases and captured child processes.
 
 /** Exercises restart identity, durable handoff, and installed-build guards without restarting T3. */
 import * as NodeChildProcess from "node:child_process";

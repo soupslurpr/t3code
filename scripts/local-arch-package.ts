@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off globalConsole:off -- Local Arch packaging runs host tools and verifies files on disk.
+// oxlint-disable effecttsgo/node-builtin-import -- Local Arch packaging runs host tools and verifies files on disk.
+// oxlint-disable effecttsgo/global-console -- Local Arch packaging runs host tools and verifies files on disk.
 import * as NodePath from "node:path";
 import { LocalArchPackageError, assertInvariant } from "./arch/common.ts";
 import {

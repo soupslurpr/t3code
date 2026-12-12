@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The capture service and its private staging files must outlive the server.
+// oxlint-disable effecttsgo/node-builtin-import -- The capture service and its private staging files must outlive the server.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

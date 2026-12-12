@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Exercise publication on a private filesystem.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercise publication on a private filesystem.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

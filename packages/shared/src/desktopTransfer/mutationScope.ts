@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Landlock applies to the calling OS thread.
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeProcess from "node:process";
 

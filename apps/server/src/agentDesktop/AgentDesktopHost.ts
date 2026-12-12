@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Probe and repair the local Linux virtualization prerequisites.
+// oxlint-disable effecttsgo/node-builtin-import -- Probe and repair the local Linux virtualization prerequisites.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";

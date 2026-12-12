@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Host and guest IP addresses are parsed at the system boundary.
 import * as NodeNet from "node:net";
 import * as DateTime from "effect/DateTime";
 import type {

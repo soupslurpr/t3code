@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- QEMU and systemd are host executables invoked with argument arrays.
+// oxlint-disable effecttsgo/node-builtin-import -- QEMU and systemd are host executables invoked with argument arrays.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeUtil from "node:util";
 import * as NodeTimersPromises from "node:timers/promises";

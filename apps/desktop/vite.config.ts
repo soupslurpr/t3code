@@ -1,6 +1,6 @@
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Build config resolves repo paths before Effect runs.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Build config resolves repo paths before Effect runs.
 import * as NodePath from "node:path";
 
 import type { DesktopBridge } from "@t3tools/contracts";

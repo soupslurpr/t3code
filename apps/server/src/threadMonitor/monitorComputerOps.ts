@@ -12,7 +12,6 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
@@ -322,12 +321,10 @@ export function makeMonitorComputerOps(deps: MonitorComputerOpsDeps) {
                 }),
               ),
             ).pipe(
-              Effect.onExit((exit) =>
-                Exit.isFailure(exit)
-                  ? computer
-                      .release(monitor)
-                      .pipe(Effect.andThen(repository.deleteById(monitor.id)), Effect.ignore)
-                  : Effect.void,
+              Effect.onError(() =>
+                computer
+                  .release(monitor)
+                  .pipe(Effect.andThen(repository.deleteById(monitor.id)), Effect.ignore),
               ),
             );
           }),

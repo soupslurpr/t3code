@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Managed generation manifests and legacy base images live on the host.
+// oxlint-disable effecttsgo/node-builtin-import -- Managed generation manifests and legacy base images live on the host.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

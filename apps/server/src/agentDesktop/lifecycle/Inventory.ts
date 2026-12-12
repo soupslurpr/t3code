@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Inventory commits and rollback markers require durable file and directory syncs.
+// oxlint-disable effecttsgo/node-builtin-import -- Inventory commits and rollback markers require durable file and directory syncs.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

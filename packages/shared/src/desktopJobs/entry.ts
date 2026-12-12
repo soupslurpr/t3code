@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - The desktop owns process deadlines and file lifetimes beyond any request.
+// oxlint-disable effecttsgo/node-builtin-import -- The desktop owns process deadlines and file lifetimes beyond any request.
+// oxlint-disable effecttsgo/global-timers -- The desktop owns process deadlines and file lifetimes beyond any request.
 import * as DateTime from "effect/DateTime";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

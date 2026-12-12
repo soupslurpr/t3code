@@ -1,6 +1,6 @@
-// @effect-diagnostics globalFetch:off - Native async stream lifecycle, called through the Effect execution boundary.
+// oxlint-disable effecttsgo/global-fetch -- Native async stream lifecycle, called through the Effect execution boundary.
 /** Streams workspace transfers under the native desktop execution grant. */
-// @effect-diagnostics nodeBuiltinImport:off - Native filesystem and HTTP boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Native filesystem and HTTP boundary.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";

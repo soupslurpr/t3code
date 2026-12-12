@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Read one live SQLite snapshot before signalling the installed app.
+// oxlint-disable effecttsgo/node-builtin-import -- Read one live SQLite snapshot before signalling the installed app.
+// oxlint-disable effecttsgo/global-date -- Read one live SQLite snapshot before signalling the installed app.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Executes the SSH bootstrap in an isolated local shell.
+// oxlint-disable effecttsgo/node-builtin-import -- Executes the SSH bootstrap in an isolated local shell.
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -150,7 +150,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("fork SSH", () 
       const attached = yield* launchOrReuseRemoteServer(target, undefined, runner).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, shell()),
       );
-      assert.deepStrictEqual(attached, { remotePort: port, remoteServerKind: "external" });
+      assert.deepStrictEqual(attached, {
+        remotePort: port,
+        remoteHost: "127.0.0.1",
+        remoteServerKind: "external",
+      });
       assert.isTrue(yield* server.isRunning);
       assert.isFalse(yield* fs.exists(NodePath.join(home, "unverified")));
     }).pipe(Effect.scoped, Effect.provide(services)),

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - QGA carries bounded binary process output to the host ledger.
+// oxlint-disable effecttsgo/node-builtin-import -- QGA carries bounded binary process output to the host ledger.
 import * as NodeOS from "node:os";
 import * as NodeCrypto from "node:crypto";
 import * as NodeTimersPromises from "node:timers/promises";

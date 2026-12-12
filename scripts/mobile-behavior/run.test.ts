@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - tests the harness's Node subprocess and filesystem boundaries.
+// oxlint-disable effecttsgo/node-builtin-import -- tests the harness's Node subprocess and filesystem boundaries.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";

@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
@@ -39,7 +40,7 @@ function makeRoutingLayer(instances: ReadonlyArray<ProviderInstance>) {
         execute: (_id, effect) => effect,
       }),
     ),
-    Layer.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
   );
 }
 

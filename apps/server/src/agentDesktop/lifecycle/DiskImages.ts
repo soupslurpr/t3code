@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Walks qcow2 backing chains before changing files owned by the hypervisor.
+// oxlint-disable effecttsgo/node-builtin-import -- Walks qcow2 backing chains before changing files owned by the hypervisor.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";

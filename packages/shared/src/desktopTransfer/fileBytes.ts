@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Positioned reads leave the caller's descriptor open.
+// oxlint-disable effecttsgo/node-builtin-import -- Positioned reads leave the caller's descriptor open.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import { checkBytes, integrity } from "./bytes.ts";

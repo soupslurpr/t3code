@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The environment owns the VM inventory, QEMU disk directory and private host sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- The environment owns the VM inventory, QEMU disk directory and private host sockets.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 

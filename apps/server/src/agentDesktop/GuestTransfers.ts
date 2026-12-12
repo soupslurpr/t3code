@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Temporary bundle paths and private chunk streams belong to the guest.
+// oxlint-disable effecttsgo/node-builtin-import -- Temporary bundle paths and private chunk streams belong to the guest.
 import * as NodeCrypto from "node:crypto";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";

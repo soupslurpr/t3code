@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - QEMU hardware events need wall-clock key and pointer transitions.
+// oxlint-disable effecttsgo/node-builtin-import -- QEMU hardware events need wall-clock key and pointer transitions.
 import * as NodeTimersPromises from "node:timers/promises";
 import type {
   ComputerAutomationAction,
