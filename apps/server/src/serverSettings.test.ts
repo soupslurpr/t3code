@@ -45,7 +45,7 @@ import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import * as ServerSettingsModule from "./serverSettings.ts";
 import { SECRET_REDACTED } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
-import { limitRecoveryCommand } from "./orchestration-v2/UsageLimitRecoveryWorker.ts";
+import { limitRecoveryCommand } from "./orchestration-v2/usageLimitRecovery.ts";
 
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 // Clients from before HTTP sources decode only "cliproxy" and reject the whole settings payload.

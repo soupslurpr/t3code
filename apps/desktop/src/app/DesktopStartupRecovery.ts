@@ -1,4 +1,5 @@
 import type { DesktopUpdateState } from "@t3tools/contracts";
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -21,6 +22,7 @@ import * as DesktopObservability from "./DesktopObservability.ts";
 import * as DesktopState from "./DesktopState.ts";
 
 const RELEASES_URL = "https://github.com/pingdotgg/t3code/releases";
+const FORK_RECOVERY_GUIDE_PATH = "/blob/main/docs/operations/local-arch-package.md";
 // Buttons are plain links to this host; will-navigate cancels them and runs the action.
 const ACTION_ORIGIN = "https://startup-recovery.invalid";
 
@@ -33,9 +35,10 @@ export type StartupRecoveryOffer =
   | { readonly _tag: "Update"; readonly version: string }
   | { readonly _tag: "Downloading"; readonly version: string; readonly percent: number | null }
   | { readonly _tag: "Releases" }
+  | { readonly _tag: "ForkPackageGuide" }
   | { readonly _tag: "ManagedPolicy" };
 
-const STARTUP_RECOVERY_ACTIONS = ["update", "releases", "copy", "quit"] as const;
+const STARTUP_RECOVERY_ACTIONS = ["update", "releases", "recovery-guide", "copy", "quit"] as const;
 type StartupRecoveryAction = (typeof STARTUP_RECOVERY_ACTIONS)[number];
 
 // Even a build that failed before readiness may have migrated the database past the last good version.
@@ -49,7 +52,11 @@ function isRecoveryUpdate(update: DesktopUpdateState, version: string) {
 export function resolveStartupRecoveryOffer(
   update: DesktopUpdateState,
   kind: BackendStartupFailure["kind"],
+  forkIdentity: { readonly repository: string } | null = forkBuildIdentity ?? null,
 ): StartupRecoveryOffer {
+  if (forkIdentity !== null) {
+    return kind === "managed-policy" ? { _tag: "ManagedPolicy" } : { _tag: "ForkPackageGuide" };
+  }
   if (
     update.status === "downloading" &&
     update.availableVersion !== null &&
@@ -110,6 +117,15 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
         text: m(msg("Check the releases page for updates.")),
         action: actionLink("releases", m(msg("Open releases")), true),
       };
+    case "ForkPackageGuide":
+      return {
+        text: m(
+          msg(
+            "Built-in updates are disabled for this fork. Update the installed package manually.",
+          ),
+        ),
+        action: actionLink("recovery-guide", m(msg("Open the fork recovery guide")), true),
+      };
     case "ManagedPolicy":
       return {
         text: m(
@@ -158,7 +174,9 @@ pre{flex:1;min-height:60px;margin:0;overflow:auto;background:var(--code);border:
 }
 
 /** Shows a self-contained error window while the primary backend fails to start, so a broken release still opens. */
-export const listen: Effect.Effect<
+export const makeStartupRecoveryListener = Effect.fn("desktop.startupRecovery.listen")(function* (
+  forkIdentity: { readonly repository: string } | null = forkBuildIdentity ?? null,
+): Effect.fn.Return<
   void,
   never,
   | DesktopState.DesktopState
@@ -169,7 +187,7 @@ export const listen: Effect.Effect<
   | ElectronTheme.ElectronTheme
   | ElectronWindow.ElectronWindow
   | Scope.Scope
-> = Effect.gen(function* () {
+> {
   const { primaryBackendStartup, quitting } = yield* DesktopState.DesktopState;
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -189,7 +207,11 @@ export const listen: Effect.Effect<
 
   const offer = Effect.all([Ref.get(updateStateRef), Ref.get(failureRef)]).pipe(
     Effect.map(([state, failure]) =>
-      resolveStartupRecoveryOffer(state, Option.isSome(failure) ? failure.value.kind : "generic"),
+      resolveStartupRecoveryOffer(
+        state,
+        Option.isSome(failure) ? failure.value.kind : "generic",
+        forkIdentity,
+      ),
     ),
   );
 
@@ -228,7 +250,12 @@ export const listen: Effect.Effect<
         return;
       }
       case "releases":
+        if (current._tag !== "Releases") return;
         yield* electronShell.openExternal(RELEASES_URL);
+        return;
+      case "recovery-guide":
+        if (current._tag !== "ForkPackageGuide" || forkIdentity === null) return;
+        yield* electronShell.openExternal(`${forkIdentity.repository}${FORK_RECOVERY_GUIDE_PATH}`);
         return;
       case "copy": {
         const failure = yield* Ref.get(failureRef);
@@ -376,3 +403,5 @@ export const listen: Effect.Effect<
     );
   });
 });
+
+export const listen = makeStartupRecoveryListener();

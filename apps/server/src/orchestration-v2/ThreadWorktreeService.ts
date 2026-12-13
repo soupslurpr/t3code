@@ -56,21 +56,20 @@ const refusal = (thread: WorktreeThread, reason: ThreadWorktreeError["reason"], 
     cause,
   });
 
-export const makeEnsureThreadWorktree = (
+export const makeEnsureThreadWorktree = Effect.fn("makeEnsureThreadWorktree")(function* (
   markSetupPending?: (worktreePath: string) => Effect.Effect<void>,
-) =>
-  Effect.gen(function* () {
-    const inspect = yield* makeRestoreMissingWorktree(markSetupPending);
-    const unbind = yield* makeUnbindWorktree;
-    return Effect.fn("ThreadWorktreeService.ensure")(function* (
-      thread: WorktreeThread,
-      runId: RunId,
-    ) {
-      const result = yield* inspect(thread);
-      if (result.status !== "detached") return result;
-      return { status: result.status, thread: yield* unbind(thread, { recoveryRunId: runId }) };
-    });
+) {
+  const inspect = yield* makeRestoreMissingWorktree(markSetupPending);
+  const unbind = yield* makeUnbindWorktree;
+  return Effect.fn("ThreadWorktreeService.ensure")(function* (
+    thread: WorktreeThread,
+    runId: RunId,
+  ) {
+    const result = yield* inspect(thread);
+    if (result.status !== "detached") return result;
+    return { status: result.status, thread: yield* unbind(thread, { recoveryRunId: runId }) };
   });
+});
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -86,9 +85,7 @@ const make = Effect.gen(function* () {
   const git = yield* Git.GitWorkflowService;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const unbind = yield* makeUnbindWorktree;
-  const worktreeRestore = Option.getOrUndefined(
-    yield* Effect.serviceOption(ThreadWorktreeRestore),
-  );
+  const worktreeRestore = Option.getOrUndefined(yield* Effect.serviceOption(ThreadWorktreeRestore));
   const ensure = yield* makeEnsureThreadWorktree(worktreeRestore?.markSetupPending);
   const withWorkspaceLease = canonicalWorkspaceLease(fs, path);
   const open = new Map<string, TerminalSummary>();

@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 
 import type * as Electron from "electron";
 
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -224,6 +225,10 @@ function quitFromSignal(
 /** @public */
 export const make = DesktopLifecycle.of({
   relaunch: Effect.fn("desktop.lifecycle.relaunch")(function* (reason, channelSwitch) {
+    if (channelSwitch !== undefined && forkBuildIdentity !== undefined) {
+      yield* logLifecycleError("channel switch relaunch is disabled for fork builds", { reason });
+      return;
+    }
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
     const state = yield* DesktopState.DesktopState;

@@ -4,10 +4,12 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 
+import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -194,4 +196,47 @@ it.effect.each([
       assert.include(String(opened), diagnostic);
       assert.deepStrictEqual(yield* fs.readFile(dbPath), before);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "refuses an unledgered F16 database in WAL preflight and offline compaction without checkpointing",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
+      const dbPath = path.join(yield* fs.makeTempDirectoryScoped(), "fork-unledgered.sqlite");
+      yield* Effect.gen(function* () {
+        yield* releasedFork;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`PRAGMA journal_mode = WAL`;
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      const target = yield* maintenance.inspect(dbPath);
+      const { main, wal } = yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const main = yield* fs.readFile(dbPath);
+        yield* sql`DROP TABLE effect_sql_migrations`;
+        return { main, wal: yield* fs.readFile(`${dbPath}-wal`) };
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+      yield* fs.writeFile(dbPath, main);
+      yield* fs.writeFile(`${dbPath}-wal`, wal);
+
+      const startup = yield* Effect.void.pipe(
+        Effect.provide(SqlitePersistence.layerFromPath(dbPath)),
+        Effect.flip,
+      );
+      assert.equal(startup._tag, "MigrationError");
+      assert.include(startup.message, "without an upstream migration history");
+      assert.deepStrictEqual(yield* fs.readFile(dbPath), main);
+      assert.deepStrictEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
+
+      const compacted = yield* maintenance.compact(dbPath, target).pipe(Effect.flip);
+      assert.equal(compacted._tag, "MigrationError");
+      assert.include(compacted.message, "without an upstream migration history");
+      assert.deepStrictEqual(yield* fs.readFile(dbPath), main);
+      assert.deepStrictEqual(yield* fs.readFile(`${dbPath}-wal`), wal);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+    ),
 );

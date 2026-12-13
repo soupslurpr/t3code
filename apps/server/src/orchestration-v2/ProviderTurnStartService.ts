@@ -3447,7 +3447,7 @@ export const layer: Layer.Layer<
         loadUnsettledWork: runControls.loadUnsettledWork,
         message: {
           messageId: message.id,
-          ...(message.notification?.systemEvent === undefined
+          ...(providerMessage.notification?.systemEvent === undefined
             ? {}
             : { inputSource: "harness" as const }),
           text: userText,
@@ -3503,7 +3503,7 @@ export const layer: Layer.Layer<
               : withTurnStartReservation(
                   fileSystem,
                   path,
-                  path.resolve(cwd),
+                  cwd,
                   thread.worktreePath === null
                     ? startSettled
                     : withTurnStartLease(path.resolve(thread.worktreePath), startSettled),

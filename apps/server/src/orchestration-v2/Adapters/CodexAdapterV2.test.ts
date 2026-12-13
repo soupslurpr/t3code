@@ -224,8 +224,6 @@ describe("CodexAdapterV2 runtime policy", () => {
       }),
   );
 
-  it.effect.each([undefined, false, true])(
-
   it.effect.each([false, true])(
     "selects native collaboration modes without prompt overrides with hasT3Mcp=%s",
     (hasT3Mcp) =>
@@ -6567,8 +6565,21 @@ describe("CodexAdapterV2 file-change approval paths", () => {
                 return ctrl.emitTurnStarted({ threadId, turnId: "independent-successor" }).pipe(
                   Effect.andThen(
                     result === "refused"
-                      ? Effect.fail(codexRpcError(method, -32602, "Unsupported tool output"))
-                      : Effect.succeed({ turn: null }),
+                      ? Effect.fail(
+                          new CodexError.CodexAppServerRequestError({
+                            code: -32602,
+                            errorMessage: "Unsupported tool output",
+                            method,
+                            operation: "receive-response",
+                          }),
+                        )
+                      : Effect.fail(
+                          CodexError.CodexAppServerRequestError.unexpectedPayload(
+                            method,
+                            "decode-payload",
+                            { turn: null },
+                          ),
+                        ),
                   ),
                 );
               }
@@ -6615,5 +6626,47 @@ describe("CodexAdapterV2 file-change approval paths", () => {
         }
         yield* Deferred.succeed(release, undefined);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts a queued Codex monitor turn with empty input and toolOutput", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "queued-monitor-turn",
+      });
+      const first = yield* thread.turn("Work.");
+      const monitorRunId = RunId.make("run:queued-monitor-wake");
+      yield* harness.session.startTurn({
+        appThread: thread.appThread,
+        threadId: thread.threadId,
+        runId: monitorRunId,
+        runOrdinal: 2,
+        providerTurnOrdinal: 2,
+        attemptId: RunAttemptId.make("attempt:queued-monitor-wake"),
+        rootNodeId: NodeId.make("node:queued-monitor-wake"),
+        providerThread: thread.currentProviderThread(),
+        message: {
+          ...AdapterHarness.turnMessage("Wake", {
+            messageId: MessageId.make("message:queued-monitor-wake"),
+          }),
+          inputSource: "harness",
+        },
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: harness.defaultRuntimePolicy,
+      });
+      const terminal = yield* harness.awaitEventOf(
+        "turn.terminal",
+        (event) => event.providerTurnId !== first.terminal.providerTurnId,
+      );
+      assert.equal(terminal.status, "completed");
+      const turnStarts = controller.requests().filter((request) => request.method === "turn/start");
+      assert.equal(turnStarts.length, 2);
+      const wakeParams = turnStarts[1]?.params as Record<string, unknown> | undefined;
+      assert.deepEqual(wakeParams?.input, []);
+      assert.deepEqual(wakeParams?.toolOutput, {
+        namespace: "t3_code",
+        name: "monitor",
+        output: [{ type: "input_text", text: "Wake" }],
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

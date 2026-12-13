@@ -371,8 +371,7 @@ export function checkMigrationHistory(
 }
 
 export const checkMigrations = Effect.fn("checkMigrations")(function* () {
-  const state = yield* inspectForkSchema(migrationManifest);
-  return { ...state, latest: state.upstream.at(-1)?.id ?? 0 };
+  return yield* inspectForkSchema(migrationManifest);
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -386,11 +385,6 @@ export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   yield* checkMigrations().pipe(
     Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
   );
-});
-
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
-  const state = yield* inspectForkSchema(migrationManifest);
-  return !state.installed || state.preview || state.upstream.length < migrationEntries.length;
 });
 
 const run = Migrator.make({});

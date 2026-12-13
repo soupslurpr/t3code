@@ -9051,7 +9051,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               appThreadByNativeThread.set(threadId, turnInput.threadId);
               yield* reportStartupPhase();
             }
-            const harness = turnInput.message.inputSource === "harness";
+            const harness = turnInput.message.inputSource === "harness" && codexInput.length > 0;
             if (harness && !(yield* Ref.get(toolOutputSupported)))
               return yield* toProtocolError(
                 "Automated monitor delivery requires Codex CLI 0.151.0 or later. Update Codex to resume this thread from a monitor.",
@@ -9155,7 +9155,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             // An orphan turn can start, and the goal can end or change, at any point before the
             // request. So this reads both again after each wait and marks the request sent in the
             // same step as the last read.
-            let input = codexInput;
+            let input = turnStartParams.input;
             let restartObjective: string | undefined;
             while (true) {
               if (retry !== undefined && retryRemainingMs(retry, yield* DateTime.now) === 0)
@@ -9175,13 +9175,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }
                 continue;
               }
-              const goal = continuesRestartGoal ? goalsByNativeThread.get(threadId) : undefined;
+              const goal =
+                continuesRestartGoal && turnStartParams.toolOutput === undefined
+                  ? goalsByNativeThread.get(threadId)
+                  : undefined;
               const activeGoal = goal?.status === "active" ? goal : undefined;
               if (activeGoal?.objective === restartObjective) break;
               restartObjective = activeGoal?.objective;
               input =
                 activeGoal === undefined
-                  ? codexInput
+                  ? turnStartParams.input
                   : yield* toCodexInput(
                       withRestartGoalContext(turnInput.message, activeGoal),
                       turnInput.modelSelection.model,

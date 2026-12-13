@@ -17,17 +17,31 @@ afterAll(() => {
   NodeFS.rmSync(clerkStateDir, { recursive: true, force: true });
 });
 
-const { createClerkBridgeMock, requestSingleInstanceLockMock, storageAdapter, storageMock } =
-  vi.hoisted(() => ({
-    createClerkBridgeMock: vi.fn(),
-    requestSingleInstanceLockMock: vi.fn((_additionalData?: Record<string, unknown>) => true),
-    storageAdapter: {
-      getItem: vi.fn(),
-      setItem: vi.fn(),
-      removeItem: vi.fn(),
-    },
-    storageMock: vi.fn(),
-  }));
+const {
+  buildProvenance,
+  createClerkBridgeMock,
+  requestSingleInstanceLockMock,
+  storageAdapter,
+  storageMock,
+} = vi.hoisted(() => ({
+  buildProvenance: { fork: false },
+  createClerkBridgeMock: vi.fn(),
+  requestSingleInstanceLockMock: vi.fn((_additionalData?: Record<string, unknown>) => true),
+  storageAdapter: {
+    getItem: vi.fn(),
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  },
+  storageMock: vi.fn(),
+}));
+
+vi.mock("@t3tools/shared/forkBuildIdentity", () => ({
+  get forkBuildIdentity() {
+    return buildProvenance.fork
+      ? { repository: "https://github.com/soupslurpr/t3code", channel: "soupslurpr" }
+      : undefined;
+  },
+}));
 
 vi.mock("@clerk/electron", () => ({
   createClerkBridge: createClerkBridgeMock,
@@ -128,6 +142,7 @@ const layerDesktopClerk = (
 
 describe("DesktopClerk", () => {
   beforeEach(() => {
+    buildProvenance.fork = false;
     createClerkBridgeMock.mockReset();
     requestSingleInstanceLockMock.mockReset().mockReturnValue(true);
     storageMock.mockReset();
@@ -392,6 +407,64 @@ describe("DesktopClerk", () => {
         ),
       ),
       Effect.provideService(HostProcess.Environment, { APPIMAGE: "/opt/T3-Beta.AppImage" }),
+      Effect.provideService(ElectronApp.ElectronApp, electronApp),
+      Effect.provideService(ElectronDialog.ElectronDialog, electronDialog),
+      Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),
+      Effect.provideService(DesktopWebLinks.DesktopWebLinks, ignoreWebLinks),
+    );
+  });
+
+  it.effect("disables second-instance channel switching on fork builds", () => {
+    buildProvenance.fork = true;
+    storageMock.mockReturnValue(storageAdapter);
+    createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const mainWindow = { id: 1 };
+    const revealed = Promise.withResolvers<unknown>();
+    const relaunch = vi.fn(() => Effect.void);
+    const showMessageBox = vi.fn(() => Effect.succeed({ response: 0, checkboxChecked: false }));
+    const electronApp = {
+      whenReady: Effect.void,
+      on: (name: string, listener: (...args: unknown[]) => void) =>
+        Effect.sync(() => void listeners.set(name, listener)),
+    } as unknown as ElectronApp.ElectronApp["Service"];
+    const electronDialog = {
+      showMessageBox,
+      showErrorBox: () => Effect.void,
+    } as unknown as ElectronDialog.ElectronDialog["Service"];
+    const electronWindow = {
+      currentMainOrFirst: Effect.succeedSome(mainWindow),
+      reveal: (value: unknown) => Effect.sync(() => revealed.resolve(value)),
+    } as unknown as ElectronWindow.ElectronWindow["Service"];
+    const nightly = {
+      stageLabel: "Nightly",
+      execPath: NodePath.join(clerkStateDir, "T3 Code (Nightly)"),
+    };
+
+    return Effect.gen(function* () {
+      const clerk = yield* DesktopClerk.DesktopClerk;
+      assert.deepEqual(requestSingleInstanceLockMock.mock.calls, [[{}]]);
+      yield* clerk.configure({ relaunch });
+
+      listeners.get("second-instance")!({}, ["nightly"], "/tmp", nightly);
+      assert.strictEqual(yield* Effect.promise(() => revealed.promise), mainWindow);
+      assert.equal(showMessageBox.mock.calls.length, 0);
+      assert.equal(relaunch.mock.calls.length, 0);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerDesktopClerk(
+          false,
+          [],
+          "linux",
+          undefined,
+          undefined,
+          listeners,
+          clerkStateDir,
+          NodePathLayer.layer,
+        ),
+      ),
+      Effect.provideService(HostProcess.Environment, { APPIMAGE: "/opt/T3-Fork.AppImage" }),
       Effect.provideService(ElectronApp.ElectronApp, electronApp),
       Effect.provideService(ElectronDialog.ElectronDialog, electronDialog),
       Effect.provideService(ElectronWindow.ElectronWindow, electronWindow),

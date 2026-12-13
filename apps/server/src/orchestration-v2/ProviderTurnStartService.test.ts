@@ -19,6 +19,7 @@ import {
   RunId,
   ScheduledTaskId,
   ThreadId,
+  ThreadMonitorId,
   ProjectId,
   type OrchestrationV2ThreadProjection,
   OrchestrationV2DomainEvent,
@@ -185,7 +186,7 @@ effectIt.effect("hands a checkout left by a failed recreate to the next restore 
     };
     const failed = yield* restore(retry).pipe(Effect.flip);
     expect(failed._tag).toBe("WorktreeRecreateError");
-    expect(yield* pendingSetup({ projectId, worktreePath })).toBeUndefined();
+    expect(yield* pendingSetup({ projectId, worktreePath })).toMatchObject({ worktreePath });
     // The kept checkout is reused, never removed or created again.
     yield* restore(retry);
     expect(createWorktree).toHaveBeenCalledTimes(1);
@@ -1880,4 +1881,62 @@ effectIt.effect.each([
       yield* Fiber.join(startup);
       expect(order).toEqual(["checkpoint files restored", "provider session opened"]);
     }).pipe(Effect.provide(Path.layer)),
+);
+
+effectIt.effect("preserves harness inputSource when manually resuming an unsent monitor wake", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({
+      text: "",
+      manualContinuation: true,
+      sideChat: { contextRun: "failed", unsentResume: true },
+    });
+    const current = harness.projection();
+    const originalMessageId = MessageId.make("original-unsent-message");
+    harness.setProjection({
+      ...current,
+      messages: current.messages.map((entry) =>
+        entry.id === originalMessageId
+          ? {
+              ...entry,
+              text: "Monitor wake evidence",
+              notification: {
+                source: { kind: "system" },
+                outcome: "completed",
+                summary: "Build watcher triggered",
+                systemEvent: {
+                  type: "monitor.continuation",
+                  deliveryGroupId: "group-1",
+                  monitors: [
+                    {
+                      monitorId: ThreadMonitorId.make("monitor-1"),
+                      triggeredAt: "2026-09-04T12:00:00Z",
+                      triggerReason: "signal",
+                      observation: {
+                        label: "Build watcher",
+                        summary: "Build finished",
+                        evidence: "Monitor wake evidence",
+                      },
+                    },
+                  ],
+                  observationTrust: "untrusted",
+                  grantsAuthorization: false,
+                },
+              },
+            }
+          : entry,
+      ),
+    });
+
+    yield* harness.start;
+
+    expect(harness.startRootRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resume: false,
+        message: expect.objectContaining({
+          inputSource: "harness",
+          text: expect.stringContaining("Monitor wake evidence"),
+        }),
+      }),
+    );
+  }),
 );

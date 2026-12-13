@@ -276,6 +276,50 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
+  it.effect("refuses channel-switch relaunch on fork builds", () =>
+    Effect.gen(function* () {
+      let relaunchCalled = false;
+      let exitCalled = false;
+      let failureReported = false;
+      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+        platform: "linux",
+        isDevelopment: false,
+      } as DesktopEnvironment.DesktopEnvironment["Service"]);
+      const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(
+          layerElectronApp(
+            new Map(),
+            Effect.void,
+            () => Effect.sync(() => void (exitCalled = true)),
+            () => Effect.sync(() => void (relaunchCalled = true)),
+          ),
+        ),
+        Layer.provideMerge(layerElectronTheme),
+        Layer.provideMerge(layerElectronWindow()),
+        Layer.provideMerge(layerDesktopWindow()),
+        Layer.provideMerge(layerEnvironment),
+        Layer.provideMerge(DesktopShutdown.layer),
+        Layer.provideMerge(DesktopState.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+        const state = yield* DesktopState.DesktopState;
+        yield* (yield* DesktopShutdown.DesktopShutdown).markComplete;
+        yield* lifecycle.relaunch("switch channel to T3 Code (Nightly)", {
+          execPath: "/opt/T3-Nightly/t3code",
+          reportFailure: Effect.sync(() => void (failureReported = true)),
+        });
+        yield* Effect.yieldNow;
+        assert.isFalse(yield* Ref.get(state.quitting));
+      }).pipe(Effect.provide(layer));
+
+      assert.isFalse(relaunchCalled);
+      assert.isFalse(exitCalled);
+      assert.isFalse(failureReported);
+    }),
+  );
+
   it.effect("exits on a repeated quit only once shutdown has stalled", () =>
     Effect.gen(function* () {
       const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
