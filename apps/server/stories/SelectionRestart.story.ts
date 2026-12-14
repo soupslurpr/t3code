@@ -1,6 +1,12 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderInstanceId, TurnItemId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as ServerConfig from "../src/config.ts";
+import * as GitVcsDriver from "../src/vcs/GitVcsDriver.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
@@ -221,10 +227,21 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
     (mode) =>
       Effect.gen(function* () {
         const cwd = yield* checkpointWorkspace(`story-handoff-${mode}`);
-        const handoffCwd = yield* checkpointWorkspace(`story-handoff-${mode}-target`);
+        const fs = yield* FileSystem.FileSystem;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const handoffDir = yield* fs.makeTempDirectoryScoped({
+          prefix: `story-handoff-${mode}-target-`,
+        });
+        const handoffCwd = `${handoffDir}/worktree`;
+        yield* git.execute({
+          operation: "selection-restart-story",
+          cwd,
+          args: ["worktree", "add", "-b", "repro-handoff", handoffCwd, "HEAD"],
+        });
         const exclusive = mode === "exclusive";
         const story = Story.make({
           name: `workspace-handoff-${mode}`,
+          workspaceRoot: cwd,
           defaultModel: codexModel,
           providers: {
             codex: {
@@ -244,7 +261,7 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
         const handoffToolId = TurnItemId.make(`turn-item:handoff:${mode}:tool`);
 
         yield* story(
-          Story.when(Thread.create(t1, { worktreePath: cwd })),
+          Story.when(Thread.create(t1)),
           Story.when(Thread.send(t1, "move to a worktree")),
           Story.call(Provider.startTurn, { threadId: t1, text: "move to a worktree", cwd }),
           Story.succeed(Provider.startTurn),
@@ -307,7 +324,16 @@ describe("Regressions: Selection Restart & Workspace Handoff", () => {
             }
           }),
         );
-      }),
+      }).pipe(
+        Effect.provide(
+          GitVcsDriver.layer.pipe(
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "selection-story-git-" }),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
   );
 
   it.effect(

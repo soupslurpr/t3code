@@ -194,6 +194,7 @@ export interface ProviderReplayLayerOptions {
   >;
   /** Runs the effect worker's daemon; tests that leave it off claim work with `runOnce`. */
   readonly runEffectWorker?: boolean;
+  readonly workspaceRoot?: string;
   readonly recoverOnStartup?: boolean;
   readonly continueThreadsAfterServerUpdate?: boolean;
   readonly threadGroupsEnabled?: boolean;
@@ -295,9 +296,11 @@ export function layerWithRegistry<Error>(
   const layerScenarioWorkspacePolicy = Layer.effect(
     RuntimePolicy.RuntimePolicyV2,
     Effect.gen(function* () {
-      const workspace = yield* checkpointWorkspace(
-        scenario.name.replace(/[^a-z0-9_-]+/gi, "-"),
-      ).pipe(Effect.orDie);
+      const workspace =
+        options.workspaceRoot ??
+        (yield* checkpointWorkspace(scenario.name.replace(/[^a-z0-9_-]+/gi, "-")).pipe(
+          Effect.orDie,
+        ));
       return {
         resolve: (input) =>
           Effect.succeed({

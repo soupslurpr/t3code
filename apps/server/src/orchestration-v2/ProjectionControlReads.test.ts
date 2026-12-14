@@ -311,6 +311,9 @@ it.effect("controls and replies read only their exact durable targets", () =>
     const layerSessions = Layer.succeed(
       ProviderSessionManager.ProviderSessionManagerV2,
       ProviderSessionManager.ProviderSessionManagerV2.of({
+        ownsMcpTurn: () => Effect.succeed(false),
+        liveWorkspacePaths: Effect.succeed([]),
+        liveThreadWorkspaces: Effect.succeed([]),
         shutdown: Effect.void,
         checkCompatible: () => Effect.void,
         open: () => Effect.die("Unexpected open in ProjectionControlReads"),

@@ -292,7 +292,9 @@ export function ServerUpdateAction({
   const gt = useGT();
   const messages = useMessages();
   const isDesktopAppUpdate = selfUpdate === "desktop-managed";
-  const serverVersion = useServerConfigs().get(environmentId)?.environment.serverVersion;
+  const serverConfig = useServerConfigs().get(environmentId);
+  const serverVersion = serverConfig?.environment.serverVersion;
+  const isForkTarget = serverConfig?.environment.forkBuild !== undefined;
   const sessionStateAtom = environmentSession.sessionStateAtom(environmentId);
   const canUpdate = useAtomValue(sessionStateAtom, canUpdateServer);
   const updatesDenial = managedUpdatesDenial(useManagedPolicy(environmentId), messages);
@@ -378,6 +380,19 @@ export function ServerUpdateAction({
 
   if (refusedCrossing({ selfUpdate, targetVersion, channel }, serverVersion)) {
     return <CrossTrackNote />;
+  }
+
+  if (isForkTarget && selfUpdate === null) {
+    const reason = gt`Built-in updates are disabled for this fork. Update the installed package manually.`;
+    return appearance === "icon" ? (
+      <ManagedControl reason={reason}>
+        <Button size="icon-xs" variant="ghost-muted" aria-label={reason} disabled>
+          <CircleArrowUpIcon className="size-3.5" />
+        </Button>
+      </ManagedControl>
+    ) : (
+      <span className="text-muted-foreground text-xs">{reason}</span>
+    );
   }
 
   const manualCommand =

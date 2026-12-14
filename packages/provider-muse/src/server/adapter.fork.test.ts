@@ -421,6 +421,15 @@ describe("MuseAdapterV2 (fork)", () => {
         let selectedHost: MuseSdkHost | undefined;
         let wraps = 0;
         let spawns = 0;
+        const registeredPids = new Map<
+          number,
+          {
+            readonly agent: string;
+            readonly threadId?: string | undefined;
+            readonly registeredAt: number;
+          }
+        >();
+        let processRegistrations = 0;
         const reapHolder = () => {
           if (holderPid === undefined) return;
           try {
@@ -503,6 +512,10 @@ describe("MuseAdapterV2 (fork)", () => {
           );
           assert.strictEqual(wraps, refusals + 1);
           assert.strictEqual(spawns, refusals + 1);
+          if (!scoped) {
+            assert.strictEqual(processRegistrations, refusals + 1);
+            assert.strictEqual(registeredPids.size, 1);
+          }
           for (let attempt = 1; attempt <= refusals; attempt++) {
             assert.include(lifecycle, `closed:${attempt}`);
             assert.isBelow(
@@ -542,6 +555,20 @@ describe("MuseAdapterV2 (fork)", () => {
           Effect.scoped,
           Effect.provideService(AgentScope, {
             ...AgentScope.defaultValue(),
+            processes: {
+              roots: registeredPids,
+              register: (pid, agent, threadId) => {
+                processRegistrations++;
+                registeredPids.set(pid, {
+                  agent,
+                  threadId,
+                  registeredAt: processRegistrations,
+                });
+                return () => {
+                  registeredPids.delete(pid);
+                };
+              },
+            },
             wrap: () =>
               Effect.sync(() => {
                 wraps++;
@@ -572,6 +599,7 @@ describe("MuseAdapterV2 (fork)", () => {
           lifecycle.filter((event) => event.startsWith("stopped:")).length,
           scoped ? refusals + 1 : 0,
         );
+        assert.strictEqual(registeredPids.size, 0);
       }).pipe(Effect.provide(testLayer)),
   );
 

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  EventId,
   MessageId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
@@ -19,6 +20,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -28,6 +30,7 @@ import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import { planProjectCommand } from "../../src/orchestration-v2/ProjectCommands.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
@@ -49,7 +52,10 @@ const QUIET_TURNS = 16;
 
 export interface StoryOptions extends Pick<
   ProviderReplayHarness.ProviderReplayLayerOptions,
-  "threadGroupsEnabled" | "continueThreadsAfterServerUpdate" | "responseStreamingMode"
+  | "threadGroupsEnabled"
+  | "continueThreadsAfterServerUpdate"
+  | "responseStreamingMode"
+  | "workspaceRoot"
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
@@ -168,6 +174,34 @@ const run = Effect.fn("Story.run")(function* (
     nextCommandId: (prefix) => CommandId.make(`${storyName}:${prefix}:${++commandSeq}`),
     nextMessageId: (prefix) => MessageId.make(`${storyName}:${prefix}:${++messageSeq}`),
   };
+  if (harnessOptions.workspaceRoot !== undefined) {
+    const now = yield* DateTime.now;
+    const commandId = commandContext.nextCommandId("project-create");
+    const planned = planProjectCommand({
+      command: {
+        type: "project.create",
+        commandId,
+        projectId: commandContext.defaultProjectId,
+        title: storyName,
+        workspaceRoot: harnessOptions.workspaceRoot,
+      },
+      state: { project: undefined, workspaceOwner: undefined },
+      eventId: EventId.make(`${storyName}:project-created`),
+      now,
+    });
+    if (Result.isFailure(planned)) {
+      return yield* Effect.die(planned.failure);
+    }
+    yield* eventSink
+      .commitProjectCommand({
+        commandId,
+        projectId: commandContext.defaultProjectId,
+        commandType: "project.create",
+        acceptedAt: now,
+        event: planned.success,
+      })
+      .pipe(Effect.orDie);
+  }
 
   const workers = yield* FiberSet.make<void, never>();
   let workerFailure: string | undefined;

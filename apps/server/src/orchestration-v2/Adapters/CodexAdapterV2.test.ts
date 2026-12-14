@@ -6607,22 +6607,27 @@ describe("CodexAdapterV2 file-change approval paths", () => {
             ? "ProviderAdapterSteerRunError"
             : "ProviderAdapterSteerDeclinedError",
         );
-        if (result !== "old-cli") {
-          const monitorRequest = controller
-            .requests()
-            .find(
-              (request) =>
-                request.method === "turn/start" &&
-                (request.params as Record<string, unknown> | undefined)?.toolOutput !== undefined,
-            );
-          assert.deepEqual(
-            (monitorRequest?.params as Record<string, unknown> | undefined)?.toolOutput,
-            {
-              namespace: "t3_code",
-              name: "monitor",
-              output: [{ type: "input_text", text: "Wake" }],
-            },
+        const monitorRequest = controller
+          .requests()
+          .find(
+            (request) =>
+              request.method === "turn/start" &&
+              (request.params as Record<string, unknown> | undefined)?.toolOutput !== undefined,
           );
+        if (result === "old-cli") {
+          assert.isUndefined(monitorRequest);
+        } else {
+          const monitorParams = monitorRequest?.params as Record<string, unknown> | undefined;
+          assert.equal(
+            monitorParams?.threadId,
+            thread.currentProviderThread().nativeThreadRef?.nativeId,
+          );
+          assert.deepEqual(monitorParams?.input, []);
+          assert.deepEqual(monitorParams?.toolOutput, {
+            namespace: "t3_code",
+            name: "monitor",
+            output: [{ type: "input_text", text: "Wake" }],
+          });
         }
         yield* Deferred.succeed(release, undefined);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),

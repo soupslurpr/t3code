@@ -231,7 +231,11 @@ const makeWorktree = Effect.fn("ProviderEventIngestorRegressions.makeWorktree")(
     "initial",
   ]);
   yield* run(repo, ["worktree", "add", "-b", branch, worktreePath]);
-  return { worktreePath, renameBranch: (to: string) => run(worktreePath, ["branch", "-m", to]) };
+  return {
+    repo,
+    worktreePath,
+    renameBranch: (to: string) => run(worktreePath, ["branch", "-m", to]),
+  };
 });
 
 describe("Regressions: Provider Event Ingestion", () => {
@@ -493,9 +497,13 @@ describe("Regressions: Provider Event Ingestion", () => {
       const child = Thread.ref(`worktree-child-${renamed ? "renamed" : "kept"}`);
       const branch = renamed ? "t3/abcd1234" : "child-feature";
       const worktree = yield* makeWorktree(branch);
+      const worktreeStory = Story.make({
+        name: `provider-event-ingestor-worktree-${renamed ? "renamed" : "kept"}`,
+        workspaceRoot: worktree.repo,
+      });
       // T3 renamed the temporary branch before this child's creation committed.
       if (renamed) yield* worktree.renameBranch("generated-branch");
-      return yield* story(
+      return yield* worktreeStory(
         Story.when(Thread.create(parent, { branch, worktreePath: worktree.worktreePath })),
         Story.when(Thread.send(parent, "spawn a helper")),
         Story.turnStarts(parent, "spawn a helper"),

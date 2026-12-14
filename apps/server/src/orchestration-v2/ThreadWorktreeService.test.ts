@@ -30,7 +30,7 @@ import { withWorkspaceTransfer } from "../workspace/workspaceTransferLease.ts";
 import * as Events from "./EventSink.ts";
 import * as Projections from "./ProjectionStore.ts";
 import * as Sessions from "./ProviderSessionManager.ts";
-import { layerNoTaskFolders, layerRealGit } from "./ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders, layerRealGit } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as Worktrees from "./ThreadWorktreeService.ts";
 

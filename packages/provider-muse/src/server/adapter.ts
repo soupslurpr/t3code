@@ -31,7 +31,7 @@ import {
 } from "@t3tools/contracts";
 import type { MuseSettings } from "../settings.ts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { trackAgentProcess, AgentScope } from "@t3tools/shared/AgentScope";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { formatDuration } from "@t3tools/shared/orchestrationTiming";
 import * as Cause from "effect/Cause";
@@ -1880,9 +1880,16 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                     });
                     scopeUnit = wrapped.unit;
                     const unit = wrapped.unit;
+                    let released = false;
+                    let unregisterProcess: (() => void) | undefined;
+                    const releaseProcess = Effect.sync(() => {
+                      released = true;
+                      unregisterProcess?.();
+                      unregisterProcess = undefined;
+                    });
                     const stopScope =
                       unit === undefined
-                        ? Effect.void
+                        ? releaseProcess
                         : yield* Effect.cached(agentScope.stop(unit));
                     const confirmScope = yield* Effect.cached(
                       unit === undefined
@@ -1902,7 +1909,15 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                       onProcessSpawn: (pid: number) =>
                         runSync(
                           unit === undefined
-                            ? trackAgentProcess(agentScope, scope, pid, "muse", input.threadId)
+                            ? Effect.sync(() => {
+                                unregisterProcess?.();
+                                if (released) return;
+                                unregisterProcess = agentScope.processes?.register(
+                                  pid,
+                                  "muse",
+                                  input.threadId,
+                                );
+                              })
                             : agentScope.hold(unit, pid),
                         ),
                       onProcessExit: (exit: ProcessExit) => {

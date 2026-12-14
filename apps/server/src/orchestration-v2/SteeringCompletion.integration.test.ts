@@ -25,7 +25,7 @@ import * as EventSink from "./EventSink.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ThreadMonitors from "../persistence/ThreadMonitors.ts";
 import { makeMonitorContinuationEvent } from "../threadMonitor/ThreadMonitorContinuation.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";

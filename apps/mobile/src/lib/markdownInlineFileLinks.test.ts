@@ -182,11 +182,16 @@ describe("inline code that names a file", () => {
     expect(rewrite(markdown)).toBe(markdown.replace("[`src/math.ts`]", "[math.ts]"));
   });
 
-  it("links to the exact path when it holds backslashes or ampersands", () => {
-    for (const path of ["C:\\repo\\_private\\file.ts", "./src/a&copy;.ts", "./src/[id].ts"]) {
+  it("links to the exact path when it holds backslashes, ampersands, hashes, or question marks", () => {
+    for (const [path, expectedUrl] of [
+      ["C:\\repo\\_private\\file.ts", "C:\\repo\\_private\\file.ts"],
+      ["./src/a&copy;.ts", "/repo/src/a&copy;.ts"],
+      ["./src/[id].ts", "/repo/src/[id].ts"],
+      ["./a%23#literal?.md", "/repo/a%2523%23literal%3F.md"],
+    ] as const) {
       const paragraph = parser.parse(rewrite(`\`${path}\``)).children[0];
       const link = paragraph?.type === "paragraph" ? paragraph.children[0] : undefined;
-      expect(link?.type === "link" && link.url).toBe(path.replace(/^\.\//, "/repo/"));
+      expect(link?.type === "link" && link.url).toBe(expectedUrl);
       expect(
         link?.type === "link" && link.children[0]?.type === "text" && link.children[0].value,
       ).toBe(path);

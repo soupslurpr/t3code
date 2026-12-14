@@ -24,6 +24,9 @@ function makeGitWorkflowLayer(branch: string) {
   return Layer.succeed(
     GitWorkflowService.GitWorkflowService,
     GitWorkflowService.GitWorkflowService.of({
+      isPrunableWorktree: unused,
+      worktreeMembership: unused,
+      hasStrictWorkingTreeChanges: unused,
       repositoryRoot: unused,
       hasCommit: unused,
       hasRefNamed: unused,

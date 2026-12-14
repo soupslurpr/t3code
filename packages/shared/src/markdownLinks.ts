@@ -230,7 +230,10 @@ function looksLikeHostname(segment: string, hasPosition: boolean): boolean {
   return !hasPosition && COUNTRY_HOSTNAME_TLDS.has(lastLabel);
 }
 
-export function inlineCodeFilePathCandidate(codeText: string): string | null {
+export function inlineCodeFilePathCandidate(
+  codeText: string,
+  options?: { readonly literalPath?: boolean },
+): string | null {
   const trimmed = codeText.trim();
   if (trimmed.length === 0 || trimmed.includes("`") || /[<>]/.test(trimmed)) return null;
   if (INLINE_CODE_WHITESPACE_PATTERN.test(trimmed) && !isSpacedAbsoluteFilePath(trimmed)) {
@@ -243,7 +246,7 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
   const hasPosition = position !== undefined;
   const withoutPosition = candidate.replace(INLINE_CODE_POSITION_PATTERN, "");
   // Resolvers cut a path at its first `#` or `?`, so a name holding one would open a cut-off file.
-  if (/[#?]/.test(withoutPosition)) return null;
+  if (!options?.literalPath && /[#?]/.test(withoutPosition)) return null;
   if (!hasPosition && !PATH_SEPARATOR_PATTERN.test(candidate)) return null;
   if (ELIDED_PATH_SEGMENT_PATTERN.test(withoutPosition)) return null;
   if (ROOT_ONLY_PATH_PATTERN.test(withoutPosition)) return null;
@@ -1110,7 +1113,7 @@ export function resolveInlineCodeFileTarget(
   cwd?: string,
   baseDir: string | undefined = cwd,
 ): FilePathPosition | null {
-  const candidate = inlineCodeFilePathCandidate(codeText);
+  const candidate = inlineCodeFilePathCandidate(codeText, { literalPath: true });
   if (!candidate) return null;
   const hash = candidate.match(/#L\d+(?:C\d+|-L?\d+)?$/i)?.[0] ?? "";
   const path = hash ? candidate.slice(0, -hash.length) : candidate;

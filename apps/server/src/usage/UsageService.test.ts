@@ -771,7 +771,7 @@ describe("UsageService", () => {
             reasoningTokens: 5,
           });
           yield* upgraded.awaitPersisted;
-          assert.strictEqual(SCAN_CACHE_FILE_NAME, "usage-scan-cache-v18.json");
+          assert.isTrue(yield* (yield* FileSystem.FileSystem).exists(cachePath));
           const restarted = yield* UsageService.make;
           assert.deepStrictEqual(
             (yield* restarted.readSummary({ ...WINDOW, awaitRefresh: true })).buckets,

@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { makeWorktreeMembershipProbe } from "../git/linkedWorktree.ts";
+import { makeWorktreeMembershipProbe } from "../src/git/linkedWorktree.ts";
 
 import * as GitWorkflow from "../src/git/GitWorkflowService.ts";
 import * as ProjectService from "../src/project/ProjectService.ts";

@@ -429,7 +429,11 @@ export function prepareNativeMarkdown(
   let linkFiles = false;
   if (inferInlineFiles) {
     for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
-      if (inlineCodeFilePathCandidate(code!.replace(INLINE_CODE_SOURCE_CONTINUATION, " "))) {
+      if (
+        inlineCodeFilePathCandidate(code!.replace(INLINE_CODE_SOURCE_CONTINUATION, " "), {
+          literalPath: true,
+        })
+      ) {
         linkFiles = true;
         break;
       }

@@ -15,6 +15,7 @@ const testState = vi.hoisted(() => ({
   clipboard: vi.fn(),
   sessionAtom: null as unknown,
   serverVersions: new Map<string, string>(),
+  forkBuilds: new Map<string, { readonly channel: string; readonly revision: string | null }>(),
 }));
 
 vi.mock(import("~/hooks/useCopyToClipboard"), async (original) => ({
@@ -39,13 +40,22 @@ vi.mock(import("~/state/session"), async (original) => {
 });
 vi.mock(import("~/state/entities"), async (original) => ({
   ...(await original()),
-  useServerConfigs: (() =>
-    new Map(
-      [...testState.serverVersions].map(([id, serverVersion]) => [
+  useServerConfigs: (() => {
+    const ids = new Set([...testState.serverVersions.keys(), ...testState.forkBuilds.keys()]);
+    return new Map(
+      [...ids].map((id) => [
         id,
-        { environment: { serverVersion } },
+        {
+          environment: {
+            ...(testState.serverVersions.has(id)
+              ? { serverVersion: testState.serverVersions.get(id) }
+              : {}),
+            ...(testState.forkBuilds.has(id) ? { forkBuild: testState.forkBuilds.get(id) } : {}),
+          },
+        },
       ]),
-    )) as never,
+    );
+  }) as never,
 }));
 vi.mock(import("~/state/use-atom-command"), async (original) => ({
   ...(await original()),
@@ -96,6 +106,7 @@ function setup(): Disposable {
   testState.toast.mockReset();
   testState.clipboard.mockReset();
   testState.serverVersions.clear();
+  testState.forkBuilds.clear();
   sessionAtom = Atom.make<SessionResult>(AsyncResult.success(currentSession));
   testState.sessionAtom = sessionAtom;
   resetConfirmDialogForTests();
@@ -164,6 +175,38 @@ describe("ServerUpdateAction", () => {
       expect(testState.updateServer).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
   );
+
+  it("refuses upstream manual update commands for standalone fork servers while keeping upstream remotes", async () => {
+    using _state = setup();
+    testState.forkBuilds.set("env-fork", { channel: "soupslurpr", revision: null });
+
+    await using forkButton = await renderAction({
+      environmentId: "env-fork" as EnvironmentId,
+      selfUpdate: null,
+    });
+    expect(forkButton.container.textContent).toContain(
+      "Built-in updates are disabled for this fork. Update the installed package manually.",
+    );
+    expect(button(forkButton)).toBeUndefined();
+
+    await using forkIcon = await renderAction({
+      environmentId: "env-fork" as EnvironmentId,
+      selfUpdate: null,
+      appearance: "icon",
+    });
+    expect(button(forkIcon)!.disabled).toBe(true);
+    expect(button(forkIcon)!.getAttribute("aria-label")).toContain(
+      "Built-in updates are disabled for this fork.",
+    );
+
+    await using upstreamButton = await renderAction({
+      environmentId: "env-upstream" as EnvironmentId,
+      selfUpdate: null,
+    });
+    expect(button(upstreamButton, "Copy relaunch command")).toBeDefined();
+    await click(upstreamButton, "Copy relaunch command");
+    expect(testState.clipboard).toHaveBeenCalledWith("npx t3@0.0.31");
+  });
 });
 
 describe("ServerUpdatesAction", () => {
