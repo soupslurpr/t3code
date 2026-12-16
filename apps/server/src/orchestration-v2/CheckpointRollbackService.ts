@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as ServerConfig from "../config.ts";
+import { makeReadScratchPaths } from "../project/ManagedProjectFolders.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -146,6 +147,7 @@ export const layer: Layer.Layer<
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const readScratchPaths = yield* makeReadScratchPaths;
 
     // Merges `from` into `to` by renaming; an entry `to` already has stays as it is there.
     const moveMissingEntries = Effect.fn("orchestrationV2.checkpointRollback.moveMissingEntries")(
@@ -208,7 +210,14 @@ export const layer: Layer.Layer<
         context;
       const restoreFiles = input.restoreFiles !== false;
       const { worktreePath, branch } = context.thread;
-      const taskFolder = worktreePath === null ? null : yield* taskFolders.find(worktreePath);
+      const project =
+        worktreePath === null ? Option.none() : yield* projects.get(context.thread.projectId);
+      const isScratchFolder =
+        worktreePath !== null &&
+        Option.isSome(project) &&
+        (yield* readScratchPaths()).ownsFolder(project.value.workspaceRoot, worktreePath);
+      const taskFolder =
+        worktreePath === null || isScratchFolder ? null : yield* taskFolders.find(worktreePath);
       // A linked project folder is not a repository: it has no snapshot, by design.
       const linkedProjectFolder = taskFolder !== null && !taskFolder.projectIsWorktree;
       const invalidTarget = () =>
@@ -343,31 +352,75 @@ export const layer: Layer.Layer<
           !(yield* fileSystem.exists(path.join(worktreePath, ".git")));
         if (
           (leftover || !(yield* fileSystem.exists(worktreePath))) &&
-          (yield* isManagedWorktreePath(worktreePath))
+          !isScratchFolder &&
+          (yield* isManagedWorktreePath(worktreePath)) &&
+          Option.isSome(project)
         ) {
           yield* ensureProviderCanOpen;
-          const project = yield* projects.get(context.thread.projectId);
-          if (Option.isSome(project)) {
-            const recreate = gitWorkflow.createWorktree(
-              { cwd: project.value.workspaceRoot, refName: branch, path: worktreePath },
-              { recoverPrunableRegistration: true, refreshIndexBeforeReturning: true },
+          const recreate = gitWorkflow.createWorktree(
+            { cwd: project.value.workspaceRoot, refName: branch, path: worktreePath },
+            { recoverPrunableRegistration: true, refreshIndexBeforeReturning: true },
+          );
+          if (leftover) {
+            if (!(yield* isolated)) return yield* sharedWorkspace();
+            yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                const aside = yield* fileSystem.makeTempDirectory({
+                  directory: path.dirname(worktreePath),
+                  prefix: ".t3-replaced-",
+                });
+                yield* fileSystem.rename(worktreePath, path.join(aside, "folder"));
+                setAside = { worktreePath, aside };
+              }),
             );
-            if (leftover) {
-              if (!(yield* isolated)) return yield* sharedWorkspace();
-              yield* Effect.uninterruptible(
-                Effect.gen(function* () {
-                  const aside = yield* fileSystem.makeTempDirectory({
-                    directory: path.dirname(worktreePath),
-                    prefix: ".t3-replaced-",
-                  });
-                  yield* fileSystem.rename(worktreePath, path.join(aside, "folder"));
-                  setAside = { worktreePath, aside };
-                }),
-              );
-              yield* recreate;
-            } else {
-              yield* recreate;
-            }
+            yield* recreate;
+          } else {
+            yield* recreate;
+          }
+        }
+      }
+
+      if (isScratchFolder && worktreePath !== null) {
+        const entry = yield* fileSystem
+          .lstat(worktreePath)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
+        // Reject leaf symlinks and non-directories before opening a session or restoring files.
+        if (entry !== null && entry.type !== "Directory") {
+          return yield* new CheckpointRollbackExecutionError({
+            reason: "unexpected-failure",
+            threadId: input.threadId,
+            providerThreadId: input.providerThreadId,
+            checkpointId: input.checkpointId,
+            cause: new Error("The thread workspace path is not a directory."),
+          });
+        }
+        if (restoreFiles) {
+          const hasGit =
+            entry !== null && (yield* fileSystem.exists(path.join(worktreePath, ".git")));
+          const hasCheckpoint =
+            hasGit &&
+            checkpoint.ref !== null &&
+            (yield* gitWorkflow
+              .hasCommit({ cwd: worktreePath, refName: checkpoint.ref })
+              .pipe(Effect.orElseSucceed(() => false)));
+          if (!hasCheckpoint) {
+            return yield* new CheckpointRollbackExecutionError({
+              reason: "unexpected-failure",
+              threadId: input.threadId,
+              providerThreadId: input.providerThreadId,
+              checkpointId: input.checkpointId,
+              cause: new CheckpointRestoreError({
+                scopeId: scope.id,
+                checkpointId: checkpoint.id,
+                cause: new Error(
+                  entry === null
+                    ? "The thread workspace folder no longer exists."
+                    : !hasGit
+                      ? "The thread workspace is no longer a Git repository."
+                      : "The checkpoint snapshot is no longer in this workspace.",
+                ),
+              }),
+            });
           }
         }
       }

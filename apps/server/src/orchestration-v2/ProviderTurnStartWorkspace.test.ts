@@ -38,9 +38,8 @@ const layerRestore = WorktreeRestore.layerThreadWorktreeRestore.pipe(
   Layer.provideMerge(RuntimeLayer.layerProjectService.pipe(Layer.provide(layerProjectMetadata))),
   Layer.provideMerge(
     TaskFolders.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(TaskFolderStore.layer, ProjectionStore.layer, LayoutCommandApprovals.layer),
-      ),
+      Layer.provideMerge(TaskFolderStore.layer),
+      Layer.provide(Layer.mergeAll(ProjectionStore.layer, LayoutCommandApprovals.layer)),
       Layer.provide(ManagedPolicy.layerTest()),
     ),
   ),
@@ -361,6 +360,63 @@ it.effect("recreates missing Scratch folders only in the Scratch root", () =>
     const outside = path.join(workspaceRoot, "notes");
     yield* restore.restore({ ...thread, worktreePath: outside, branch: null });
     assert.isFalse(yield* fs.exists(outside));
+    const link = path.join(scratch, "link");
+    yield* fs.symlink(workspaceRoot, link);
+    const linked = { ...thread, projectId, worktreePath: link, branch: null };
+    assert.equal((yield* Effect.flip(restore.restore(linked)))._tag, "WorktreeRecreateError");
+    const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
+    const realWorkspaceRoot = yield* fs.realPath(workspaceRoot);
+    yield* taskFolderStore.put({
+      root: realWorkspaceRoot,
+      projectId: thread.projectId,
+      projectRoot: realWorkspaceRoot,
+      anchor: "project",
+      projectPath: realWorkspaceRoot,
+      projectIsWorktree: false,
+      repositories: [],
+    });
+    assert.equal(
+      (yield* Effect.flip(restore.restore({ ...linked, branch: "main" })))._tag,
+      "WorktreeRecreateError",
+    );
+    yield* fs.remove(link);
+    yield* fs.symlink(outside, link);
+    assert.equal(
+      (yield* Effect.flip(restore.restore({ ...linked, branch: "main" })))._tag,
+      "WorktreeRecreateError",
+    );
+    assert.isFalse(yield* fs.exists(outside));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a Scratch folder usable after git init records its branch", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, git, restore, thread } = yield* fixture;
+    const scratch = path.join(baseDir, "scratch");
+    const worktreePath = path.join(scratch, "notes");
+    yield* fs.makeDirectory(worktreePath, { recursive: true });
+    const projectId = yield* registerProject(scratch);
+    const binding = { ...thread, projectId, worktreePath, branch: "main" };
+    yield* git(worktreePath, ["init", "-b", binding.branch]);
+    const notes = path.join(worktreePath, "notes.md");
+    yield* fs.writeFileString(notes, "keep me");
+
+    yield* restore.restore(binding);
+    assert.equal(yield* git(worktreePath, ["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert.isUndefined(yield* restore.pendingSetup(binding));
+    const foreign = yield* Effect.flip(
+      restore.restore({ ...binding, projectId: thread.projectId }),
+    );
+    assert.equal(foreign.message, "A foreign folder occupies this worktree path.");
+    assert.equal(yield* fs.readFileString(notes), "keep me");
+
+    yield* fs.remove(path.join(worktreePath, ".git"), { recursive: true });
+    yield* restore.restore(binding);
+    assert.equal(yield* fs.readFileString(notes), "keep me");
+    yield* fs.remove(worktreePath, { recursive: true });
+    yield* restore.restore(binding);
+    assert.deepEqual(yield* fs.readDirectory(worktreePath), []);
+    assert.isUndefined(yield* restore.pendingSetup(binding));
   }).pipe(Effect.provide(layerTest)),
 );
 

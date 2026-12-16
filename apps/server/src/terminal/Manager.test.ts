@@ -587,6 +587,7 @@ it.layer(
               layerThreadWorktreeRestore,
               Layer.mergeAll(
                 Layer.mock(ServerConfig.ServerConfig)({
+                  baseDir,
                   worktreesDir,
                   stateDir: path.join(baseDir, "state"),
                 } as ServerConfig.ServerConfig["Service"]),

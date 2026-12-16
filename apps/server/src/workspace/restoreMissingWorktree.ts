@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
+import { makeReadScratchPaths } from "../project/ManagedProjectFolders.ts";
 import { parseGitfileTarget } from "../project/worktreeContainer.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -75,30 +75,14 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
   const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
   const projects = yield* ProjectService.ProjectService;
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
-  const serverConfig = yield* ServerConfig.ServerConfig;
-
-  // Storage cleanup prunes idle No project folders, which have no branch to restore from.
-  // An empty folder, only directly inside the No project's own root, lets the thread run again.
-  const recreateScratchFolder = Effect.fn("restoreMissingWorktree.recreateScratchFolder")(
-    function* (thread: WorktreeThread, folder: string) {
-      if (path.resolve(folder) !== folder || (yield* fileSystem.exists(folder))) return;
-      const project = Option.getOrUndefined(yield* projects.getById(thread.projectId));
-      if (project === undefined || path.dirname(folder) !== path.resolve(project.workspaceRoot))
-        return;
-      const root = scratchFolderRoot(serverConfig.baseDir, path);
-      const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
-      if (path.dirname(folder) !== root && path.dirname(folder) !== realRoot) return;
-      yield* Effect.logWarning("recreating missing scratch folder", {
-        threadId: thread.id,
-        folder,
-      });
-      yield* fileSystem.makeDirectory(folder, { recursive: true });
-    },
-    // Turn start reports a folder that is still missing.
-    Effect.orElseSucceed(() => undefined),
-  );
+  const readScratchPaths = yield* makeReadScratchPaths;
 
   const taskFolders = Option.getOrUndefined(yield* Effect.serviceOption(TaskFolders.TaskFolders));
+
+  const lstatIfPresent = (folder: string) =>
+    fileSystem
+      .lstat(folder)
+      .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(null)));
 
   const isLeftoverEntry = (worktreePath: string, entry: string) =>
     entry === "node_modules" || entry === ".next"
@@ -281,6 +265,25 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
     const { worktreePath, branch } = thread;
     if (worktreePath === null) return { status: "local" } as const;
     const run = Effect.gen(function* () {
+      if (branch === null && (yield* lstatIfPresent(worktreePath))?.type === "Directory")
+        return { status: "present" } as const;
+      const project = Option.getOrUndefined(yield* projects.getById(thread.projectId));
+      if (
+        project !== undefined &&
+        (yield* readScratchPaths()).ownsFolder(project.workspaceRoot, worktreePath)
+      ) {
+        const entry = yield* lstatIfPresent(worktreePath);
+        if (entry === null) {
+          yield* Effect.logWarning("recreating missing scratch folder", {
+            threadId: thread.id,
+            folder: worktreePath,
+          });
+          yield* fileSystem.makeDirectory(worktreePath, { recursive: true });
+        } else if (entry.type !== "Directory") {
+          return yield* Effect.fail("The thread workspace path is not a directory.");
+        }
+        return { status: "present" } as const;
+      }
       if (branch !== null && taskFolders !== undefined) {
         // A task folder can miss one repository's worktree while the thread's own folder is there.
         const taskFolder = yield* taskFolders
@@ -328,25 +331,13 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
           return { status: recreated ? ("recreated" as const) : ("present" as const) };
         }
       }
+      if (!project) return yield* Effect.fail("The thread project is unavailable.");
+      const cwd = project.workspaceRoot;
       const exists = yield* fileSystem.exists(worktreePath);
       if (exists && branch === null) {
         if ((yield* fileSystem.stat(worktreePath)).type !== "Directory")
           return yield* Effect.fail("The thread workspace path is not a directory.");
         return { status: "present" } as const;
-      }
-      const project = Option.getOrUndefined(yield* projects.getById(thread.projectId));
-      if (!project) return yield* Effect.fail("The thread project is unavailable.");
-      const cwd = project.workspaceRoot;
-      if (branch === null) {
-        const root = scratchFolderRoot(serverConfig.baseDir, path);
-        const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => root));
-        if (
-          [root, realRoot].includes(path.dirname(worktreePath)) &&
-          path.dirname(worktreePath) === path.resolve(cwd)
-        ) {
-          yield* recreateScratchFolder(thread, worktreePath);
-          return { status: "present" } as const;
-        }
       }
       const occupied = () => Effect.fail("A foreign folder occupies this worktree path.");
       if (exists && (yield* fileSystem.exists(path.join(worktreePath, ".git")))) {

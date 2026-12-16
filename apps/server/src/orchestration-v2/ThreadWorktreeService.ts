@@ -17,9 +17,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as ServerConfig from "../config.ts";
 import * as Git from "../git/GitWorkflowService.ts";
-import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
+import { makeReadScratchPaths } from "../project/ManagedProjectFolders.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as Terminals from "../terminal/Manager.ts";
 import * as Native from "../computer/DesktopExecutionAuthorizationChannel.ts";
@@ -74,7 +73,7 @@ export const makeEnsureThreadWorktree = Effect.fn("makeEnsureThreadWorktree")(fu
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const scratchRoot = scratchFolderRoot((yield* ServerConfig.ServerConfig).baseDir, path);
+  const readScratchPaths = yield* makeReadScratchPaths;
   const sql = yield* SqlClient.SqlClient;
   const terminals = yield* Terminals.TerminalManager;
   const sessions = yield* Sessions.ProviderSessionManagerV2;
@@ -421,15 +420,7 @@ const make = Effect.gen(function* () {
         .pipe(Effect.mapError((cause) => refusal(thread, "project-missing", cause))),
     );
     if (!project) return yield* refusal(thread, "project-missing");
-    // Existing private folders still belong to No project when new scratch threads are disabled.
-    const realScratchRoot = yield* fs
-      .realPath(scratchRoot)
-      .pipe(Effect.orElseSucceed(() => scratchRoot));
-    if (
-      [scratchRoot, realScratchRoot].some(
-        (root) => path.relative(root, project.workspaceRoot) === "",
-      )
-    )
+    if ((yield* readScratchPaths()).isRoot(project.workspaceRoot))
       return yield* refusal(thread, "not-a-worktree-thread");
     return { cwd: project.workspaceRoot, path: thread.worktreePath };
   });

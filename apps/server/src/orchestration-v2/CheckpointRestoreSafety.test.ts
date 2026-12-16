@@ -169,6 +169,7 @@ const initGitRepo = (cwd: string, files: Record<string, string>) =>
   });
 
 const makeRealGitRollbackLayer = (options: {
+  readonly baseDir?: string;
   readonly worktreesDir: string;
   readonly instanceId: ProviderInstanceId;
   readonly onRollbackThread?: () => Effect.Effect<void>;
@@ -178,6 +179,7 @@ const makeRealGitRollbackLayer = (options: {
     ServerConfig.ServerConfig,
     Effect.map(ServerConfig.ServerConfig, (config) => ({
       ...config,
+      baseDir: options.baseDir ?? config.baseDir,
       worktreesDir: options.worktreesDir,
     })),
   ).pipe(
@@ -856,6 +858,77 @@ it.effect.each([
     const result = yield* checkIsolated({ id: parentId, worktreePath }, { cwd: worktreePath });
     assert.equal(result, isolated);
   }).pipe(Effect.scoped, Effect.provide(makeIsolationStoreLayer())),
+);
+
+it.effect("a file rewind never replaces a Scratch folder with the parent repository's branch", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-restore-scratch-" }),
+    );
+    const workspaceRoot = path.join(baseDir, "scratch");
+    const worktreePath = path.join(workspaceRoot, "notes");
+    const otherCheckout = path.join(baseDir, "other-checkout");
+    const instanceId = ProviderInstanceId.make("restore-instance");
+    const target = {
+      threadId: ThreadId.make("restore-scratch"),
+      providerThreadId: ProviderThreadId.make("restore-provider"),
+      checkpointId: CheckpointId.make("restore-checkpoint"),
+      scopeId: CheckpointScopeId.make("restore-scope"),
+    };
+    let rollbackCalls = 0;
+    yield* Effect.gen(function* () {
+      const git = yield* initGitRepo(workspaceRoot, { "README.md": "unrelated" });
+      yield* git("branch", "notes");
+      const scratch = yield* initGitRepo(worktreePath, { "notes.md": "scratch" });
+      yield* scratch("switch", "-c", "notes");
+      const baselineRef = yield* CheckpointService.checkpointRefForScopeOrdinal({
+        scopeId: target.scopeId,
+        ordinalWithinScope: 0,
+      });
+      const other = yield* initGitRepo(otherCheckout, { "notes.md": "other-base" });
+      yield* other("update-ref", baselineRef, "HEAD");
+      yield* fs.writeFileString(path.join(otherCheckout, "notes.md"), "other-edited");
+      yield* seedRealGitRollbackThread({
+        ...target,
+        prefix: "scratch",
+        projectId: ProjectId.make("scratch-project"),
+        workspaceRoot,
+        instanceId,
+        providerSessionId: ProviderSessionId.make("restore-session"),
+        worktreePath,
+        branch: "notes",
+      });
+      const gitPath = path.join(worktreePath, ".git");
+      yield* fs.remove(gitPath, { recursive: true });
+      const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+      const error = yield* Effect.flip(service.execute({ ...target, restoreFiles: true }));
+      assert.instanceOf(error.cause, CheckpointService.CheckpointRestoreError);
+      assert.equal(rollbackCalls, 0);
+      assert.deepEqual(yield* fs.readDirectory(worktreePath), ["notes.md"]);
+      assert.equal(yield* fs.readFileString(path.join(worktreePath, "notes.md")), "scratch");
+
+      yield* fs.remove(worktreePath, { recursive: true });
+      yield* fs.symlink(otherCheckout, worktreePath);
+      const symlinkError = yield* Effect.flip(service.execute({ ...target, restoreFiles: true }));
+      assert.equal(symlinkError.reason, "unexpected-failure");
+      assert.equal(rollbackCalls, 0);
+      assert.equal(yield* fs.readFileString(path.join(otherCheckout, "notes.md")), "other-edited");
+    }).pipe(
+      Effect.provide(
+        makeRealGitRollbackLayer({
+          baseDir,
+          worktreesDir: baseDir,
+          instanceId,
+          onRollbackThread: () =>
+            Effect.sync(() => {
+              rollbackCalls += 1;
+            }),
+        }),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 it.effect(

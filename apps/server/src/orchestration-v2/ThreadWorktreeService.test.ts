@@ -342,11 +342,13 @@ it.effect("keeps private folders bound and removes only the confirmed, idle Git 
           .pipe(Effect.flip),
       ).toMatchObject({ _tag: "WorktreeRecreateError" });
       const privateFolder = path.join(scratchStorage, "private-thread");
-      yield* fs.makeDirectory(privateFolder, { recursive: true });
+      yield* fs.makeDirectory(scratchStorage);
       yield* fs.symlink(scratchStorage, scratchRoot);
-      yield* fs.writeFileString(path.join(privateFolder, "notes"), "private");
-      thread = { ...thread, projectId: scratchId, worktreePath: privateFolder, branch: null };
+      thread = { ...thread, projectId: scratchId, worktreePath: privateFolder, branch: "main" };
       const scratch = { expectedBinding: threadWorktreeBinding(thread), force: true };
+      expect(yield* worktrees.ensure(thread, runId)).toEqual({ status: "present" });
+      expect(yield* fs.readDirectory(privateFolder)).toEqual([]);
+      yield* fs.writeFileString(path.join(privateFolder, "notes"), "private");
       for (const removeWorktree of [false, true]) {
         expect(
           yield* worktrees.detach(id, { ...scratch, removeWorktree }).pipe(Effect.flip),

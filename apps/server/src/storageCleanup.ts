@@ -49,7 +49,7 @@ import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
-import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
+import { makeReadScratchPaths } from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
@@ -367,6 +367,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
   const nativeDesktop = yield* NativeDesktopAuthorization.DesktopExecutionAuthorizationChannel;
+  const readScratchPaths = yield* makeReadScratchPaths;
   const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
@@ -1447,17 +1448,24 @@ const make = Effect.gen(function* () {
       );
       if (root !== null && !isFilesystemRoot(root, path)) roots.push(root);
     }
-    const scratchRoot = yield* fs
-      .realPath(scratchFolderRoot(config.baseDir, path))
-      .pipe(Effect.orElseSucceed(() => null));
+    const scratchPaths = yield* readScratchPaths();
+    const scratchRoot = scratchPaths.realRoot;
     // Nothing can bring a scratch folder's files back, so these hold whatever the retention says.
     const scratchKeepReason = Effect.fn("StorageCleanup.scratchKeepReason")(function* (
       folder: string,
       threadIds: ReadonlyArray<string>,
       rules: WorktreeCleanupRules,
     ) {
+      const stat = yield* fs.lstat(folder);
+      if (stat.type === "SymbolicLink") return "folder is a symbolic link";
+      if (stat.type !== "Directory") return "not a directory";
       const realParent = yield* fs.realPath(path.dirname(folder));
-      if ((yield* fs.realPath(folder)) !== path.join(realParent, path.basename(folder)))
+      const realFolder = yield* fs.realPath(folder);
+      if (
+        realFolder !== path.join(realParent, path.basename(folder)) ||
+        scratchRoot === null ||
+        pathKey(realParent) !== pathKey(scratchRoot)
+      )
         return "folder is a symbolic link";
       // Every file here is untracked, and only "tracked-changes" lets cleanup delete those.
       if (rules.worktreeKeepWhen !== "tracked-changes") {
@@ -1607,12 +1615,7 @@ const make = Effect.gen(function* () {
           ? Effect.succeed(false)
           : thread.branch !== null
             ? Effect.succeed(true)
-            : canonical(thread.worktreePath).pipe(
-                Effect.map(
-                  (key) =>
-                    scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
-                ),
-              ),
+            : Effect.succeed(scratchPaths.ownsFolder(thread.workspaceRoot, thread.worktreePath)),
     );
     const snapshot = yield* readThreads();
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -1675,11 +1678,6 @@ const make = Effect.gen(function* () {
       const worktreeKey = yield* canonical(worktreePath);
       const worktreePaths = [worktreePath, worktreeKey];
       const group = groups.get(worktreeKey) ?? [];
-      // No project threads have no branch; their folders sit directly in the scratch root.
-      const scratch =
-        thread.branch === null &&
-        scratchRoot !== null &&
-        pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
       const settlementChain = deleted
@@ -1690,6 +1688,11 @@ const make = Effect.gen(function* () {
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : snapshot.projects.find((entry) => entry.id === thread.projectId);
+      // A No project thread's folder stays a scratch folder even after `git init` sets a branch.
+      const scratchProject = project !== undefined && scratchPaths.isRoot(project.workspaceRoot);
+      const scratch =
+        project !== undefined &&
+        scratchPaths.ownsFolder(project.workspaceRoot, thread.worktreePath!);
       const entry: StorageCleanupReportEntry = {
         kind: "worktree",
         outcome: "kept",
@@ -1711,7 +1714,7 @@ const make = Effect.gen(function* () {
         return reason;
       };
       yield* Effect.gen(function* () {
-        const taskFolder = yield* taskFolders.find(worktreePath);
+        const taskFolder = scratch || scratchProject ? null : yield* taskFolders.find(worktreePath);
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
         const guardedPaths =
@@ -1737,10 +1740,11 @@ const make = Effect.gen(function* () {
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
+        if (scratchProject && !scratch) return keep("outside the scratch folder");
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");
-        if (group.some((member) => member.branch !== thread.branch))
+        if (!scratch && group.some((member) => member.branch !== thread.branch))
           return keep("a subagent thread's branch differs from this worktree's branch");
         if (yield* hasTerminal(guardedPaths)) return keep(waitForStop("open terminal"));
         if (members.some((member) => pendingSettleScripts.has(member.id)))
@@ -1846,7 +1850,7 @@ const make = Effect.gen(function* () {
               const previous = group.find((member) => member.id === shell.id);
               return (
                 previous === undefined ||
-                shell.branch !== thread.branch ||
+                shell.branch !== previous.branch ||
                 !Equal.equals(shell.settledAt, previous.settledAt) ||
                 (shell.settledAt !== null && !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
                 !storageCleanupThreadIdle(shell, now, serverSettings) ||

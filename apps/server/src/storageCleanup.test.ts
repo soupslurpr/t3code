@@ -507,7 +507,11 @@ const cleanupFixture = (
                     : strings.join("").includes("deleted_at IS NOT NULL")
                       ? deletedThreads.map((thread) => ({
                           payload_json: JSON.stringify(thread),
-                          workspaceRoot: repo,
+                          workspaceRoot:
+                            projectRoots.find(
+                              (_, index) =>
+                                ProjectId.make(`project-${index + 1}`) === thread.projectId,
+                            ) ?? repo,
                         }))
                       : strings.join("").includes('AS "worktreePath"')
                         ? [
@@ -2376,7 +2380,10 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer)),
   );
 
-  it.effect("removes a deleted No project thread's scratch folder", () =>
+  it.effect.each([
+    { name: "without a branch", branch: null },
+    { name: "with stale branch metadata", branch: "master" },
+  ] as const)("removes a deleted No project thread's scratch folder ($name)", ({ branch }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW_MS);
       const fixture = yield* cleanupFixture({
@@ -2385,16 +2392,15 @@ describe("deleted thread worktrees", () => {
         worktreeOnDelete: true,
         worktreeKeepWhen: "tracked-changes",
       });
-      const scratchRoot = `${fixture.config.baseDir}/scratch`;
-      const folder = `${scratchRoot}/quiet-otter`;
+      const path = yield* Path.Path;
+      const scratchRoot = path.join(fixture.config.baseDir, "scratch");
+      const folder = path.join(scratchRoot, "quiet-otter");
       yield* fixture.fs.makeDirectory(folder, { recursive: true });
-      yield* fixture.fs.writeFileString(`${folder}/notes.md`, "scratch\n");
+      yield* fixture.fs.writeFileString(path.join(folder, "notes.md"), "scratch\n");
       fixture.setProjectRoots([scratchRoot]);
       fixture.setStoredWorktreePaths([]);
       fixture.setThreads([]);
-      fixture.setDeletedThreads([
-        shell({ worktreePath: folder, branch: null, deletedAt: at(-DAY_MS) }),
-      ]);
+      fixture.setDeletedThreads([shell({ worktreePath: folder, branch, deletedAt: at(-DAY_MS) })]);
       const report = yield* fixture.service.runNow;
       expect(report.entries).toEqual([
         expect.objectContaining({ path: folder, outcome: "removed" }),
@@ -2672,29 +2678,61 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
-  it.effect("removes an idle No project thread's scratch folder past the retention", () =>
-    runCleanupTest(
-      Effect.gen(function* () {
-        yield* TestClock.setTime(NOW_MS);
-        const fixture = yield* cleanupFixture();
-        const scratchRoot = `${fixture.config.baseDir}/scratch`;
-        const folder = `${scratchRoot}/quiet-otter`;
-        yield* fixture.fs.makeDirectory(folder, { recursive: true });
-        yield* fixture.fs.writeFileString(`${folder}/notes.md`, "scratch\n");
-        fixture.setProjectRoots([scratchRoot]);
-        fixture.setStoredWorktreePaths([]);
-        // Only this rule lets cleanup delete untracked files, which is all a scratch folder has.
-        fixture.setPolicy("tracked-changes");
-        fixture.setThreads([
-          shell({ worktreePath: folder, settledAt: at(-20 * DAY_MS), status: "completed" }),
-        ]);
-        const report = yield* fixture.service.runNow;
-        expect(report.entries).toEqual([
-          expect.objectContaining({ path: folder, outcome: "removed" }),
-        ]);
-        expect(yield* fixture.fs.exists(folder)).toBe(false);
-      }),
-    ),
+  it.effect.each([
+    {
+      name: "idle without a branch",
+      threads: (folder: string) => [
+        shell({ worktreePath: folder, settledAt: at(-20 * DAY_MS), status: "completed" }),
+      ],
+    },
+    {
+      name: "idle with stale branch metadata and mixed shared subagent metadata",
+      threads: (folder: string) => [
+        shell({
+          id: ThreadId.make("thread-1"),
+          worktreePath: folder,
+          branch: "master",
+          settledAt: at(-20 * DAY_MS),
+          status: "completed",
+        }),
+        shell({
+          id: ThreadId.make("thread-2"),
+          worktreePath: folder,
+          branch: null,
+          lineage: {
+            parentThreadId: ThreadId.make("thread-1"),
+            relationshipToParent: "subagent",
+            rootThreadId: ThreadId.make("thread-1"),
+          },
+          settledAt: at(-20 * DAY_MS),
+          status: "completed",
+        }),
+      ],
+    },
+  ] as const)(
+    "removes an idle No project thread's scratch folder past the retention ($name)",
+    ({ threads }) =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* cleanupFixture();
+          const path = yield* Path.Path;
+          const scratchRoot = path.join(fixture.config.baseDir, "scratch");
+          const folder = path.join(scratchRoot, "quiet-otter");
+          yield* fixture.fs.makeDirectory(folder, { recursive: true });
+          yield* fixture.fs.writeFileString(path.join(folder, "notes.md"), "scratch\n");
+          fixture.setProjectRoots([scratchRoot]);
+          fixture.setStoredWorktreePaths([]);
+          // Only this rule lets cleanup delete untracked files, which is all a scratch folder has.
+          fixture.setPolicy("tracked-changes");
+          fixture.setThreads(threads(folder));
+          const report = yield* fixture.service.runNow;
+          expect(report.entries).toEqual([
+            expect.objectContaining({ path: folder, outcome: "removed" }),
+          ]);
+          expect(yield* fixture.fs.exists(folder)).toBe(false);
+        }),
+      ),
   );
   it.effect.each([
     {
@@ -2702,6 +2740,27 @@ describe("storage cleanup reports and local file policies", () => {
       policy: "tracked-changes",
       repository: "clone/.git",
       reason: "Contains a nested Git repository",
+    },
+    {
+      name: "a Git repository at its root with recorded branch metadata",
+      policy: "tracked-changes",
+      repository: ".git",
+      branch: "master",
+      reason: "Contains a nested Git repository",
+    },
+    {
+      name: "a regular file replacing the folder path",
+      policy: "tracked-changes",
+      regularFile: true,
+      branch: "master",
+      reason: "Not a directory",
+    },
+    {
+      name: "a symlink to an unrelated task folder",
+      policy: "tracked-changes",
+      taskFolderSymlink: true,
+      branch: "master",
+      reason: "Folder is a symbolic link",
     },
     { name: "files under the default keep rule", reason: "Has local files (notes.md)" },
     {
@@ -2715,11 +2774,17 @@ describe("storage cleanup reports and local file policies", () => {
     ({
       policy,
       repository,
+      regularFile,
+      taskFolderSymlink,
+      branch,
       scheduled,
       reason,
     }: {
       readonly policy?: WorktreeKeepWhen;
       readonly repository?: string;
+      readonly regularFile?: boolean;
+      readonly taskFolderSymlink?: boolean;
+      readonly branch?: string;
       readonly scheduled?: boolean;
       readonly reason: string;
     }) =>
@@ -2727,15 +2792,45 @@ describe("storage cleanup reports and local file policies", () => {
         Effect.gen(function* () {
           yield* TestClock.setTime(NOW_MS);
           const fixture = yield* cleanupFixture();
-          const scratchRoot = `${fixture.config.baseDir}/scratch`;
-          const folder = `${scratchRoot}/quiet-otter`;
-          yield* fixture.fs.makeDirectory(
-            repository === undefined ? folder : `${folder}/${repository}`,
-            { recursive: true },
-          );
-          yield* fixture.fs.writeFileString(`${folder}/notes.md`, "scratch\n");
+          const path = yield* Path.Path;
+          const scratchRoot = path.join(fixture.config.baseDir, "scratch");
+          const folder = path.join(scratchRoot, "quiet-otter");
+          let taskRemoveCalls = 0;
+          if (regularFile) {
+            yield* fixture.fs.makeDirectory(scratchRoot, { recursive: true });
+            yield* fixture.fs.writeFileString(folder, "keep this file\n");
+          } else if (taskFolderSymlink) {
+            const target = path.join(fixture.config.worktreesDir, "other-task");
+            yield* fixture.fs.makeDirectory(scratchRoot, { recursive: true });
+            yield* fixture.fs.makeDirectory(target, { recursive: true });
+            yield* fixture.fs.writeFileString(path.join(target, "notes.md"), "keep task\n");
+            yield* fixture.fs.symlink(target, folder);
+            fixture.setTaskFolders({
+              find: () =>
+                Effect.succeed({
+                  root: target,
+                  projectId: ProjectId.make("project-other"),
+                  projectRoot: fixture.repo,
+                  anchor: "project",
+                  projectPath: target,
+                  projectIsWorktree: false,
+                  repositories: [],
+                }),
+              remove: () =>
+                Effect.sync(() => {
+                  taskRemoveCalls += 1;
+                  return { removed: [target], kept: [] };
+                }),
+            });
+          } else {
+            yield* fixture.fs.makeDirectory(
+              repository === undefined ? folder : path.join(folder, repository),
+              { recursive: true },
+            );
+            yield* fixture.fs.writeFileString(path.join(folder, "notes.md"), "scratch\n");
+          }
           // No thread owns this one, so it is listed and never removed.
-          const leftover = `${scratchRoot}/leftover`;
+          const leftover = path.join(scratchRoot, "leftover");
           yield* fixture.fs.makeDirectory(leftover);
           yield* fixture.fs.utimes(leftover, 1, 1);
           fixture.setProjectRoots([scratchRoot]);
@@ -2743,7 +2838,12 @@ describe("storage cleanup reports and local file policies", () => {
           if (policy !== undefined) fixture.setPolicy(policy);
           if (scheduled) fixture.setScheduledThreadIds(["thread-1"]);
           fixture.setThreads([
-            shell({ worktreePath: folder, settledAt: at(-20 * DAY_MS), status: "completed" }),
+            shell({
+              worktreePath: folder,
+              branch: branch ?? null,
+              settledAt: at(-20 * DAY_MS),
+              status: "completed",
+            }),
           ]);
           const report = yield* fixture.service.runNow;
           expect(
@@ -2752,7 +2852,10 @@ describe("storage cleanup reports and local file policies", () => {
             { path: leftover, outcome: "kept", reason: "No thread uses this folder" },
             { path: folder, outcome: "kept", reason },
           ]);
-          expect(yield* fixture.fs.exists(`${folder}/notes.md`)).toBe(true);
+          expect(taskRemoveCalls).toBe(0);
+          expect(
+            yield* fixture.fs.exists(regularFile ? folder : path.join(folder, "notes.md")),
+          ).toBe(true);
         }),
       ),
   );

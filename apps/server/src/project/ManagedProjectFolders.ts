@@ -72,6 +72,26 @@ export class ScratchProjectError extends Schema.TaggedError<ScratchProjectError>
 export const scratchFolderRoot = (baseDir: string, path: Path.Path) =>
   path.resolve(baseDir, "scratch");
 
+// A scratch folder can have a branch of its own without becoming a managed Git worktree.
+export const makeReadScratchPaths = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const root = scratchFolderRoot((yield* ServerConfig.ServerConfig).baseDir, path);
+  return Effect.fn("ManagedProjectFolders.readScratchPaths")(function* () {
+    const realRoot = yield* fileSystem.realPath(root).pipe(Effect.orElseSucceed(() => null));
+    const isRoot = (candidate: string) =>
+      path.isAbsolute(candidate) &&
+      (path.relative(root, candidate) === "" ||
+        (realRoot !== null && path.relative(realRoot, candidate) === ""));
+    const ownsFolder = (workspaceRoot: string, folder: string) =>
+      path.resolve(folder) === folder &&
+      path.dirname(folder) !== folder &&
+      isRoot(workspaceRoot) &&
+      isRoot(path.dirname(folder));
+    return { root, realRoot, isRoot, ownsFolder } as const;
+  });
+});
+
 export type ScratchError = ScratchUnavailableError | ScratchFolderError | ScratchProjectError;
 
 // The spawner checks cwd before spawning, so NotFound from spawn itself means a missing executable.
