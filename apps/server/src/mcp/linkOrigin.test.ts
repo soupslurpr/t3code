@@ -20,9 +20,13 @@ import {
   type ThreadGroup,
   withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
-import type { OrchestratorMcpThreadListResult } from "@t3tools/contracts/orchestratorMcp";
+import type {
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
 import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -32,6 +36,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 
@@ -229,6 +234,8 @@ const laptop = clientScope("laptop", true, "auto");
 const desk = clientScope("desk", true, "auto");
 const trusted = clientScope("trusted", true, "full-access");
 const claudeCode = clientScope("claude-code", false, "full-access");
+const genericNote =
+  "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\n";
 
 const call = (
   scope: McpInvocationContext.McpInvocationScope,
@@ -394,7 +401,7 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
     }),
   );
 
-  it.effect("names the linked thread that delegated a task in its first message", () =>
+  it.effect("lets a linked sender hide its name only for a standalone launch", () =>
     Effect.gen(function* () {
       const sender = {
         environmentId: EnvironmentId.make("environment-laptop"),
@@ -417,6 +424,107 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
         withMessageSenderNote(first!, first!.text),
         '[T3 Code: the agent in T3 thread "thread:laptop-parent" on linked environment "environment-laptop" sent this message, not the user.]\n\nDo the work.',
       );
+      const conflict = yield* call(delegating, "t3_thread_launch", {
+        projectId,
+        title: "Conflicting launch",
+        modelSelection: { instanceId, model: "gpt-5" },
+        hideSender: true,
+        delegatedFrom: sender,
+      });
+      assert.equal(failureCode(conflict), "invalid_request");
+
+      const clientRequestId = "lost-hidden-reply";
+      for (const empty of [{}, { message: " \n " }]) {
+        const idle = yield* call(delegating, "t3_thread_launch", {
+          projectId,
+          title: "Independent",
+          modelSelection: { instanceId, model: "gpt-5" },
+          clientRequestId,
+          hideSender: true,
+          ...empty,
+        });
+        assert.equal(failureCode(idle), "invalid_request");
+      }
+      const hidden = yield* launch(delegating, "Independent", {
+        clientRequestId,
+        hideSender: true,
+        message: "Hi",
+      });
+      const [message] = (yield* threads.getThreadProjection(hidden)).messages;
+      assert.deepEqual(message?.linkedSender, sender);
+      assert.isUndefined((yield* threads.getThreadProjection(hidden)).thread.launchedFrom);
+      assert.equal(withMessageSenderNote(message!, "Hi"), genericNote + "Hi");
+      const retry = yield* call(delegating, "t3_thread_launch", {
+        projectId,
+        title: "Independent",
+        clientRequestId,
+      });
+      assert.include(retry.structuredContent, { threadId: hidden, hideSender: true });
+      const read = yield* call(delegating, "t3_thread_read", { threadId: hidden });
+      assert.isFalse(read.isError);
+      assert.notInclude(JSON.stringify(read.structuredContent), sender.threadId);
+    }),
+  );
+
+  it.effect("hides the sender on launch only and still notifies it on completion", () =>
+    Effect.gen(function* () {
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const events = yield* EventSink.EventSinkV2;
+      const parent = yield* launch(claudeCode, "Launcher", { message: "Start." });
+      const agent = {
+        ...claudeCode,
+        client: undefined,
+        thread: { threadId: parent, providerSessionId: "session", providerInstanceId: instanceId },
+        threadGroups: true,
+        requestNamespace: "session:launcher",
+      };
+      const options = {
+        message: "Hi",
+        hideSender: true,
+        notifyOnCompletion: true,
+        clientRequestId: "independent",
+      };
+      const threadId = yield* launch(agent, "Independent", options);
+      assert.equal(yield* launch(agent, "Independent", options), threadId);
+      const projection = yield* threads.getThreadProjection(threadId);
+      assert.lengthOf(projection.messages, 1);
+      const first = projection.messages[0]!;
+      assert.equal(first.senderThreadId, parent);
+      assert.equal(withMessageSenderNote(first, first.text), genericNote + "Hi");
+      const item = projection.turnItems.find((entry) => entry.type === "user_message")!;
+      assert.equal(historicalMessage(item)?.text, genericNote + "Hi");
+      assert.isUndefined(projection.thread.group);
+      assert.isUndefined(projection.thread.launchedFrom);
+      assert.isUndefined((yield* threads.getThreadShell(parent))?.group);
+
+      const afterSequence = yield* events.latestSequence({ threadId: parent });
+      yield* threads.dispatch({
+        type: "run.interrupt",
+        commandId: CommandId.make("stop:independent"),
+        threadId,
+        runId: first.runId!,
+      });
+      yield* events.stream({ threadId: parent, afterSequence, eventType: "message.updated" }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "message.updated" && event.payload.text.includes(threadId),
+        ),
+        Stream.runHead,
+      );
+      const notices = (yield* threads.getThreadProjection(parent)).messages.filter(
+        (m) => m.notification,
+      );
+      assert.lengthOf(notices, 1);
+      assert.include(notices[0]!.notification!.summary, "Launched thread");
+
+      const sent = yield* call(agent, "t3_thread_send", { threadId, message: "Follow up." });
+      assert.isFalse(sent.isError, JSON.stringify(sent.content));
+      const read = yield* call(agent, "t3_thread_read", { threadId });
+      assert.isFalse(read.isError, JSON.stringify(read.content));
+      const { items } = read.structuredContent as OrchestratorMcpThreadReadResult;
+      const messages = items.filter((entry) => entry.type === "user_message");
+      assert.lengthOf(messages, 2);
+      assert.notProperty(messages[0]!, "senderThreadId");
+      assert.equal(messages[1]!.senderThreadId, parent);
     }),
   );
 

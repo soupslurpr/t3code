@@ -510,7 +510,7 @@ export const layer: Layer.Layer<
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
-                ...(message.senderThreadId === undefined
+                ...(message.senderThreadId === undefined || message.hideSender
                   ? {}
                   : { senderThreadId: message.senderThreadId }),
               },

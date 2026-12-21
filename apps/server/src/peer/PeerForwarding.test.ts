@@ -900,6 +900,16 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* Ref.get(seen)).launches).toHaveLength(2);
+
+      const hidden = yield* launch("thread:laptop-full", {
+        clientRequestId: "launch-hidden",
+        hideSender: true,
+      });
+      expect(hidden.isError).toBe(false);
+      expect((yield* Ref.get(seen)).launches.at(-1)?.initialMessage).toMatchObject({
+        linkedSender: { environmentId: laptop.environmentId, threadId: "thread:laptop-full" },
+        hideSender: true,
+      });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

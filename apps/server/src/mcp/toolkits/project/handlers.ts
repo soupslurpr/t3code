@@ -355,6 +355,12 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (input.hideSender && input.delegatedFrom !== undefined) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "Cannot combine hideSender with delegatedFrom.",
+        });
+      }
       if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
@@ -386,10 +392,12 @@ const launchesThread = McpToolAccess.startsThreads(
       const threadId = ThreadId.make(commandId);
       const messageId = MessageId.make(commandId);
       const attachments = input.attachments ?? [];
-      if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
+      // Clients that fill every optional field send a blank message for an idle launch.
+      const idle = !input.message?.trim() && attachments.length === 0;
+      if (idle && (input.generateTitle || input.hideSender))
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: "Title generation requires a message or attachments. No thread was created.",
+          message: `${input.hideSender ? "hideSender" : "Title generation"} requires a message or attachments. No thread was created.`,
         });
       const schemaProblem =
         input.outputSchema === undefined
@@ -672,7 +680,7 @@ const launchesThread = McpToolAccess.startsThreads(
           )?.supportedRuntimeModes,
         });
       }
-      const launchedFrom = McpInvocationContext.callerThread(scope);
+      const launchedFrom = input.hideSender ? undefined : McpInvocationContext.callerThread(scope);
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -687,12 +695,12 @@ const launchesThread = McpToolAccess.startsThreads(
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
-        // A blank message is no message: clients that fill every optional field send "".
-        ...(!input.message?.trim() && attachments.length === 0
+        ...(idle
           ? {}
           : {
               initialMessage: {
                 messageId,
+                ...(input.hideSender ? { hideSender: true as const } : {}),
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
                 // A linked environment's agent has no thread here; the link names it.
                 ...(caller === undefined && scope.client?.senderThread !== undefined
@@ -741,7 +749,7 @@ const launchesThread = McpToolAccess.startsThreads(
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       // A retry leaves the thread's group to the user. One that raced the first call only
       // shows as resumed.
-      if (caller !== undefined && !replaying && !result.resumed)
+      if (!input.hideSender && caller !== undefined && !replaying && !result.resumed)
         yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
           SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
         );
@@ -754,11 +762,18 @@ const launchesThread = McpToolAccess.startsThreads(
           runId: run.id,
           link,
         });
+      // A linked caller groups the thread on its own machine. A retry can omit hideSender.
+      const hideSender =
+        scope.client?.linked &&
+        result.projection.messages.some(
+          (message) => message.id === messageId && message.hideSender,
+        );
       return {
         threadId: thread.id,
         link,
         projectId: thread.projectId,
         modelSelection: thread.modelSelection,
+        ...(hideSender ? { hideSender: true as const } : {}),
         runId: run?.id ?? null,
         status: run?.status ?? null,
       };
@@ -785,8 +800,11 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             },
             environmentId,
           );
+        // A spawn group would give away a hidden sender's thread title.
         // A task or a workflow step there belongs to its run here, not to a group.
         if (
+          input.hideSender ||
+          launched.hideSender ||
           caller === undefined ||
           Option.isNone(forwarding) ||
           input.delegatedFrom !== undefined ||

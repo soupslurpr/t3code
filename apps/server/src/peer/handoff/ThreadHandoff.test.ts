@@ -468,13 +468,18 @@ const createThread = (
     worktreePath: laptopRepo,
   });
 
-const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, laptopRepo: string) =>
+const seedThread = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopRepo: string,
+  hiddenSender?: ThreadId,
+) =>
   Effect.gen(function* () {
     yield* createThread(laptopEnv, laptopRepo);
     yield* laptopEnv.orchestrator.dispatch({
       type: "message.dispatch",
-      createdBy: "user",
-      creationSource: "web",
+      createdBy: hiddenSender ? "agent" : "user",
+      creationSource: hiddenSender ? "mcp" : "web",
+      ...(hiddenSender ? { senderThreadId: hiddenSender, hideSender: true as const } : {}),
       commandId: CommandId.make("command:send:laptop-login"),
       threadId,
       messageId: MessageId.make("message:laptop-login:1"),
@@ -574,7 +579,8 @@ it.live.each([
         const dropped = yield* Ref.make(lost);
         const a = yield* makeLaptop(laptopRepo, laptopTurns, undefined, dropped);
         yield* linkTo(a.links, b, "full-access");
-        yield* seedThread(a, laptopRepo);
+        const launcher = ThreadId.make("thread:launcher");
+        yield* seedThread(a, laptopRepo, launcher);
         yield* a.orchestrator.dispatch({
           type: "thread.pin",
           commandId: CommandId.make("command:pin:laptop-login"),
@@ -631,6 +637,10 @@ it.live.each([
           true,
         );
         const [firstTurn] = yield* Ref.get(boxTurns);
+        expect(firstTurn?.text).toContain(
+          "this message came through T3 Code's tools, not from the user typing in this chat.",
+        );
+        expect(firstTurn?.text).not.toContain(launcher);
         expect(firstTurn?.text).toContain("LAPTOP_QUESTION");
         expect(firstTurn?.text).toContain("Continue where it left off.");
         // ...in a new worktree on the branch, with the commit and the edits.

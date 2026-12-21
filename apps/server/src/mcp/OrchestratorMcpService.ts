@@ -1682,7 +1682,9 @@ function timelineItem(input: {
     createdBy:
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
-    ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    ...(message?.senderThreadId === undefined || message.hideSender
+      ? {}
+      : { senderThreadId: message.senderThreadId }),
     type: input.row.item.type,
     ...(operation === undefined ? {} : { fileOperation: operation }),
     status: input.row.item.status,

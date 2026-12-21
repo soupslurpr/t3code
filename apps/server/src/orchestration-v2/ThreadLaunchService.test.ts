@@ -550,7 +550,11 @@ it.live(
             });
             const below = yield* launches.launch({
               ...belowInput,
-              initialMessage: { ...belowInput.initialMessage!, senderThreadId: askerId },
+              initialMessage: {
+                ...belowInput.initialMessage!,
+                senderThreadId: askerId,
+                hideSender: true,
+              },
               createdBy: "agent",
               creationSource: "mcp",
             });

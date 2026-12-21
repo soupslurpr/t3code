@@ -12,6 +12,7 @@ import {
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
+  withMessageSenderNote,
 } from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
@@ -578,9 +579,13 @@ const make = Effect.gen(function* () {
                   message.text.trim() === ""
                 )
                   continue;
+                // Imported user messages lose their sender metadata. Keep the anonymous tool warning.
+                const text = message.hideSender
+                  ? withMessageSenderNote(message, message.text)
+                  : message.text;
                 const imported = {
                   role: message.role === "user" ? ("user" as const) : ("assistant" as const),
-                  text: message.text.slice(0, 200_000),
+                  text: text.slice(0, 200_000),
                   createdAt: DateTime.formatIso(message.createdAt),
                 };
                 bytes += Buffer.byteLength(JSON.stringify(imported)) + 1;

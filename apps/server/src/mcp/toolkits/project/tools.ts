@@ -234,6 +234,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+    hideSender: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Hide your thread ID on launch. Needs a message or attachments. Keeps sidebar entries separate. No access changes.",
+      }),
+    ),
     notifyOnCompletion: Schema.optional(
       Schema.Boolean.annotate({
         description:
@@ -250,6 +256,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     link: Schema.optional(Schema.String),
     projectId: ProjectId,
     modelSelection: ModelSelection,
+    hideSender: Schema.optional(Schema.Literal(true)),
     runId: Schema.NullOr(RunId),
     status: Schema.NullOr(OrchestrationV2RunStatus),
   }),
