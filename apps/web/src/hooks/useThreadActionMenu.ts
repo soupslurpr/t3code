@@ -49,6 +49,7 @@ import {
   readEnvironmentServerConfigLoaded,
   readHasManagedWorktree,
   readEnvironmentSupportsAutoSettleOptOut,
+  readEnvironmentSupportsUsageLimitAutoResume,
   readProjects,
   readThreadShell,
 } from "../state/entities";
@@ -102,6 +103,7 @@ export function useThreadActionMenu(input: {
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
+    setThreadUsageLimitAutoResume,
     archiveThread,
     deleteThread,
     markThreadUnread,
@@ -141,6 +143,7 @@ export function useThreadActionMenu(input: {
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
+      usageLimitAutoResume: readEnvironmentSupportsUsageLimitAutoResume(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
       titleRegeneration: configLoaded,
@@ -165,6 +168,7 @@ export function useThreadActionMenu(input: {
         isPinned: thread.pinnedAt != null,
         isSettled: supports.settlement && thread.settledOverride === "settled",
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
+        usageLimitAutoResumeEnabled: thread.usageLimitAutoResume !== "never",
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
         isRegeneratingTitle,
@@ -309,6 +313,16 @@ export function useThreadActionMenu(input: {
           );
           return;
         }
+        case "usage-limit-resume:inherit":
+        case "usage-limit-resume:never":
+          if (!readEnvironmentSupportsUsageLimitAutoResume(threadRef.environmentId)) return;
+          await reportFailure(m(msg("Could not change auto-resume")), () =>
+            setThreadUsageLimitAutoResume(
+              threadRef,
+              action === "usage-limit-resume:inherit" ? "inherit" : "never",
+            ),
+          );
+          return;
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>

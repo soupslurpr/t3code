@@ -14,6 +14,7 @@ const baseState: ThreadActionMenuState = {
   isPinned: false,
   isSettled: false,
   autoSettleEnabled: true,
+  usageLimitAutoResumeEnabled: true,
   isSnoozed: false,
   canSnoozeNow: true,
   isRegeneratingTitle: false,
@@ -22,6 +23,7 @@ const baseState: ThreadActionMenuState = {
   supports: {
     settlement: true,
     autoSettleOptOut: true,
+    usageLimitAutoResume: true,
     snooze: true,
     pinning: true,
     titleRegeneration: true,
@@ -32,6 +34,18 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("shows the persistent limit preference only on supported servers", () => {
+    const options = (enabled: boolean, supported: boolean) =>
+      buildThreadActionMenuItems({
+        ...baseState,
+        usageLimitAutoResumeEnabled: enabled,
+        supports: { ...baseState.supports, usageLimitAutoResume: supported },
+      }).find((item) => item.id === "usage-limit-resume")?.children;
+    expect(options(true, false)).toBeUndefined();
+    expect(options(true, true)?.map((item) => item.checked)).toEqual([true, false]);
+    expect(options(false, true)?.map((item) => item.checked)).toEqual([false, true]);
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {
@@ -50,6 +64,7 @@ describe("buildThreadActionMenuItems", () => {
             "rename",
             "regenerate-title",
             "auto-settle",
+            "usage-limit-resume",
             "archive",
             "delete",
           ]
@@ -60,6 +75,7 @@ describe("buildThreadActionMenuItems", () => {
             "rename",
             "regenerate-title",
             "auto-settle",
+            "usage-limit-resume",
             "archive",
             "delete",
           ];

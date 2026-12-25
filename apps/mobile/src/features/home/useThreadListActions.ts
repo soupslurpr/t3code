@@ -285,6 +285,10 @@ export function useThreadListActions(): {
     thread: EnvironmentThreadShell,
     enabled: boolean,
   ) => Promise<boolean>;
+  readonly setThreadUsageLimitAutoResume: (
+    thread: EnvironmentThreadShell,
+    enabled: boolean,
+  ) => Promise<boolean>;
   readonly moveThread: (
     thread: EnvironmentThreadShell,
     direction: ThreadMoveDestination,
@@ -706,6 +710,32 @@ export function useThreadListActions(): {
       return false;
     }
     offerUndo(thread, "Unpinned", claim, plan, sequence);
+    return true;
+  };
+  const setThreadUsageLimitAutoResume = async (
+    thread: EnvironmentThreadShell,
+    inherit: boolean,
+  ) => {
+    const title = m(msg("Could not update thread"));
+    const capabilities = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)
+      ?.environment.capabilities;
+    if (
+      capabilities?.threadUsageLimitAutoResume !== true ||
+      !checkThreadOperationPermission(m, thread, title)
+    )
+      return false;
+    selectionHaptic();
+    const result = await updateThreadMetadata({
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, usageLimitAutoResume: inherit ? "inherit" : "never" },
+    });
+    if (result._tag === "Failure") {
+      Dialog.alert(
+        title,
+        causeErrorText(result.cause, m(msg("Could not change limit recovery.")), m),
+      );
+      return false;
+    }
     return true;
   };
   const setThreadAutoSettle = async (thread: EnvironmentThreadShell, enabled: boolean) => {
@@ -1768,6 +1798,10 @@ export function useThreadListActions(): {
     ),
     setThreadAutoSettle: useStableCallback((thread: EnvironmentThreadShell, enabled: boolean) =>
       setThreadAutoSettle(liveThread(thread), enabled),
+    ),
+    setThreadUsageLimitAutoResume: useStableCallback(
+      (thread: EnvironmentThreadShell, enabled: boolean) =>
+        setThreadUsageLimitAutoResume(liveThread(thread), enabled),
     ),
     moveThread: useStableCallback(moveThread),
     renameThread: useStableCallback((thread: EnvironmentThreadShell) =>

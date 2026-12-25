@@ -3,6 +3,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   threadTitleSnoozes,
   threadTitleActions,
+  childRecoveryMenu,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -10,7 +11,11 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { msg } from "gt-i18n";
 import { useMessages } from "../../i18n/messages.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment, useEnvironmentScopeDenied } from "../../state/server.ts";
+import {
+  serverEnvironment,
+  useEnvironmentScopeDenied,
+  useEnvironmentScope,
+} from "../../state/server.ts";
 import { useNowAfter, useThreadListNow } from "../../state/threadList.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 import { alert, chooseOption } from "../../ui/uikit.ts";
@@ -19,6 +24,7 @@ import * as Actions from "../home/threadListActions.ts";
 export function useThreadTitleMenu(
   environmentId: EnvironmentId,
   thread: EnvironmentThreadShell | null,
+  detail: Parameters<typeof childRecoveryMenu>[0],
 ) {
   const m = useMessages();
   const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
@@ -26,6 +32,30 @@ export function useThreadTitleMenu(
   const listNow = useThreadListNow(thread ? [thread] : []);
   const gateNow = useNowAfter(threadTitleDeadline(thread));
   const now = new Date(Math.max(Date.parse(listNow), gateNow)).toISOString();
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const recovery = childRecoveryMenu(
+    thread?.source ?? detail,
+    config?.environment.capabilities.threadUsageLimitAutoResume === true,
+    canOperate,
+  );
+  if (recovery) {
+    const title = m(msg("Resume after usage limits"));
+    return {
+      items: [{ id: "usage-limit-resume", title, group: "thread", on: false }],
+      onSelect: async (id: string) => {
+        if (id !== "usage-limit-resume") return;
+        const index = await chooseOption(title, [
+          { title: m(msg("Follow settings")), selected: recovery.inherit },
+          { title: m(msg("Never")), selected: !recovery.inherit },
+        ]);
+        if (index === 0 || index === 1)
+          await Actions.setThreadUsageLimitAutoResume(
+            { environmentId, id: recovery.threadId },
+            index === 0,
+          );
+      },
+    };
+  }
   if (!thread || denied || !config) return undefined;
   const menu = threadTitleActions(thread, now);
   if (!menu) return undefined;

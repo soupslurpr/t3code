@@ -24,6 +24,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
+import * as Orchestrator from "./Orchestrator.ts";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -382,6 +384,111 @@ const pullRequestLink = (number: number) => ({
   snapshot: null,
   stack: null,
 });
+
+it.effect("sweeps silently defer both observed and racing recoveries and log other failures", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(now));
+    const warnings: unknown[] = [];
+    const dependencies = Layer.mergeAll(
+      PendingSettleScripts.layer,
+      pullRequestServiceTestLayer(),
+      gitManagerTestLayer(),
+    ).pipe(
+      Layer.provideMerge(
+        makeMcpTestBaseLayer({
+          settings: {
+            sidebarAutoSettleAfterDays: 1,
+            sidebarAutoSettleKeepPullRequests: false,
+            autoResumeLimitedThreads: true,
+          },
+        }),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const attempts: ThreadId[] = [];
+      const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+      const recovery = {
+        runId: RunId.make("run:thread:settlement:armed:1"),
+        resetAt,
+        autoResume: true,
+        origin: "automatic" as const,
+      };
+      const armed = yield* createThread("armed", { limitRecovery: recovery, branch: null });
+      const racing = yield* createThread("racing", { branch: null });
+      const other = yield* createThread("unrelated", { branch: null });
+      for (const id of [armed, racing, other]) yield* createRun(id, "failed");
+      const service = yield* ThreadSettlementService.make.pipe(
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+          ...store,
+          getLimitRecoveryCandidates: ({ threadId }) =>
+            Effect.succeed(
+              threadId === armed
+                ? [
+                    {
+                      id: armed,
+                      providerInstanceId,
+                      status: "failed" as const,
+                      lastErrorClass: "usage_limit" as const,
+                      latestRunId: recovery.runId,
+                      usageLimitResetAt: resetAt,
+                      archivedAt: null,
+                      settledOverride: null,
+                      pendingRuntimeRequest: null,
+                      latestRunRequestedAt: old,
+                      latestRunCompletedAt: old,
+                      updatedAt: old,
+                      limitRecovery: recovery,
+                      snoozedUntil: null,
+                      latestRunModel: modelSelection.model,
+                    },
+                  ]
+                : [],
+            ),
+        }),
+        Effect.provideService(Orchestrator.OrchestratorV2, {
+          ...orchestrator,
+          dispatch: (command) => {
+            if (command.type !== "thread.auto-settle") return orchestrator.dispatch(command);
+            attempts.push(command.threadId);
+            return Effect.fail(
+              new Orchestrator.OrchestratorDispatchError({
+                commandId: command.commandId,
+                commandType: command.type,
+                ...(command.threadId === racing ? { reason: "deferred_usage_limit" as const } : {}),
+                cause: "same text for both failures",
+              }),
+            );
+          },
+        }),
+      );
+      yield* service.start();
+      yield* TestClock.adjust(1);
+      yield* service.drain;
+      assert.sameMembers(attempts, [racing, other]);
+      const skipped = warnings.filter((item) =>
+        JSON.stringify(item).includes("automatic thread settlement skipped"),
+      );
+      assert.lengthOf(skipped, 1);
+      assert.include(JSON.stringify(skipped[0]), other);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          dependencies,
+          Logger.layer(
+            [
+              Logger.make(({ message, logLevel }) => {
+                if (logLevel === "Warn") warnings.push(message);
+              }),
+            ],
+            { mergeWithExisting: false },
+          ),
+        ),
+      ),
+    );
+  }),
+);
 
 it.effect("a shared branch lookup settles only threads that linked the PR before merge", () =>
   Effect.gen(function* () {

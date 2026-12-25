@@ -19,6 +19,9 @@ export type ThreadActionMenuId =
   | "auto-settle"
   | "auto-settle:enabled"
   | "auto-settle:disabled"
+  | "usage-limit-resume"
+  | "usage-limit-resume:inherit"
+  | "usage-limit-resume:never"
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
@@ -123,6 +126,7 @@ export interface ThreadActionMenuState {
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
+  readonly usageLimitAutoResumeEnabled: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isRegeneratingTitle: boolean;
@@ -133,6 +137,7 @@ export interface ThreadActionMenuState {
   readonly supports: {
     readonly settlement: boolean;
     readonly autoSettleOptOut: boolean;
+    readonly usageLimitAutoResume: boolean;
     readonly snooze: boolean;
     readonly pinning: boolean;
     readonly titleRegeneration: boolean;
@@ -155,9 +160,12 @@ export interface ThreadActionMenuState {
  */
 export type SidebarThreadMenuState = Omit<
   ThreadActionMenuState,
-  "canFind" | "autoSettleEnabled" | "groups" | "supports"
+  "canFind" | "autoSettleEnabled" | "usageLimitAutoResumeEnabled" | "groups" | "supports"
 > & {
-  readonly supports: Omit<ThreadActionMenuState["supports"], "autoSettleOptOut">;
+  readonly supports: Omit<
+    ThreadActionMenuState["supports"],
+    "autoSettleOptOut" | "usageLimitAutoResume"
+  >;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
 };
@@ -692,6 +700,27 @@ export function buildThreadActionMenuItems(
                 id: "auto-settle:disabled" as const,
                 label: resolve(msg({ context: "auto-settle never" })`Never`),
                 checked: !state.autoSettleEnabled,
+              },
+            ],
+          },
+        ]
+      : []),
+    ...(state.supports.usageLimitAutoResume
+      ? [
+          {
+            id: "usage-limit-resume" as const,
+            label: resolve(msg("Resume after usage limits")),
+            icon: "timer",
+            children: [
+              {
+                id: "usage-limit-resume:inherit" as const,
+                label: resolve(msg("Follow settings")),
+                checked: state.usageLimitAutoResumeEnabled,
+              },
+              {
+                id: "usage-limit-resume:never" as const,
+                label: resolve(msg("Never")),
+                checked: !state.usageLimitAutoResumeEnabled,
               },
             ],
           },

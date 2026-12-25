@@ -3431,6 +3431,8 @@ it.effect("keeps invalid-file recovery off in notifications and restores policy 
         yield* TestClock.adjust("100 millis");
         const invalid = Option.getOrThrow(yield* Stream.runHead(changes));
         assert.isFalse(invalid.autoResumeLimitedThreads);
+        assert.isTrue(ServerSettingsModule.recoverySuspended(invalid));
+        assert.isTrue(ServerSettingsModule.recoverySuspended(yield* service.getSettings));
         assert.isFalse((yield* service.getSettings).autoResumeLimitedThreads);
         assert.equal(yield* fs.readFileString(config.settingsPath), broken);
 
@@ -3442,6 +3444,8 @@ it.effect("keeps invalid-file recovery off in notifications and restores policy 
         yield* TestClock.adjust("100 millis");
         const repaired = Option.getOrThrow(yield* Stream.runHead(changes));
         assert.isTrue(repaired.autoResumeLimitedThreads);
+        assert.isFalse(ServerSettingsModule.recoverySuspended(repaired));
+        assert.isFalse(ServerSettingsModule.recoverySuspended(yield* service.getSettings));
         assert.isTrue((yield* service.getSettings).autoResumeLimitedThreads);
       }).pipe(
         Effect.provide(

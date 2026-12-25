@@ -12,6 +12,7 @@ import {
   buildThreadListItems,
   buildThreadListRowItems,
   changeThreadSwipe,
+  childRecoveryMenu,
   DEFAULT_THREAD_SWIPES,
   getThreadListOrderedSection,
   partitionThreadList,
@@ -36,6 +37,32 @@ it("offers the matching pin action in the title menu only for eligible threads",
   expect(threadTitleActions(thread, NOW)?.pin).toBe("pinThread");
   expect(threadTitleActions({ ...thread, pinnedAt: NOW }, NOW)?.pin).toBe("unpinThread");
   expect(threadTitleActions({ ...thread, archivedAt: NOW }, NOW)).toBeNull();
+});
+
+it("addresses the opened delegated child alone, including when it has no list row", () => {
+  const parent = active!;
+  const source = {
+    ...parent.source,
+    id: ThreadId.make("child"),
+    lineage: {
+      ...parent.lineage,
+      relationshipToParent: "subagent" as const,
+      parentThreadId: parent.id,
+    },
+    creationSource: "mcp" as const,
+  };
+  expect(
+    threadTitleActions({ ...parent, id: source.id, lineage: source.lineage, source }, NOW),
+  ).toBeNull();
+  expect(childRecoveryMenu(source, true, true)).toEqual({ threadId: source.id, inherit: true });
+  expect(childRecoveryMenu({ ...source, usageLimitAutoResume: "never" }, true, true)).toEqual({
+    threadId: source.id,
+    inherit: false,
+  });
+  expect(childRecoveryMenu(parent.source, true, true)).toBeNull();
+  expect(childRecoveryMenu(source, true, false)).toBeNull();
+  expect(childRecoveryMenu(source, false, true)).toBeNull();
+  expect(childRecoveryMenu({ ...source, creationSource: "provider" }, true, true)).toBeNull();
 });
 
 it("keeps flat project-folder rows in send order when threads share a hidden group", () => {

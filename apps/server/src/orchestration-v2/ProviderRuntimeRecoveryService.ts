@@ -29,6 +29,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { limitRecoveryOrigin } from "./usageLimitRecovery.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { adoptStepTurn } from "../workflows/WorkflowStore.ts";
 import {
@@ -725,7 +726,11 @@ export const make = Effect.gen(function* () {
           occurredAt: now,
           payload: {
             ...projection.thread,
-            limitRecovery: { ...limitRecovery, requestId: commandId },
+            limitRecovery: {
+              ...limitRecovery,
+              origin: limitRecoveryOrigin(limitRecovery),
+              requestId: commandId,
+            },
             updatedAt: now,
           },
         });

@@ -391,6 +391,7 @@ export interface ThreadRowContext {
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
+  readonly usageLimitAutoResumeSupported: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly reorderSupported: boolean;
   readonly searchMatch: EnvironmentThreadSearchMatch | undefined;
@@ -1374,6 +1375,12 @@ function ThreadListRowView(props: ThreadRowData) {
       case "auto-settle:disabled":
         void Actions.setThreadAutoSettle(thread, false);
         return;
+      case "usage-limit-resume:inherit":
+        void Actions.setThreadUsageLimitAutoResume(thread, true);
+        return;
+      case "usage-limit-resume:never":
+        void Actions.setThreadUsageLimitAutoResume(thread, false);
+        return;
       case "move-up":
         void Actions.moveThread(thread, "up");
         return;
@@ -2080,6 +2087,27 @@ function threadRowMenu(input: {
         },
       ]
     : [];
+  const usageLimitAutoResume: RowMenuAction[] = context.usageLimitAutoResumeSupported
+    ? [
+        {
+          id: "usage-limit-resume",
+          title: m(msg("Resume after usage limits")),
+          image: "timer",
+          subactions: [
+            {
+              id: "usage-limit-resume:inherit",
+              title: m(msg("Follow settings")),
+              on: thread.usageLimitAutoResume !== "never",
+            },
+            {
+              id: "usage-limit-resume:never",
+              title: m(msg("Never")),
+              on: thread.usageLimitAutoResume === "never",
+            },
+          ],
+        },
+      ]
+    : [];
   const secondaryMeta: RowMenuAction[] = [
     ...(canMarkThreadUnread(thread)
       ? [{ id: "mark-unread", title: m(msg("Mark unread")), image: "envelope.badge" }]
@@ -2190,7 +2218,7 @@ function threadRowMenu(input: {
     handOff,
     destructive: [DELETE],
   };
-  const trailingWithArchive = [...copy, ...autoSettle, ARCHIVE];
+  const trailingWithArchive = [...copy, ...autoSettle, ...usageLimitAutoResume, ARCHIVE];
   const layout = (parts: Parameters<typeof layoutThreadListRowMenuActions<RowMenuAction>>[0]) =>
     layoutThreadListRowMenuActions<RowMenuAction>(parts, m).map(toMenuEntry);
   if (input.snoozed) {

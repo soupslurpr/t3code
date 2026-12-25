@@ -389,6 +389,9 @@ export function useThreadActions() {
   const unpinThreadMutation = useOrchestrationCommand(threadEnvironment.unpin, {
     reportFailure: false,
   });
+  const setThreadUsageLimitAutoResume = useOrchestrationCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
   const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
     reportFailure: false,
   });
@@ -1310,6 +1313,14 @@ export function useThreadActions() {
     reorderActiveThread,
     markThreadUnread,
     setThreadAutoSettle,
+    setThreadUsageLimitAutoResume: (
+      target: ScopedThreadRef,
+      usageLimitAutoResume: "inherit" | "never",
+    ) =>
+      setThreadUsageLimitAutoResume({
+        environmentId: target.environmentId,
+        input: { threadId: target.threadId, usageLimitAutoResume },
+      }),
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

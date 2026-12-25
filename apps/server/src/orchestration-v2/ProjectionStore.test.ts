@@ -9516,6 +9516,34 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           (row) => row.id === threadId,
         ),
       );
+      const inactiveParent = {
+        relationshipToParent: "subagent",
+        parentThreadId: otherThreadId,
+        rootThreadId: otherThreadId,
+      };
+      yield* sql`UPDATE orchestration_v2_projection_threads SET
+        payload_json = json_set(payload_json, '$.lineage', json(${encodeUnknownJsonString(inactiveParent)}),
+          '$.limitRecovery.origin', 'automatic', '$.usageLimitAutoResume', 'never')
+        WHERE thread_id = ${threadId}`;
+      for (const state of ["active", "settled", "archived", "deleted"] as const) {
+        yield* sql`UPDATE orchestration_v2_projection_threads SET
+          payload_json = json_set(payload_json, '$.settledOverride', ${state === "settled" ? "settled" : null}),
+          archived_at = ${state === "archived" ? DateTime.formatIso(now) : null},
+          deleted_at = ${state === "deleted" ? DateTime.formatIso(now) : null}
+          WHERE thread_id = ${otherThreadId}`;
+        const pending = (yield* store.getLimitRecoveryCandidates({
+          ...recoveryOptions,
+          includePendingResumes: true,
+        })).find((row) => row.id === threadId);
+        assert.equal(pending?.usageLimitAutoResume, "never");
+        assert.equal(pending?.limitRecovery?.origin, "automatic");
+        assert.equal(pending?.parentInactive === true, state !== "active", state);
+      }
+      yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = NULL
+        WHERE thread_id = ${otherThreadId}`;
+      yield* sql`UPDATE orchestration_v2_projection_threads
+        SET payload_json = json_set(${originalRow!.payload_json}, '$.limitRecovery', json(${encodeUnknownJsonString(recovery)}))
+        WHERE thread_id = ${threadId}`;
       const wakeTrace = traceSqlStatements();
       assert.strictEqual(
         yield* store.getLimitRecoveryWakeAt(now).pipe(Effect.withTracer(wakeTrace.tracer)),
@@ -9547,6 +9575,20 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         now: reset,
       })).find((row) => row.id === threadId)!;
       assert.deepEqual(due.limitRecovery, recovery);
+      assert.deepEqual(
+        (yield* store.getArmedLimitThreads()).find((row) => row.id === threadId),
+        { id: threadId, limitRecovery: recovery },
+      );
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.limitRecovery.runId',42)
+        WHERE thread_id = ${threadId}`;
+      assert.isUndefined((yield* store.getArmedLimitThreads()).find((row) => row.id === threadId));
+      assert.isUndefined(
+        (yield* store.getLimitRecoveryCandidates({ ...recoveryOptions, now: reset })).find(
+          (row) => row.id === threadId,
+        ),
+      );
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json=json_set(payload_json,'$.limitRecovery.runId',${recovery.runId})
+        WHERE thread_id = ${threadId}`;
       yield* sql`INSERT INTO orchestration_v2_projection_runtime_requests
         (runtime_request_id, thread_id, node_id, kind, status, created_at, payload_json)
         VALUES ('limit-shell:pending-request', ${threadId}, ${original.rootNodeId}, 'approval', 'pending', ${DateTime.formatIso(now)}, '{}')`;
@@ -9605,6 +9647,17 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         payload: { ...session, status: "error", lastError: "Provider process exited." },
       });
       yield* assertSummary("Provider process exited.", null);
+      // Session failures block delivery but cannot mask an explicit settlement.
+      assert.isEmpty(
+        yield* store.getLimitRecoveryCandidates({ ...recoveryOptions, threadId, autoResume: true }),
+      );
+      const [cancelled] = yield* store.getLimitRecoveryCandidates({
+        ...recoveryOptions,
+        threadId,
+        forSettlement: true,
+      });
+      assert.equal(cancelled?.latestRunId, original.id);
+      assert.equal(cancelled?.usageLimitResetAt, limitResetAt);
       yield* store.apply({
         id: EventId.make("event:limit-shell:session-recovered"),
         type: "provider-session.updated",

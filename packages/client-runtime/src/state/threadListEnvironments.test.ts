@@ -354,6 +354,26 @@ describe("createThreadListEnvironmentsAtom", () => {
       expect(afterRemove.providersByEnvironmentId.has(hostA)).toBe(false);
       expect(afterRemove.machineByEnvironmentId.has(hostA)).toBe(false);
       expect(afterRemove.snoozePresetsByEnvironmentId.has(hostA)).toBe(false);
+
+      const upgraded = {
+        ...configC,
+        environment: {
+          ...configC.environment,
+          capabilities: { ...configC.environment.capabilities, threadUsageLimitAutoResume: true },
+        },
+      };
+      registry.set(
+        configsAtom,
+        new Map([
+          [hostB, configB],
+          [hostC, upgraded],
+        ]),
+      );
+      const afterUpgrade = registry.get(environmentsAtom);
+      expect(afterUpgrade.usageLimitAutoResumeEnvironmentIds).toEqual(new Set([hostC]));
+      expect(afterUpgrade.autoSettleOptOutEnvironmentIds).toBe(
+        afterRemove.autoSettleOptOutEnvironmentIds,
+      );
     } finally {
       registry.dispose();
     }

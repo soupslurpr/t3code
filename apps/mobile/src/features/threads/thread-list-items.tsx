@@ -1527,11 +1527,16 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly onPinThread: (thread: EnvironmentThreadShell) => void;
   readonly onUnpinThread: (thread: EnvironmentThreadShell) => void;
   readonly onSetThreadAutoSettle: (thread: EnvironmentThreadShell, enabled: boolean) => void;
+  readonly onSetThreadUsageLimitAutoResume: (
+    thread: EnvironmentThreadShell,
+    enabled: boolean,
+  ) => void;
   readonly settlementSupported: boolean;
   readonly snoozeSupported: boolean;
   readonly snoozePresets: ReadonlyArray<SnoozePresetSetting> | undefined;
   readonly pinningSupported: boolean;
   readonly autoSettleOptOutSupported: boolean;
+  readonly usageLimitAutoResumeSupported: boolean;
   readonly titleRegenerationSupported: boolean;
   readonly canOperateThread: boolean;
   readonly triageOnly: boolean;
@@ -1579,6 +1584,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     onPinThread,
     onUnpinThread,
     onSetThreadAutoSettle,
+    onSetThreadUsageLimitAutoResume,
     onMoveThread,
     onStartMultiSelect,
     onToggleMultiSelect,
@@ -1784,6 +1790,10 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const handleUnsettle = useCallback(() => onUnsettleThread(thread), [onUnsettleThread, thread]);
   const handlePin = useCallback(() => onPinThread(thread), [onPinThread, thread]);
   const handleUnpin = useCallback(() => onUnpinThread(thread), [onUnpinThread, thread]);
+  const handleSetUsageLimitAutoResume = useCallback(
+    (inherit: boolean) => onSetThreadUsageLimitAutoResume(thread, inherit),
+    [onSetThreadUsageLimitAutoResume, thread],
+  );
   const handleSetAutoSettle = useCallback(
     (enabled: boolean) => onSetThreadAutoSettle(thread, enabled),
     [onSetThreadAutoSettle, thread],
@@ -1913,6 +1923,31 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           ]
         : [],
     [gt, props.autoSettleOptOutSupported, thread.autoSettleDisabledAt],
+  );
+  const usageLimitAutoResumeMenuItems = useMemo<MenuAction[]>(
+    () =>
+      props.usageLimitAutoResumeSupported
+        ? [
+            {
+              id: "usage-limit-resume",
+              title: gt`Resume after usage limits`,
+              image: "timer",
+              subactions: [
+                {
+                  id: "usage-limit-resume:inherit",
+                  title: gt`Follow settings`,
+                  state: thread.usageLimitAutoResume !== "never" ? "on" : "off",
+                },
+                {
+                  id: "usage-limit-resume:never",
+                  title: gt`Never`,
+                  state: thread.usageLimitAutoResume !== "never" ? "off" : "on",
+                },
+              ],
+            } satisfies MenuAction,
+          ]
+        : [],
+    [gt, props.usageLimitAutoResumeSupported, thread.usageLimitAutoResume],
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
@@ -2049,7 +2084,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       secondary: groupsUnderMore ? [...secondaryMetaItems, ...groupMenuItems] : secondaryMetaItems,
       handOff: handOffActions,
     };
-    const trailingWithArchive = [...copyActions, ...autoSettleMenuItems, archiveAction];
+    const trailingWithArchive = [
+      ...copyActions,
+      ...autoSettleMenuItems,
+      ...usageLimitAutoResumeMenuItems,
+      archiveAction,
+    ];
     if (snoozedRow) {
       return layoutThreadListRowMenuActions(
         {
@@ -2117,6 +2157,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     );
   }, [
     autoSettleMenuItems,
+    usageLimitAutoResumeMenuItems,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -2157,6 +2198,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (nativeEvent.event === "unsnooze") handleUnsnooze();
       if (nativeEvent.event === "pin") handlePin();
       if (nativeEvent.event === "unpin") handleUnpin();
+      if (nativeEvent.event === "usage-limit-resume:inherit") handleSetUsageLimitAutoResume(true);
+      if (nativeEvent.event === "usage-limit-resume:never") handleSetUsageLimitAutoResume(false);
       if (nativeEvent.event === "auto-settle:enabled") handleSetAutoSettle(true);
       if (nativeEvent.event === "auto-settle:disabled") handleSetAutoSettle(false);
       if (nativeEvent.event === "arrange") appAtomRegistry.set(threadArrangementOpenAtom, true);
@@ -2251,6 +2294,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       handleSettle,
       handleSnooze,
       handleSetAutoSettle,
+      handleSetUsageLimitAutoResume,
       handleUnpin,
       handleUnsettle,
       handleUnsnooze,

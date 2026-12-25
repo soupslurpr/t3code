@@ -114,6 +114,7 @@ export const THREAD_SHELL_WIRE_POLICY = {
   unsettledAt: "null",
   snoozedUntil: "null",
   snoozedAt: "null",
+  usageLimitAutoResume: "keep",
   limitRecovery: "null",
   pinnedAt: "null",
   autoSettleDisabledAt: "null",

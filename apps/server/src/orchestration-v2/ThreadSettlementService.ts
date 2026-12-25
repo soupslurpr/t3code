@@ -53,6 +53,7 @@ import { makeNoPullRequestRechecks } from "./noPullRequestRechecks.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as PendingSettleScripts from "./PendingSettleScripts.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { armedLimitRecovery } from "./usageLimitRecovery.ts";
 import { QUIET_AFTER_MS, QUIET_SYNC_INTERVAL_MS } from "./PullRequestSyncReactor.ts";
 
 type SettlementPullRequest = Pick<ThreadPullRequestSnapshot, "state" | "closedAt" | "mergedAt"> & {
@@ -482,6 +483,24 @@ export const make = Effect.gen(function* () {
     // Runs per candidate thread, thousands per sweep on busy servers; the sweep owns the span.
     const settleThread = Effect.fnUntraced(
       function* (thread: (typeof candidates)[number], pullRequest: SettlementPullRequest | null) {
+        // Avoid a dispatch and a rejected receipt every minute while waiting for a reset.
+        // A stale arm from an earlier provider or failure must not suppress settlement.
+        if (thread.limitRecovery?.autoResume && thread.limitRecovery.runId === thread.latestRunId) {
+          const [pending] = yield* projections.getLimitRecoveryCandidates({
+            threadId: thread.id,
+            now: yield* DateTime.now,
+            autoResume: false,
+            snooze: false,
+            includePendingResumes: true,
+          });
+          if (
+            armedLimitRecovery(
+              pending,
+              ServerSettings.recoverySuspended(settings) || settings.autoResumeLimitedThreads,
+            )
+          )
+            return null;
+        }
         if (settlesWithoutTimer(thread)) {
           if (isSnoozed(thread, nowMs)) return null;
           if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
@@ -526,6 +545,13 @@ export const make = Effect.gen(function* () {
       },
       (effect, thread) =>
         effect.pipe(
+          // The worker can arm between candidate selection and dispatch. A live
+          // recovery is an expected deferral. Other failures remain visible.
+          Effect.catchIf(
+            (error) =>
+              error._tag === "OrchestratorDispatchError" && error.reason === "deferred_usage_limit",
+            () => Effect.succeed(null),
+          ),
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterruptsOnly(cause),
             (cause) =>

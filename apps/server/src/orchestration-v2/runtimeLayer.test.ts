@@ -21,7 +21,8 @@ import { WorkflowForge, unavailable as unavailableForge } from "../workflows/Wor
 import * as WorkflowStore from "../workflows/WorkflowStore.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { cancelAutomaticRecovery, limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
@@ -66,6 +67,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Context from "effect/Context";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -404,26 +406,29 @@ const layerProjectionReplayTest = ProjectionReplay.layer.pipe(
   ),
 );
 
-const layerTest = Layer.mergeAll(
-  RuntimeLayer.layer,
-  layerProjectionReplayTest,
-  RuntimeLayer.layerEventSink,
-  ProjectStore.layer,
-  ProjectionStore.layer,
-  EffectOutbox.layer,
-  ThreadCommandExecutor.layer,
-).pipe(
-  Layer.provide(layerGitWorkflowTest),
-  Layer.provide(layerProjectServiceTest),
-  Layer.provide(McpSessionRegistryTestkit.layer),
-  Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
-  Layer.provide(layerServerConfig),
-  Layer.provideMerge(ServerSettings.layerTest()),
-  Layer.provide(layerTestProviderInstanceRegistry),
-  Layer.provide(layerPlatformTest),
-);
+const withTestSettings = (settings = ServerSettings.layerTest()) =>
+  Layer.mergeAll(
+    RuntimeLayer.layer,
+    layerProjectionReplayTest,
+    RuntimeLayer.layerEventSink,
+    ProjectStore.layer,
+    ProjectionStore.layer,
+    CommandReceiptStore.layer,
+    EffectOutbox.layer,
+    ThreadCommandExecutor.layer,
+  ).pipe(
+    Layer.provide(layerGitWorkflowTest),
+    Layer.provide(layerProjectServiceTest),
+    Layer.provide(McpSessionRegistryTestkit.layer),
+    Layer.provide(McpProviderSessions.layer),
+    Layer.provide(SqlitePersistence.layerMemory),
+    Layer.provide(layerCheckpointStoreTest),
+    Layer.provide(layerServerConfig),
+    Layer.provideMerge(settings),
+    Layer.provide(layerTestProviderInstanceRegistry),
+    Layer.provide(layerPlatformTest),
+  );
+const layerTest = withTestSettings();
 
 const layerLegacyImportTest = Layer.merge(RuntimeLayer.layer, layerProjectionReplayTest).pipe(
   Layer.provide(layerGitWorkflowTest),
@@ -6363,7 +6368,23 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
   );
 });
 
-it.layer(layerTest)("usage-limit recovery", (it) => {
+const invalidFile = Context.Reference<boolean>("test/invalid-settings", {
+  defaultValue: () => false,
+});
+const recoverySettings = Layer.effect(
+  ServerSettings.ServerSettingsService,
+  Effect.gen(function* () {
+    const service = yield* ServerSettings.ServerSettingsService;
+    return {
+      ...service,
+      getSettings: Effect.gen(function* () {
+        const snapshot = yield* service.getSettings;
+        return (yield* invalidFile) ? ServerSettings.suspendedRecoverySettings(snapshot) : snapshot;
+      }),
+    };
+  }),
+).pipe(Layer.provide(ServerSettings.layerTest()));
+it.layer(withTestSettings(recoverySettings))("usage-limit recovery", (it) => {
   it.effect.each([
     "resume",
     "archive",
@@ -6371,6 +6392,35 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "manual-snooze",
     "auto-settle",
     "auto-settle-disabled",
+    "thread-opt-out",
+    "global-opt-out",
+    "worker-cancel",
+    "worker-toggle",
+    "worker-toggle-in-flight",
+    "worker-toggle-snooze",
+    "worker-cancel-rejected",
+    "worker-cancel-new-run",
+    "worker-cancel-failure-manual",
+    "worker-archived",
+    "worker-archived-manual",
+    "worker-wake",
+    "worker-snoozed",
+    "worker-invalid",
+    "pin-cancel",
+    "top-level-merge",
+    "top-level-inactive",
+    "worker-manual",
+    "snooze-only",
+    "parent-settled",
+    "parent-archived",
+    "parent-manual",
+    "explicit-settle",
+    "explicit-settle-before-arm",
+    "explicit-settle-before-arm-cancelled-tail",
+    "explicit-settle-before-arm-provider-switch",
+    "explicit-settle-manual",
+    "stale-arm",
+    "stale-disarm",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -6455,14 +6505,20 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           },
         ],
       });
-      const delegated = scenario === "auto-settle" || scenario === "auto-settle-disabled";
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const previous = (yield* settings.getSettings).autoResumeLimitedThreads;
+      yield* settings.updateSettings({
+        autoResumeLimitedThreads: scenario !== "auto-settle-disabled",
+      });
+      yield* Effect.addFinalizer(() =>
+        settings.updateSettings({ autoResumeLimitedThreads: previous }).pipe(Effect.ignore),
+      );
+      const delegated =
+        scenario.startsWith("auto-settle") ||
+        scenario.startsWith("parent-") ||
+        scenario.startsWith("explicit-settle");
+      const parentThreadId = ThreadId.make(`recovery:parent:${scenario}`);
       if (delegated) {
-        const settings = yield* ServerSettings.ServerSettingsService;
-        yield* settings.updateSettings({ autoResumeLimitedThreads: scenario === "auto-settle" });
-        yield* Effect.addFinalizer(() =>
-          settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.ignore),
-        );
-        const parentThreadId = ThreadId.make(`recovery:parent:${scenario}`);
         yield* orchestrator.dispatch({
           type: "thread.create",
           commandId: CommandId.make(`recovery:create-parent:${scenario}`),
@@ -6495,6 +6551,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             },
           ],
         });
+      }
+      if (scenario === "auto-settle" || scenario === "auto-settle-disabled") {
         const result = yield* orchestrator
           .dispatch({
             type: "thread.auto-settle",
@@ -6516,14 +6574,395 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       const automaticArm = {
         commandId: arm.commandId,
         threadId,
-        limitRecovery: arm.limitRecovery,
       };
+      if (scenario.startsWith("explicit-settle-before-arm")) {
+        const switchTo = (instanceId: ProviderInstanceId) =>
+          Effect.gen(function* () {
+            const current = (yield* orchestrator.getThreadProjection(threadId)).thread;
+            yield* events.write({
+              events: [
+                {
+                  id: EventId.make("switch:" + instanceId),
+                  type: "thread.metadata-updated",
+                  threadId,
+                  occurredAt: now,
+                  payload: {
+                    ...current,
+                    providerInstanceId: instanceId,
+                    modelSelection: { ...current.modelSelection, instanceId },
+                  },
+                },
+              ],
+            });
+          });
+        if (scenario.endsWith("-switch")) yield* switchTo(alternateInstanceId);
+        const tail = RunId.make("never-started-tail");
+        const hasTail = scenario.endsWith("-tail");
+        if (hasTail) {
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("cancelled-tail"),
+                type: "run.created",
+                threadId,
+                runId: tail,
+                occurredAt: now,
+                payload: {
+                  ...run,
+                  id: tail,
+                  userMessageId: MessageId.make("never-started"),
+                  ordinal: run.ordinal + 1,
+                  status: "cancelled",
+                  startedAt: null,
+                  completedAt: now,
+                },
+              },
+            ],
+          });
+        }
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make("settle-before-first-arm-" + scenario),
+          threadId,
+          expectedLatestRunId: hasTail ? tail : run.id,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make("reopen-before-first-arm-" + scenario),
+          reason: "user",
+          threadId,
+        });
+        if (scenario.endsWith("-switch")) yield* switchTo(modelSelection.instanceId);
+        yield* orchestrator.autoArmLimitRecovery(automaticArm);
+        const reopened = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.equal(reopened.settledOverride, "active");
+        assert.deepInclude(reopened.limitRecovery, { runId: run.id, autoResume: false });
+        return;
+      }
+      if (scenario === "stale-arm") {
+        yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+        yield* orchestrator.autoArmLimitRecovery(automaticArm);
+        assert.isNotTrue(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume,
+        );
+        return;
+      }
+      if (scenario === "auto-settle") yield* TestClock.adjust(1);
       yield* orchestrator.autoArmLimitRecovery(automaticArm);
       let armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
         (thread) => thread.id === threadId,
       )!;
-      if (delegated) {
-        assert.equal(DateTime.toEpochMillis(armedShell.updatedAt), DateTime.toEpochMillis(now));
+      if (scenario.startsWith("worker-")) {
+        const manual = scenario.endsWith("-manual");
+        if (manual) {
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make(`recovery:manual-arm:${scenario}`),
+            threadId,
+            limitRecovery: { runId: run.id, resetAt, autoResume: true },
+          });
+        }
+        const archived = scenario.startsWith("worker-archived");
+        if (archived) {
+          yield* orchestrator.dispatch({
+            type: "thread.archive",
+            threadId,
+            commandId: CommandId.make(`recovery:archive:${scenario}`),
+          });
+        }
+        if (scenario === "worker-wake" || scenario === "worker-snoozed") {
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            threadId,
+            commandId: CommandId.make(`recovery:snooze:${scenario}`),
+            limitRecovery: { runId: run.id, resetAt, snooze: true },
+          });
+          if (scenario === "worker-wake") {
+            yield* orchestrator.dispatch({
+              type: "thread.unsnooze",
+              threadId,
+              reason: "user",
+              commandId: CommandId.make(`recovery:wake:${scenario}`),
+            });
+          }
+        }
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        let cancelAttempts = 0;
+        let scans = 0;
+        let toggled = false;
+        const broken = ThreadId.make("broken-arm");
+        // Worker and dispatcher share this layer's live settings instance.
+        const sweeps = new Map<string, Effect.Effect<void>>();
+        yield* Layer.build(
+          UsageLimitRecoveryWorker.layer.pipe(
+            Layer.provide(
+              Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+                ...store,
+                getArmedLimitThreads: () =>
+                  store.getArmedLimitThreads().pipe(
+                    Effect.tap(() =>
+                      Effect.gen(function* () {
+                        scans++;
+                        if (scenario === "worker-toggle-snooze")
+                          yield* orchestrator
+                            .dispatch({
+                              type: "thread.metadata.update",
+                              threadId,
+                              commandId: CommandId.make("snooze-between-scan-and-cancel"),
+                              limitRecovery: { runId: run.id, resetAt, snooze: true },
+                            })
+                            .pipe(Effect.orDie);
+                      }),
+                    ),
+                    Effect.map((rows) =>
+                      scenario !== "worker-cancel-failure-manual"
+                        ? rows
+                        : [
+                            {
+                              id: broken,
+                              limitRecovery: {
+                                runId: run.id,
+                                resetAt,
+                                autoResume: true,
+                                origin: "automatic" as const,
+                              },
+                            },
+                            ...rows,
+                          ],
+                    ),
+                  ),
+              }),
+            ),
+            Layer.provide(
+              Layer.succeed(Orchestrator.OrchestratorV2, {
+                ...orchestrator,
+                autoArmLimitRecovery: (input) => {
+                  if (
+                    input.threadId !== broken &&
+                    !(
+                      scenario === "worker-cancel-new-run" &&
+                      input.threadId === threadId &&
+                      input.cancelPending
+                    )
+                  )
+                    return orchestrator.autoArmLimitRecovery(input);
+                  cancelAttempts++;
+                  return Effect.die("injected cancellation failure");
+                },
+              }),
+            ),
+            Layer.provide(
+              Layer.succeed(ThreadManagementService.ThreadManagementService, {
+                ...threads,
+                dispatch: (command) =>
+                  Effect.gen(function* () {
+                    if (
+                      scenario === "worker-toggle-in-flight" &&
+                      command.type === "message.dispatch" &&
+                      command.threadId === threadId
+                    ) {
+                      toggled = true;
+                      yield* settings
+                        .updateSettings({ autoResumeLimitedThreads: false })
+                        .pipe(Effect.orDie);
+                      yield* settings
+                        .updateSettings({ autoResumeLimitedThreads: true })
+                        .pipe(Effect.orDie);
+                    }
+                    return yield* threads.dispatch(command);
+                  }),
+              }),
+            ),
+            Layer.provide(
+              Layer.succeed(Scheduler.Scheduler, {
+                register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+                  Effect.gen(function* () {
+                    const context = yield* Effect.context<R>();
+                    sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+                  }),
+              }),
+            ),
+          ),
+        );
+        yield* TestClock.adjust("1 second");
+        const sweep = sweeps.get("usage-limit-recovery")!;
+        yield* sweep;
+        if (scenario === "worker-toggle-in-flight") {
+          yield* TestClock.adjust("1 minute");
+          yield* sweep;
+          assert.isTrue(toggled);
+          const current = yield* orchestrator.getThreadProjection(threadId);
+          assert.isFalse(current.thread.limitRecovery?.autoResume);
+          assert.lengthOf(current.runs, 1);
+          return;
+        }
+        if (scenario === "worker-invalid") {
+          yield* TestClock.adjust("1 minute");
+          const resume = limitRecoveryCommand(
+            armedShell,
+            true,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          );
+          assert(resume?.type === "message.dispatch");
+          yield* sweep.pipe(Effect.provideService(invalidFile, true));
+          const held = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(held.thread.limitRecovery?.autoResume);
+          assert.lengthOf(held.runs, 1);
+          // A command already in flight must retain the arm with a new receipt key.
+          yield* orchestrator.dispatch(resume).pipe(Effect.provideService(invalidFile, true));
+          const retriable = yield* orchestrator.getThreadProjection(threadId);
+          assert.isTrue(retriable.thread.limitRecovery?.autoResume);
+          assert.notEqual(
+            retriable.thread.limitRecovery?.requestId,
+            held.thread.limitRecovery?.requestId,
+          );
+          assert.lengthOf(retriable.runs, 1);
+          yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+          yield* TestClock.adjust("1 second");
+          yield* sweep;
+          yield* sweep;
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+          return;
+        }
+        if (scenario === "worker-cancel-rejected") {
+          const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+          const cancellation = cancelAutomaticRecovery(threadId, armedShell.limitRecovery!);
+          yield* receipts.upsert({
+            commandId: cancellation.commandId,
+            threadId,
+            commandType: cancellation.type,
+            acceptedAt: now,
+            resultSequence: 0,
+            status: "rejected",
+            error: "transient failure",
+          });
+        }
+        yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+        if (scenario === "worker-toggle" || scenario === "worker-toggle-snooze")
+          yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+        yield* TestClock.adjust("1 second");
+        yield* sweep;
+        if (scenario === "worker-cancel-new-run") {
+          assert.isAtLeast(cancelAttempts, 1);
+          yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+          const next = RunId.make("fresh-user-failure");
+          const at = yield* DateTime.now;
+          const error = (yield* orchestrator.getThreadProjection(threadId)).turnItems.find(
+            (item) => item.type === "error",
+          )!;
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("new-failed-run"),
+                threadId,
+                runId: next,
+                type: "run.created",
+                occurredAt: at,
+                payload: {
+                  ...run,
+                  id: next,
+                  userMessageId: MessageId.make("fresh-user-message"),
+                  ordinal: run.ordinal + 1,
+                  status: "failed",
+                  startedAt: at,
+                  completedAt: at,
+                  requestedAt: at,
+                },
+              },
+              {
+                id: EventId.make("new-root-error"),
+                threadId,
+                runId: next,
+                type: "turn-item.updated",
+                occurredAt: at,
+                payload: {
+                  ...error,
+                  id: TurnItemId.make("fresh-error"),
+                  runId: next,
+                  updatedAt: at,
+                },
+              },
+            ],
+          });
+          yield* sweep;
+          assert.deepInclude(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery,
+            { runId: next, autoResume: true },
+          );
+          return;
+        }
+        const after = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.deepInclude(after.limitRecovery, {
+          origin: manual ? "manual" : "automatic",
+          autoResume: manual,
+        });
+        if (scenario === "worker-wake") assert.isNull(after.snoozedUntil);
+        if (scenario === "worker-snoozed" || scenario === "worker-toggle-snooze")
+          assert.equal(DateTime.formatIso(after.snoozedUntil!), resetAt);
+        yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+        if (archived) {
+          yield* orchestrator.dispatch({
+            type: "thread.unarchive",
+            threadId,
+            commandId: CommandId.make(`recovery:unarchive:${scenario}`),
+          });
+        }
+        yield* TestClock.adjust("1 minute");
+        yield* sweep;
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, manual ? 2 : 1);
+        if (scenario === "worker-cancel-failure-manual") {
+          assert.isAtLeast(cancelAttempts, 2);
+          assert.equal(scans, 1, "retry only the unresolved request, never rescan new arms");
+        }
+        return;
+      }
+      if (scenario === "pin-cancel") {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          threadId,
+          commandId: CommandId.make("recovery:snooze-before-pin"),
+          limitRecovery: { runId: run.id, resetAt, snooze: true },
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pin",
+          threadId,
+          commandId: CommandId.make("recovery:pin-before-cancel"),
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          threadId,
+          commandId: CommandId.make("recovery:cancel-after-pin"),
+          limitRecovery: { runId: run.id, resetAt, autoResume: false },
+        });
+        assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.snoozedUntil);
+        return;
+      }
+      if (scenario === "top-level-merge" || scenario === "top-level-inactive") {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          threadId,
+          commandId: CommandId.make(`recovery:manual:${scenario}`),
+          limitRecovery: { runId: run.id, resetAt, autoResume: true },
+        });
+        yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+        const result = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(`recovery:settle:${scenario}`),
+            threadId,
+            snapshotAt: now,
+            settledAt: scenario === "top-level-merge" ? now : DateTime.subtract(now, { days: 1 }),
+          })
+          .pipe(Effect.flip);
+        assert.deepInclude(result, { reason: "deferred_usage_limit" });
+        assert.isTrue(
+          (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume,
+        );
+        return;
+      }
+      if (scenario === "auto-settle") {
+        assert.isTrue(DateTime.isGreaterThan(armedShell.updatedAt, now));
         const error = yield* orchestrator
           .dispatch({
             type: "thread.auto-settle",
@@ -6533,7 +6972,18 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           })
           .pipe(Effect.flip);
         assert(error._tag === "OrchestratorDispatchError");
-        assert.equal(error.cause, "The delegated thread is waiting for usage-limit recovery.");
+        assert.equal(error.cause, "The thread is waiting for usage-limit recovery.");
+        assert.deepInclude(error, { reason: "deferred_usage_limit" });
+        // The next sweep must see the live deferral again, never a stored rejection.
+        const again = yield* orchestrator
+          .dispatch({
+            type: "thread.auto-settle",
+            commandId: CommandId.make(`recovery:settle-after-arm:${scenario}`),
+            threadId,
+            snapshotAt: now,
+          })
+          .pipe(Effect.flip);
+        assert.deepInclude(again, { reason: "deferred_usage_limit" });
         assert.isTrue(
           (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume,
         );
@@ -6547,6 +6997,7 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         const restored = (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery;
         assert.deepInclude(restored, { runId: run.id, autoResume: true });
         assert.notEqual(restored?.requestId, arm.commandId);
+        assert.equal(restored?.origin, "automatic");
         yield* orchestrator.autoArmLimitRecovery(automaticArm);
         assert.equal(
           (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.requestId,
@@ -6555,6 +7006,50 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
           (thread) => thread.id === threadId,
         )!;
+      }
+      if (
+        scenario === "parent-manual" ||
+        scenario === "explicit-settle-manual" ||
+        scenario === "stale-disarm"
+      ) {
+        const stale = limitRecoveryCommand(armedShell, false, DateTime.toEpochMillis(now));
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:manual:${scenario}`),
+          threadId,
+          limitRecovery: { runId: run.id, resetAt, autoResume: true },
+        });
+        yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:change-default:${scenario}`),
+          threadId,
+          usageLimitAutoResume: "never",
+        });
+        if (scenario === "stale-disarm") {
+          assert(stale?.type === "thread.metadata.update" && stale.limitRecovery != null);
+          yield* orchestrator.autoArmLimitRecovery({
+            commandId: stale.commandId,
+            threadId,
+          });
+        }
+        armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        assert.deepInclude(armedShell.limitRecovery, { origin: "manual", autoResume: true });
+        assert.equal(armedShell.usageLimitAutoResume, "never");
+      }
+      if (scenario === "snooze-only") {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:snooze-only:${scenario}`),
+          threadId,
+          limitRecovery: { runId: run.id, resetAt, snooze: true },
+        });
+        armedShell = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        assert.equal(armedShell.limitRecovery?.origin, "automatic");
       }
       if (scenario === "manual-snooze") {
         yield* orchestrator.dispatch({
@@ -6583,6 +7078,53 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         DateTime.toEpochMillis(yield* DateTime.now),
       );
       assert.isNotNull(resume);
+      // A worker read this exact continuation before the decision below committed.
+      if (scenario === "thread-opt-out" || scenario === "snooze-only") {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:opt-out:${scenario}`),
+          threadId,
+          usageLimitAutoResume: "never",
+        });
+        const optedOut = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        assert.equal(optedOut.usageLimitAutoResume, "never");
+        assert.isFalse(optedOut.limitRecovery?.autoResume);
+        if (scenario === "snooze-only") assert.isTrue(optedOut.limitRecovery?.snooze);
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`recovery:inherit:${scenario}`),
+          threadId,
+          usageLimitAutoResume: "inherit",
+        });
+        const restored = (yield* orchestrator.getShellSnapshot()).threads.find(
+          (thread) => thread.id === threadId,
+        )!;
+        assert.equal(restored.usageLimitAutoResume, "inherit");
+        assert.isFalse(restored.limitRecovery?.autoResume);
+      }
+      if (scenario === "global-opt-out") {
+        yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+      }
+      if (scenario.startsWith("parent-")) {
+        yield* orchestrator.dispatch({
+          type: scenario === "parent-archived" ? "thread.archive" : "thread.settle",
+          commandId: CommandId.make(`recovery:parent-inactive:${scenario}`),
+          threadId: parentThreadId,
+        });
+      }
+      if (scenario.startsWith("explicit-settle")) {
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`recovery:explicit-settle:${scenario}`),
+          threadId,
+          expectedLatestRunId: run.id,
+        });
+        const settled = (yield* orchestrator.getThreadProjection(threadId)).thread;
+        assert.equal(settled.settledOverride, "settled");
+        assert.isFalse(settled.limitRecovery?.autoResume);
+      }
       if (scenario === "archive") {
         yield* orchestrator.dispatch({
           type: "thread.archive",
@@ -6601,7 +7143,18 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
       yield* orchestrator.dispatch(resume!);
       yield* orchestrator.dispatch(resume!);
       const after = yield* orchestrator.getThreadProjection(threadId);
-      const resumes = scenario === "resume" || scenario === "auto-settle";
+      const resumes =
+        scenario === "resume" ||
+        scenario === "auto-settle" ||
+        scenario === "parent-manual" ||
+        scenario === "stale-disarm";
+      if (
+        scenario === "global-opt-out" ||
+        scenario === "parent-settled" ||
+        scenario === "parent-archived"
+      ) {
+        assert.isFalse(after.thread.limitRecovery?.autoResume);
+      }
       assert.lengthOf(after.runs, before.runs.length + (resumes ? 1 : 0));
       if (resumes) {
         assert.equal(after.runs.at(-1)?.status, "starting");
@@ -6610,6 +7163,27 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
   );
 
   it.effect.each([
+    {
+      name: "an unreadable settings file and manual recovery",
+      key: "invalid-manual",
+      reset: "none",
+      autoResume: false,
+      manualSnooze: false,
+    },
+    {
+      name: "a canceled predecessor (global)",
+      key: "cancel-global",
+      reset: "none",
+      autoResume: true,
+      manualSnooze: false,
+    },
+    {
+      name: "a canceled predecessor (thread)",
+      key: "cancel-thread",
+      reset: "none",
+      autoResume: true,
+      manualSnooze: false,
+    },
     { name: "no-reset", key: "none", reset: "none", autoResume: true, manualSnooze: false },
     {
       name: "expired-reset",
@@ -6637,6 +7211,12 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
   ] as const)("retries a usage-limit continuation the provider refuses with $name", (row) =>
     Effect.gen(function* () {
       const scenario = row.key;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const previous = (yield* settings.getSettings).autoResumeLimitedThreads;
+      yield* settings.updateSettings({ autoResumeLimitedThreads: row.autoResume });
+      yield* Effect.addFinalizer(() =>
+        settings.updateSettings({ autoResumeLimitedThreads: previous }).pipe(Effect.ignore),
+      );
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const events = yield* EventSink.EventSinkV2;
       const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -6744,7 +7324,6 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
             yield* orchestrator.autoArmLimitRecovery({
               commandId: command.commandId,
               threadId,
-              limitRecovery: command.limitRecovery,
             });
           } else if (command !== null) {
             yield* orchestrator.dispatch(command);
@@ -6795,6 +7374,43 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
         // Codex reports no reset; a probe can report the window that just expired.
         yield* failRun(refused, row.reset === "none" ? null : resetAt);
         let retryAt = DateTime.toEpochMillis(yield* DateTime.now) + (minutes ?? 0) * 60_000;
+        if (scenario === "cancel-thread" || scenario === "cancel-global") {
+          if (scenario === "cancel-thread") {
+            for (const choice of ["never", "inherit"] as const)
+              yield* orchestrator.dispatch({
+                type: "thread.metadata.update",
+                threadId,
+                commandId: CommandId.make("cancel-thread:" + choice),
+                usageLimitAutoResume: choice,
+              });
+          } else {
+            yield* settings.updateSettings({ autoResumeLimitedThreads: false });
+            const old = (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery!;
+            yield* orchestrator.autoArmLimitRecovery({
+              threadId,
+              cancelPending: old,
+            });
+            yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+          }
+          assert.isFalse(
+            (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery?.autoResume,
+          );
+          yield* sweep();
+          yield* advanceTo(retryAt);
+          yield* sweep();
+          assert.isUndefined(yield* continuationOf(refused.id));
+          return;
+        }
+        if (scenario === "invalid-manual") {
+          yield* sweep().pipe(Effect.provideService(invalidFile, true));
+          const retried = (yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery;
+          assert.equal(retried?.runId, refused.id);
+          assert.equal(retried?.origin, "manual");
+          yield* advanceTo(retryAt);
+          yield* sweep().pipe(Effect.provideService(invalidFile, true));
+          assert.isDefined(yield* continuationOf(refused.id));
+          return;
+        }
         if (row.manualSnooze && minutes === 2) {
           const snoozedUntil = retryAt + 60 * 60_000;
           yield* sweep(

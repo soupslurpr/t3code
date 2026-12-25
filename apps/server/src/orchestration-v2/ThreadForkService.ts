@@ -112,6 +112,8 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         movedSubagentBranches: _movedSubagentBranches,
         // The source's rewind is not the fork's to wait on.
         rollbackRequestId: _rollbackRequestId,
+        // This preference belongs to one thread, like its auto-settle override.
+        usageLimitAutoResume: _usageLimitAutoResume,
         // A side chat or a hidden fork joins no group, and no fork does while Thread groups is off.
         group: _group,
         ...inherited

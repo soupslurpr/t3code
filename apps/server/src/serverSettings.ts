@@ -396,6 +396,18 @@ function applyProjectSettingsOverridesUpdate(
   };
 }
 
+// A failed decode suspends automatic recovery. Unlike the public false fallback,
+// this server-only marker distinguishes it from a deliberate opt-out.
+const untrustedSettings = Symbol("untrustedSettings");
+export const suspendedRecoverySettings = (settings: ServerSettings) => ({
+  ...settings,
+  autoResumeLimitedThreads: false,
+  [untrustedSettings]: true as const,
+});
+export const recoverySuspended = (
+  settings: ServerSettings & { readonly [untrustedSettings]?: true },
+) => settings[untrustedSettings] === true;
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -1224,7 +1236,7 @@ const make = Effect.gen(function* () {
       managedProviders.isDriverAllowed,
     );
     // A policy lock must not re-enable automatic recovery after a failed settings read.
-    return settingsFileTrusted ? effective : { ...effective, autoResumeLimitedThreads: false };
+    return settingsFileTrusted ? effective : suspendedRecoverySettings(effective);
   };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;

@@ -65,6 +65,7 @@ vi.mock("../state/entities", () => ({
   readHasManagedWorktree: () => false,
   readEnvironmentServerConfigLoaded: () => true,
   readEnvironmentSupportsAutoSettleOptOut: () => true,
+  readEnvironmentSupportsUsageLimitAutoResume: () => true,
   readThreadShell: () => ({
     id: "thread",
     environmentId: "secondary",
@@ -158,6 +159,7 @@ vi.mock("./useThreadActions", () => ({
         "unsnoozeThread",
         "pinThread",
         "confirmAndUnpinThread",
+        "setThreadUsageLimitAutoResume",
         "archiveThread",
         "deleteThread",
       ].map((action) => [
@@ -196,16 +198,32 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
-  it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
-    state.granted.add("secondary");
-    const choice = deferred<ThreadActionMenuId | null>();
-    state.show.mockReturnValue(choice.promise);
-    createMenu().openMenu(position);
-    state.granted.delete("secondary");
-    choice.resolve(action);
-    await state.completed.promise;
-    expect(state.effects).toEqual([]);
-  });
+  it.each(["delete", "usage-limit-resume:never", "usage-limit-resume:inherit"] as const)(
+    "%s rechecks after the native menu closes",
+    async (action) => {
+      state.granted.add("secondary");
+      const choice = deferred<ThreadActionMenuId | null>();
+      state.show.mockReturnValue(choice.promise);
+      createMenu().openMenu(position);
+      state.granted.delete("secondary");
+      choice.resolve(action);
+      await state.completed.promise;
+      expect(state.effects).toEqual([]);
+    },
+  );
+});
+
+describe("thread menu usage limits", () => {
+  it.each(["usage-limit-resume:never", "usage-limit-resume:inherit"] as const)(
+    "dispatches %s through the thread action",
+    async (action) => {
+      state.granted.add("secondary");
+      state.show.mockResolvedValue(action);
+      createMenu().openMenu(position);
+      await state.completed.promise;
+      expect(state.effects).toEqual(["setThreadUsageLimitAutoResume"]);
+    },
+  );
 });
 
 describe("thread menu settle", () => {

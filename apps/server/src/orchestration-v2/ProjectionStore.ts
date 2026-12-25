@@ -27,6 +27,7 @@ import {
   idleCompactionOf,
   isProviderNativeSubagentThread,
   isQueuedProviderThreadPlaceholder,
+  OrchestrationV2LimitRecovery,
   OrchestrationV2AppThreadJson as OrchestrationV2AppThreadJsonSchema,
   OrchestrationV2DelegatedCompletionTaskDeliveryState as OrchestrationV2DelegatedCompletionTaskDeliveryStateSchema,
   OrchestrationV2Subagent as OrchestrationV2SubagentSchema,
@@ -267,8 +268,10 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "latestRunCompletedAt"
   | "updatedAt"
   | "limitRecovery"
+  | "usageLimitAutoResume"
   | "snoozedUntil"
 > & {
+  readonly parentInactive?: boolean;
   /** Set when the latest run is a continuation the provider refused with no later reset. */
   readonly refusedContinuationOfRunId?: RunId;
 };
@@ -296,6 +299,7 @@ export type ProjectionSettlementCandidate = Pick<
   | "settledOverride"
   | "pinnedAt"
   | "autoSettleDisabledAt"
+  | "limitRecovery"
   | "snoozedUntil"
   | "snoozedAt"
   | "latestRunId"
@@ -1087,9 +1091,16 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  /** Includes temporarily ineligible threads, e.g. archived or awaiting approval. */
+  readonly getArmedLimitThreads: () => Effect.Effect<
+    ReadonlyArray<{ readonly id: ThreadId; readonly limitRecovery: OrchestrationV2LimitRecovery }>,
+    ProjectionStoreV2Error
+  >;
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
+    /** An explicit settle cancels the failure even when temporarily ineligible for delivery. */
+    readonly forSettlement?: true;
     readonly activeLimitsOnly?: boolean;
     readonly now: DateTime.Utc;
     readonly autoResume: boolean;
@@ -2117,6 +2128,7 @@ const SweepThread = OrchestrationV2AppThreadJsonSchema.mapFields((fields) => ({
   guestShare: fields.guestShare,
   pinnedAt: fields.pinnedAt,
   autoSettleDisabledAt: fields.autoSettleDisabledAt,
+  limitRecovery: fields.limitRecovery,
   snoozedUntil: fields.snoozedUntil,
   snoozedAt: fields.snoozedAt,
   lastSnoozeWakeAt: fields.lastSnoozeWakeAt,
@@ -2141,6 +2153,9 @@ const overlayThreadUpdatedAt = <T extends { readonly updatedAt: DateTime.Utc }>(
     : { ...thread, updatedAt };
 };
 
+const decodeLimitRecovery = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationV2LimitRecovery),
+);
 const decodeThreadRow = (row: ThreadPayloadRow) =>
   decodeThreadPayload(row.payload_json).pipe(
     Effect.map((thread) => overlayThreadUpdatedAt(thread, row.updated_at)),
@@ -2806,6 +2821,9 @@ export function threadShellFromProjection(
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
     lastTitleRegeneration: projection.thread.lastTitleRegeneration ?? null,
+    ...(projection.thread.usageLimitAutoResume === undefined
+      ? {}
+      : { usageLimitAutoResume: projection.thread.usageLimitAutoResume }),
     limitRecovery: projection.thread.limitRecovery ?? null,
     deletedAt: projection.thread.deletedAt,
   };
@@ -3095,6 +3113,9 @@ function shellFromState(input: {
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,
+    ...(input.state.thread.usageLimitAutoResume === undefined
+      ? {}
+      : { usageLimitAutoResume: input.state.thread.usageLimitAutoResume }),
     limitRecovery: input.state.thread.limitRecovery ?? null,
     deletedAt: input.state.thread.deletedAt,
   };
@@ -7599,6 +7620,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ), 0)`;
     };
 
+    const getArmedLimitThreads = Effect.fn("ProjectionStore.getArmedLimitThreads")(
+      function* () {
+        // Use the wake index and decode just the arm. One bad thread or choice
+        // must not prevent cancellation and manual work for other threads.
+        const rows = yield* sql<{ readonly thread_id: string; readonly recovery_json: string }>`
+          SELECT thread_id, json_extract(payload_json, '$.limitRecovery') AS recovery_json
+          FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
+          AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.limitRecovery.autoResume') END = 1`;
+        return rows.flatMap((row) => {
+          const arm = decodeLimitRecovery(row.recovery_json);
+          return Option.isSome(arm)
+            ? [{ id: ThreadId.make(row.thread_id), limitRecovery: arm.value }]
+            : [];
+        });
+      },
+      Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })),
+    );
+
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
         const rows = yield* sql<{
@@ -7608,6 +7647,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly completed_at: string | null;
           readonly requested_at: string;
           readonly failure_payload_json: string;
+          readonly parent_inactive: number;
           readonly continuation_of_run_id: string | null;
           readonly refusals: number;
           readonly run_model: string;
@@ -7616,6 +7656,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           SELECT t.payload_json, t.updated_at, r.run_id, r.completed_at, r.requested_at,
             json_extract(r.payload_json, '$.modelSelection.model') AS run_model,
             item.payload_json AS failure_payload_json,
+            CASE WHEN json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+              THEN NOT EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_threads parent
+                WHERE parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
+                  AND parent.deleted_at IS NULL AND parent.archived_at IS NULL
+                  AND json_extract(parent.payload_json, '$.settledOverride') IS NOT 'settled'
+              )
+              ELSE 0
+            END AS parent_inactive,
             json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') AS continuation_of_run_id,
             CASE WHEN ${refusedContinuation}
               THEN 1 + (c1.run_id IS NOT NULL) + (c2.run_id IS NOT NULL)
@@ -7657,9 +7706,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${refusedSourceOf("c1", "r")}
           ${refusedSourceOf("c2", "c1")}
           ${refusedSourceOf("c3", "c2")}
-          WHERE t.deleted_at IS NULL
+          WHERE t.deleted_at IS NULL AND json_valid(t.payload_json)
             AND ${options.threadId === undefined ? sql`1` : sql`t.thread_id = ${options.threadId}`}
-            AND t.provider_instance_id = r.provider_instance_id
+            AND ${options.forSettlement ? sql`1` : sql`t.provider_instance_id = r.provider_instance_id`}
             -- The sweep runs every scheduler tick. Without this list the latest-run
             -- lookup above sorts every run of every thread, tens of milliseconds
             -- for one long thread; only threads with a usage-limit failure qualify.
@@ -7675,11 +7724,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_valid(item.payload_json)
             AND json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
             AND ${
-              options.activeLimitsOnly
-                ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
+              options.forSettlement
+                ? sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))`
+                : options.activeLimitsOnly
+                  ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
                   OR (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
-                : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
+                  : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
@@ -7720,17 +7771,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
                   )
                 )
-                -- A subagent of a settled, archived or deleted parent is abandoned work.
-                AND NOT EXISTS (
-                  SELECT 1 FROM orchestration_v2_projection_threads parent
-                  WHERE json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
-                    AND parent.thread_id = json_extract(t.payload_json, '$.lineage.parentThreadId')
-                    AND (
-                      json_extract(parent.payload_json, '$.settledOverride') = 'settled'
-                      OR json_extract(parent.payload_json, '$.archivedAt') IS NOT NULL
-                      OR parent.deleted_at IS NOT NULL
-                    )
-                )
               )
             )
             AND NOT EXISTS (
@@ -7742,11 +7782,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         `;
         const candidates: Array<LimitRecoveryRow> = [];
         for (const row of rows) {
-          const thread = yield* decodeThreadRow(row);
+          // A broken arm cannot stall unrelated manual resumes. Keep point
+          // reads strict so a missing decode cannot authorize settlement.
+          const decode = decodeThreadRow(row);
+          const thread = yield* options.threadId === undefined && !options.activeLimitsOnly
+            ? decode.pipe(Effect.orElseSucceed(() => null))
+            : decode;
+          if (thread === null) continue;
           const item = yield* decodeTurnItemPayload(row.failure_payload_json);
           const summary = threadErrorSummary(
             item.type === "error" ? item.failure : null,
-            row.last_error,
+            options.forSettlement ? null : row.last_error,
           );
           if (summary.lastErrorClass !== "usage_limit") continue;
           const refusedSource =
@@ -7777,6 +7823,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             archivedAt: thread.archivedAt,
             settledOverride: thread.settledOverride,
             pendingRuntimeRequest: null,
+            ...(thread.usageLimitAutoResume === undefined
+              ? {}
+              : { usageLimitAutoResume: thread.usageLimitAutoResume }),
+            ...(row.parent_inactive === 1 ? { parentInactive: true } : {}),
             limitRecovery: thread.limitRecovery ?? null,
             snoozedUntil: thread.snoozedUntil ?? null,
           });
@@ -15339,6 +15389,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       getRuntimeRequest: readOnReader(getRuntimeRequest),
       getPlan: readOnReader(getPlan),
       getProviderControlContext: readOnReader(getProviderControlContext),
+      getArmedLimitThreads: readOnReader(getArmedLimitThreads),
       getLimitRecoveryCandidates: readOnReader(getLimitRecoveryCandidates),
       getLimitRecoveryWakeAt: readOnReader(getLimitRecoveryWakeAt),
       getRecoveryThreadIds: readOnReader(getRecoveryThreadIds),

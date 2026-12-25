@@ -75,7 +75,7 @@ function configLoaded(thread: Thread) {
 }
 
 /** The host answered and does not grant the scope. */
-function scopeDenied(thread: Thread) {
+function scopeDenied(thread: Pick<Thread, "environmentId">) {
   const session = appAtomRegistry.get(environmentSession.sessionStateAtom(thread.environmentId));
   return (
     AsyncResult.isSuccess(session) &&
@@ -83,14 +83,18 @@ function scopeDenied(thread: Thread) {
   );
 }
 
-function hasPermission(thread: Thread, triage = false): boolean {
+function hasPermission(thread: Pick<Thread, "environmentId">, triage = false): boolean {
   return triage
     ? !scopeDenied(thread)
     : readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
 }
 
 /** Settle, snooze and their undo queue offline, so `triage` allows them until the host refuses. */
-function checkPermission(thread: Thread, title: string, triage = false): boolean {
+function checkPermission(
+  thread: Pick<Thread, "environmentId">,
+  title: string,
+  triage = false,
+): boolean {
   if (hasPermission(thread, triage)) {
     return true;
   }
@@ -602,6 +606,32 @@ export async function unpinThread(input: Thread) {
     return false;
   }
   offerUndo(thread, "Unpinned", claim, plan, sequence);
+  return true;
+}
+
+export async function setThreadUsageLimitAutoResume(
+  thread: Pick<Thread, "id" | "environmentId">,
+  inherit: boolean,
+) {
+  const title = m(msg("Could not update thread"));
+  const capabilities = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId)
+    ?.environment.capabilities;
+  if (capabilities?.threadUsageLimitAutoResume !== true || !checkPermission(thread, title))
+    return false;
+  impactHaptic();
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.updateMetadata,
+    {
+      environmentId: thread.environmentId,
+      input: { threadId: thread.id, usageLimitAutoResume: inherit ? "inherit" : "never" },
+    },
+    { reportFailure: false },
+  );
+  if (result._tag === "Failure") {
+    alert(title, failureText(result.cause, m(msg("Could not change limit recovery."))));
+    return false;
+  }
   return true;
 }
 

@@ -1668,7 +1668,10 @@ function ThreadRouteContent(
         header={
           props.inspectorPresentation ? null : (
             <ThreadRouteHeader
-              {...(selectedThreadListed ? { thread: selectedThread } : {})}
+              {...(selectedThreadListed ||
+              selectedThread.lineage.relationshipToParent === "subagent"
+                ? { thread: selectedThread }
+                : {})}
               title={selectedThread.title}
               project={selectedThreadProject}
               statusLabel={threadStatusLabel}

@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
   ProjectId,
   RunId,
   ThreadId,
@@ -10,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as Clock from "effect/Clock";
@@ -44,7 +46,12 @@ import {
   turnItemUpdatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import {
+  armedLimitRecovery,
+  automaticLimitArm,
+  limitRecoveryCommand,
+  updatedLimitRecovery,
+} from "./usageLimitRecovery.ts";
 
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
   Effect.gen(function* () {
@@ -194,6 +201,123 @@ const failedThread = (failedAgoMs: number, resetAgoMs: number) => {
 };
 
 describe("limitRecoveryCommand arming", () => {
+  it("does not copy a parent's per-thread preference or scheduled run into a child", () => {
+    const now = DateTime.makeUnsafe(nowMs);
+    const parentThread = makeThread(ThreadId.make("parent-with-limits"), now, {
+      usageLimitAutoResume: "never",
+      limitRecovery: {
+        runId: RunId.make("parent-run"),
+        resetAt: DateTime.formatIso(now),
+        autoResume: true,
+        origin: "manual",
+      },
+    });
+    const child = makeSubagentChildThread({
+      parentThread,
+      now,
+      childThreadId: ThreadId.make("child"),
+      parentNodeId: NodeId.make("parent-node"),
+      modelSelection: parentThread.modelSelection,
+      providerInstanceId: parentThread.providerInstanceId,
+      activeProviderThreadId: null,
+      title: "Child",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    assert.isUndefined(child.usageLimitAutoResume);
+    assert.isUndefined(child.limitRecovery);
+    assert.equal(parentThread.usageLimitAutoResume, "never");
+    assert.isTrue(parentThread.limitRecovery?.autoResume);
+  });
+
+  it.each([
+    { label: "global off", enabled: false, policy: "inherit", parentInactive: false },
+    { label: "thread opted out", enabled: true, policy: "never", parentInactive: false },
+    { label: "parent inactive", enabled: true, policy: "inherit", parentInactive: true },
+  ] as const)("cancels automatic arms but preserves a manual choice with $label", (row) => {
+    const thread = {
+      ...failedThread(HOUR_MS, -HOUR_MS),
+      usageLimitAutoResume: row.policy,
+      parentInactive: row.parentInactive,
+    };
+    const reset = Date.parse(thread.usageLimitResetAt!);
+    const previous = {
+      runId: thread.latestRunId!,
+      resetAt: thread.usageLimitResetAt!,
+      autoResume: true,
+      snooze: true,
+    };
+    assert.isNull(limitRecoveryCommand(thread, row.enabled, nowMs));
+    for (const limitRecovery of [
+      { ...previous, requestId: CommandId.make("limit-arm:legacy") },
+      { ...previous, origin: "automatic" as const, requestId: CommandId.make("rotated") },
+    ]) {
+      const armed = { ...thread, limitRecovery };
+      assert.isFalse(armedLimitRecovery(armed, row.enabled));
+      for (const at of [nowMs, reset]) {
+        const cancel = limitRecoveryCommand(armed, row.enabled, at);
+        assert(cancel?.type === "thread.metadata.update");
+        assert.isFalse(cancel.limitRecovery?.autoResume);
+        assert.isUndefined(cancel.limitRecovery?.snooze, "keep the existing snooze");
+      }
+      const refused = {
+        ...armed,
+        latestRunId: RunId.make("run:refused"),
+        refusedContinuationOfRunId: previous.runId,
+      };
+      const retry = limitRecoveryCommand(refused, row.enabled, nowMs);
+      assert(retry?.type === "thread.metadata.update");
+      assert.isFalse(retry.limitRecovery?.autoResume);
+    }
+    for (const limitRecovery of [
+      { ...previous, requestId: CommandId.make("user-choice") },
+      { ...previous, origin: "manual" as const, requestId: CommandId.make("limit-arm:retry") },
+    ]) {
+      const manual = { ...thread, limitRecovery };
+      assert.isTrue(armedLimitRecovery(manual, row.enabled));
+      assert.isNull(limitRecoveryCommand(manual, row.enabled, nowMs));
+      assert.equal(limitRecoveryCommand(manual, row.enabled, reset)?.type, "message.dispatch");
+      const refused = {
+        ...manual,
+        latestRunId: RunId.make("run:refused"),
+        refusedContinuationOfRunId: previous.runId,
+      };
+      const retry = limitRecoveryCommand(refused, row.enabled, nowMs);
+      assert(retry?.type === "thread.metadata.update");
+      assert.isTrue(retry.limitRecovery?.autoResume);
+    }
+  });
+
+  it("keeps the source of a scheduled resume through snooze changes and request ID rotation", () => {
+    const thread = failedThread(HOUR_MS, -HOUR_MS);
+    const choice = { runId: thread.latestRunId!, resetAt: thread.usageLimitResetAt! };
+    const update = {
+      type: "thread.metadata.update",
+      threadId: thread.id,
+      commandId: CommandId.make("limit-arm:client-id"),
+      limitRecovery: { ...choice, autoResume: true },
+    } as const;
+    const manual = updatedLimitRecovery(null, update);
+    assert.equal(manual?.origin, "manual");
+    const automatic = updatedLimitRecovery(null, { ...update, [automaticLimitArm]: true });
+    assert.equal(automatic?.origin, "automatic");
+    const snoozed = updatedLimitRecovery(automatic, {
+      ...update,
+      commandId: CommandId.make("user:snooze"),
+      limitRecovery: { ...choice, snooze: true },
+    });
+    assert.deepInclude(snoozed, { origin: "automatic", autoResume: true, snooze: true });
+    const never = {
+      type: update.type,
+      threadId: thread.id,
+      commandId: CommandId.make("thread:opt-out"),
+      usageLimitAutoResume: "never",
+    } as const;
+    assert.deepInclude(updatedLimitRecovery(snoozed, never), { autoResume: false, snooze: true });
+    assert.deepInclude(updatedLimitRecovery(manual, never), { autoResume: true, origin: "manual" });
+    assert.isNull(updatedLimitRecovery(automatic, { ...never, limitRecovery: null }));
+  });
+
   it("does not freshly arm a failure whose reset passed days ago", () => {
     const thread = failedThread(5 * 24 * HOUR_MS, 4 * 24 * HOUR_MS);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));

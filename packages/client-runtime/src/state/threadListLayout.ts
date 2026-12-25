@@ -15,6 +15,7 @@ import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import {
   type ThreadGroup,
+  type OrchestrationV2AppThread,
   sameThreadGroup,
   isListedThreadLineage,
   isProviderNativeSubagentThread,
@@ -122,6 +123,38 @@ export function threadTitleDeadline(thread: EnvironmentThreadShell | null) {
     now: thread.latestUserMessageAt ?? "",
   });
   return grace === null ? null : grace + 1;
+}
+
+// Delegated children have no list row, and a finished child may only be in
+// the detail projection. Expose just the recovery choice on its own title.
+export function childRecoveryMenu(
+  thread:
+    | Pick<
+        OrchestrationV2AppThread,
+        | "id"
+        | "lineage"
+        | "creationSource"
+        | "archivedAt"
+        | "deletedAt"
+        | "handoff"
+        | "usageLimitAutoResume"
+      >
+    | undefined,
+  supported: boolean,
+  canOperate: boolean,
+) {
+  if (
+    !thread ||
+    !supported ||
+    !canOperate ||
+    thread.archivedAt !== null ||
+    thread.deletedAt !== null ||
+    thread.lineage.relationshipToParent !== "subagent" ||
+    isProviderNativeSubagentThread(thread) ||
+    threadHandoffClosesComposer(thread.handoff)
+  )
+    return null;
+  return { threadId: thread.id, inherit: thread.usageLimitAutoResume !== "never" };
 }
 
 export function threadTitleActions(thread: EnvironmentThreadShell, now: string) {

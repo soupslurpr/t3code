@@ -8,6 +8,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import {
   threadTitleSnoozes,
   threadTitleActions,
+  childRecoveryMenu,
   threadTitleDeadline,
 } from "@t3tools/client-runtime/state/thread-list";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
@@ -127,6 +128,32 @@ export function ThreadHeader(props: {
     titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
   }
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const recovery = childRecoveryMenu(
+    thread?.source,
+    serverConfig?.environment.capabilities.threadUsageLimitAutoResume === true,
+    canOperate,
+  );
+  if (thread && recovery) {
+    titleMenu.push({
+      id: "usage-limit-resume",
+      title: gt`Resume after usage limits`,
+      icon: "timer",
+      items: [
+        {
+          id: "usage-limit-inherit",
+          title: gt`Follow settings`,
+          selected: recovery.inherit,
+          onPress: () => void triage.setThreadUsageLimitAutoResume(thread, true),
+        },
+        {
+          id: "usage-limit-never",
+          title: gt`Never`,
+          selected: !recovery.inherit,
+          onPress: () => void triage.setThreadUsageLimitAutoResume(thread, false),
+        },
+      ],
+    });
+  }
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];
