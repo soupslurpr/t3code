@@ -580,6 +580,9 @@ importers:
       koffi:
         specifier: 3.3.6
         version: 3.3.6
+      node-pty:
+        specifier: 1.2.0-beta.15
+        version: 1.2.0-beta.15(patch_hash=baeeeb71bb6889010408bed607ca71f8699497fc26ca4cc7e0eefd006a806eff)
       playwright-core:
         specifier: 1.64.1
         version: 1.64.1
@@ -2572,6 +2575,9 @@ importers:
       jszip:
         specifier: 'catalog:'
         version: 3.10.1
+      koffi:
+        specifier: 3.3.6
+        version: 3.3.6
       mdast-util-directive:
         specifier: 'catalog:'
         version: 3.1.0(supports-color@8.1.1)
@@ -2593,6 +2599,9 @@ importers:
       micromark-util-subtokenize:
         specifier: 'catalog:'
         version: 2.1.0
+      node-pty:
+        specifier: 1.2.0-beta.15
+        version: 1.2.0-beta.15(patch_hash=baeeeb71bb6889010408bed607ca71f8699497fc26ca4cc7e0eefd006a806eff)
       property-information:
         specifier: ^7.2.0
         version: 7.2.0
@@ -2654,9 +2663,6 @@ importers:
       hast-util-to-html:
         specifier: ^9.0.5
         version: 9.0.7
-      koffi:
-        specifier: 3.3.6
-        version: 3.3.6
       micromark-util-types:
         specifier: 'catalog:'
         version: 2.0.2
