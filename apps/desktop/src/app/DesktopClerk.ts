@@ -12,6 +12,7 @@ import * as Scope from "effect/Scope";
 import { msg } from "gt-i18n";
 
 import { codexAuthDeliveryUrl, readCodexAuthHandoff } from "@t3tools/shared/codexAuthHandoff";
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import { receiveCodexAuthCallback, CodexAuthCallbackError } from "./CodexAuthCallback.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
@@ -139,7 +140,11 @@ export const make = Effect.gen(function* () {
     (yield* HostProcess.ExecutablePath);
   const { baseName, stageLabel } = environment.branding;
   // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
-  if (!(yield* electronApp.requestSingleInstanceLock({ stageLabel, execPath }))) {
+  if (
+    !(yield* electronApp.requestSingleInstanceLock(
+      forkBuildIdentity === undefined ? { stageLabel, execPath } : {},
+    ))
+  ) {
     yield* electronApp.quit;
     return yield* Effect.interrupt;
   }
@@ -217,6 +222,7 @@ export const make = Effect.gen(function* () {
       let channelSwitchPromptOpen = false;
 
       const promptChannelSwitch = (additionalData: unknown) => {
+        if (forkBuildIdentity !== undefined) return false;
         const incoming = decodeLaunchInstanceMetadata(additionalData);
         if (
           Option.isNone(incoming) ||

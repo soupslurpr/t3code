@@ -7,6 +7,7 @@ const DESKTOP_RUNTIME_EXTERNAL_PREFIXES = [
   "ffi-rs",
   "koffi",
   "@koromix/",
+  "node-pty",
   "@yuuang/",
   // Playwright reads its runtime bundle/driver from disk; inlining cannot replace those files.
   "playwright-core",

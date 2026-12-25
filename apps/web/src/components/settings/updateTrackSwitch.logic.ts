@@ -8,6 +8,7 @@ import { acceptsTrackSwitchRelease } from "@t3tools/shared/cliRelease";
 import { mSource, getMessages, msg } from "gt-react";
 
 import type { MessageResolver } from "../../i18n/messages";
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 
 type TrackSwitchBridge = Pick<DesktopBridge, "setUpdateChannel">;
 
@@ -27,6 +28,19 @@ export async function prepareLocalTrackSwitch(
   | { readonly ok: false; readonly message: string }
 > {
   const m = await getMessages();
+  const forkReason = forkBuildUpdateBlockReason();
+  if (forkReason !== undefined) {
+    return input.reinstall
+      ? {
+          ok: false,
+          message: m(
+            msg(
+              "Built-in updates are disabled for this fork. Update the installed package manually.",
+            ),
+          ),
+        }
+      : { ok: true, local: null };
+  }
   let local: DesktopUpdateState;
   try {
     // A build on another track re-checks the feed, older releases allowed down to the checked one.

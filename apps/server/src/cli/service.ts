@@ -1,3 +1,4 @@
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 import * as NodeUtil from "node:util";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -128,6 +129,9 @@ export const reconcileService = Effect.fn("cli.service.reconcile")(function* (op
   readonly start?: boolean;
   readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
 }) {
+  const forkReason = forkBuildUpdateBlockReason();
+  if (forkReason !== undefined)
+    return yield* new BootService.BootServiceForkUpdateRefusedError({ reason: forkReason });
   const { baseDir } = yield* ServerConfig.ServerConfig;
   const service = yield* BootService.BootService;
   const status = yield* service.status;
@@ -195,21 +199,32 @@ function formatProtection(
 function formatServiceStatus(
   status: BootService.BootServiceStatus,
   cliVersion: string,
-  commands: { readonly install: string; readonly restart: string; readonly update: string },
+  commands: {
+    readonly install: string;
+    readonly restart: string;
+    readonly uninstall: string;
+    readonly otherUninstall?: string;
+    readonly update: string;
+  },
   protection?: ServiceProtection.ServiceProtectionState,
 ): string {
   if (!status.supported) {
     return "T3 Code service\n  Status: unavailable on this machine\n  Supported on: Linux with systemd, macOS with launchd, Windows with Task Scheduler";
   }
+  const isFork = forkBuildUpdateBlockReason() !== undefined;
   if (!status.installed) {
-    return `T3 Code service\n  Status: not installed\n  Next: Run \`${commands.install}\`.`;
+    return isFork
+      ? "T3 Code service\n  Status: not installed (this fork build does not manage background services)"
+      : `T3 Code service\n  Status: not installed\n  Next: Run \`${commands.install}\`.`;
   }
   if (status.otherBaseDir !== undefined) {
     return [
       "T3 Code service",
       "  Status: installed for another T3 home",
       `  Base dir: ${status.otherBaseDir}`,
-      `  Next: Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to manage it.`,
+      isFork
+        ? `  Next: Run \`${commands.otherUninstall ?? `t3 service uninstall ${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}`}\` to remove it.`
+        : `  Next: Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to manage it.`,
     ].join("\n");
   }
   const installedVersion = status.installedVersion ?? cliVersion;
@@ -228,7 +243,9 @@ function formatServiceStatus(
       `  Logs: ${status.logPath}`,
       ...formatProtection(protection),
       ...problems,
-      `  Next: Run \`${commands.update}\` to match it, or pass \`--allow-downgrade\` to \`${commands.install}\` explicitly.`,
+      isFork
+        ? `  Next: Run \`${commands.uninstall}\` to remove the inherited background service, and start the installed fork directly.`
+        : `  Next: Run \`${commands.update}\` to match it, or pass \`--allow-downgrade\` to \`${commands.install}\` explicitly.`,
     ].join("\n");
   }
   return [
@@ -238,16 +255,23 @@ function formatServiceStatus(
     `  Logs: ${status.logPath}`,
     ...formatProtection(protection),
     ...problems,
-    ...(status.current ? [] : [`  Next: Run \`${commands.install}\` to repair it.`]),
+    ...(status.current
+      ? []
+      : [
+          isFork
+            ? `  Next: Run \`${commands.uninstall}\` to remove the inherited background service, and start the installed fork directly.`
+            : `  Next: Run \`${commands.install}\` to repair it.`,
+        ]),
   ].join("\n");
 }
 
 const runServiceCommand = Effect.fn("cli.service.run")(function* <A, E, R>(
   flags: { readonly baseDir: Parameters<typeof resolveCliAuthConfig>[0]["baseDir"] },
   run: Effect.Effect<A, E, R>,
+  options?: { readonly requireUpdateCompatibility?: boolean },
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel);
+  const config = yield* resolveCliAuthConfig(flags, logLevel, options);
   return yield* run.pipe(Effect.provide(Layer.merge(layer(config), ServerConfig.layer(config))));
 });
 
@@ -284,6 +308,7 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
           yield* Console.log(`Run \`${upCommand}\` to choose how your other devices reach it.`);
         }
       }),
+      { requireUpdateCompatibility: true },
     ),
   ),
 );
@@ -307,6 +332,7 @@ const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
         }
         yield* Console.log(formatServiceChange(result));
       }),
+      { requireUpdateCompatibility: true },
     ),
   ),
 );
@@ -324,13 +350,19 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
         const outcome = yield* service.restart;
         const onVersion =
           status.installedVersion === undefined ? "" : ` on t3@${status.installedVersion}`;
+        const otherUninstall =
+          status.otherBaseDir !== undefined && forkBuildUpdateBlockReason() !== undefined
+            ? yield* resolveHostCliHint("service uninstall", Option.some(status.otherBaseDir))
+            : undefined;
         yield* Console.log(
           outcome === "restarted"
             ? `Restarted the T3 Code service${onVersion}.`
             : outcome === "queued"
               ? `Queued a restart of the T3 Code service${onVersion}. This session runs inside the service and disconnects when it goes down.\nLogs: ${status.logPath}`
               : status.otherBaseDir !== undefined
-                ? `The T3 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
+                ? otherUninstall !== undefined
+                  ? `The T3 Code service serves ${status.otherBaseDir}, and this fork build does not manage or restart background services. Run \`${otherUninstall}\` to remove it.`
+                  : `The T3 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
                 : status.installed
                   ? `A T3 Code service definition was found, but its T3 home could not be determined, so it was not restarted. Check ${status.unitPath}.`
                   : "T3 Code service is not installed.",
@@ -385,6 +417,15 @@ const serviceStatusCommand = Command.make("status", projectLocationFlags).pipe(
         const commands = {
           install: yield* resolveHostCliHint("service install", flags.baseDir),
           restart: yield* resolveHostCliHint("service restart", flags.baseDir),
+          uninstall: yield* resolveHostCliHint("service uninstall", flags.baseDir),
+          ...(status.otherBaseDir === undefined
+            ? {}
+            : {
+                otherUninstall: yield* resolveHostCliHint(
+                  "service uninstall",
+                  Option.some(status.otherBaseDir),
+                ),
+              }),
           update: yield* resolveHostCliHint("update", flags.baseDir, [
             status.installedVersion ?? packageJson.version,
           ]),
@@ -462,15 +503,22 @@ const serviceProtectCommand = Command.make("protect", {
             if (!(yield* confirm(flags.yes, "Remove T3 Code service protection?"))) return;
             yield* ServiceProtection.removeProtection(installed);
             return yield* Console.log(
-              `Removed T3 Code service protection. The server's OOM score returns to normal after \`${restart}\`.`,
+              forkBuildUpdateBlockReason() !== undefined
+                ? "Removed T3 Code service protection drop-ins."
+                : `Removed T3 Code service protection. The server's OOM score returns to normal after \`${restart}\`.`,
             );
           }
 
+          const isFork = forkBuildUpdateBlockReason() !== undefined;
           yield* Console.log(
             [
               "Keeps T3 Code running when agents fill this machine's memory:",
-              "  - reserves memory for the T3 Code server, so the kernel takes memory from agents first",
-              "  - makes the out-of-memory killer pick agents before the server",
+              isFork
+                ? "  - reserves memory for T3 Code via systemd user-slice drop-ins"
+                : "  - reserves memory for the T3 Code server, so the kernel takes memory from agents first",
+              isFork
+                ? "  - configures systemd OOM score drop-ins (the per-service score applies only to a systemd `t3code.service` unit, which this fork build does not manage)"
+                : "  - makes the out-of-memory killer pick agents before the server",
               "It adds systemd drop-in files and changes nothing else. Undo with `t3 service protect --undo`.",
             ].join("\n"),
           );
@@ -502,8 +550,12 @@ const serviceProtectCommand = Command.make("protect", {
           yield* ServiceProtection.applyProtection(plan);
           yield* Console.log(
             memoryController
-              ? `Protected T3 Code. Memory protection applies now; the server takes its OOM score after \`${restart}\`. Undo with \`t3 service protect --undo\`.`
-              : `Protected T3 Code's OOM score; the server takes it after \`${restart}\`. Memory protection applies once the kernel's memory controller is enabled. Undo with \`t3 service protect --undo\`.`,
+              ? isFork
+                ? "Protected T3 Code. Systemd slice memory protection applies now; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage). Undo with `t3 service protect --undo`."
+                : `Protected T3 Code. Memory protection applies now; the server takes its OOM score after \`${restart}\`. Undo with \`t3 service protect --undo\`.`
+              : isFork
+                ? "Wrote T3 Code systemd protection drop-ins; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage), and slice memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`."
+                : `Protected T3 Code's OOM score; the server takes it after \`${restart}\`. Memory protection applies once the kernel's memory controller is enabled. Undo with \`t3 service protect --undo\`.`,
           );
         }).pipe(Effect.provide(ProcessRunner.layer)),
       );

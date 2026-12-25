@@ -437,6 +437,20 @@ export const make = Effect.gen(function* () {
       pathEntries(env.PATH, ":").some((entry) => entry.replace(/\/+$/, "") === path.dirname(link)),
     );
 
+  const isCurrentLauncher = Effect.fn("DesktopCliCommand.isCurrentLauncher")(
+    function* () {
+      const info = yield* fs.stat(launcher);
+      if (info.type !== "File" || Number(info.size) > 16_384) return false;
+      // Windows shim content embeds install paths that move across versions; presence is
+      // enough there (WSL triage keeps it), while POSIX verifies the exact current shim.
+      if (windows) return true;
+      if (!(yield* isExecutableFile(launcher))) return false;
+      const content = yield* fs.readFileString(launcher);
+      return content === DesktopCliShim.expectedCliShim(environment).content;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
   // The same check the backend makes: in WSL-only mode `t3` must reach the server in the distro.
   const wslDistro = Effect.gen(function* () {
     if (!windows) return Option.none<string | null>();
@@ -488,7 +502,7 @@ export const make = Effect.gen(function* () {
       installedPath: report.installedPath,
       onPath: report.onPath,
       // The Windows launcher still runs on the host, e.g. for the boot-error triage command.
-      launcherPath: (yield* exists(launcher)) ? launcher : null,
+      launcherPath: (yield* isCurrentLauncher()) ? launcher : null,
       wslDistro: report.distro,
       ...(report.shadowedBy === null ? {} : { shadowedBy: report.shadowedBy }),
     } satisfies DesktopCliCommandState;
@@ -498,7 +512,7 @@ export const make = Effect.gen(function* () {
     if (!environment.isPackaged) {
       return { supported: false, installedPath: null, onPath: false, launcherPath: null } as const;
     }
-    const launcherPath = (yield* exists(launcher)) ? launcher : null;
+    const launcherPath = (yield* isCurrentLauncher()) ? launcher : null;
     const distro = yield* wslDistro;
     if (Option.isSome(distro)) {
       // Unreachable WSL still leaves the Windows launcher for the boot-error triage command.

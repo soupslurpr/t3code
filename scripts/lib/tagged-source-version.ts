@@ -8,6 +8,48 @@ export const releasePackageFiles = [
   "packages/contracts/package.json",
 ] as const;
 
+export function resolveSourceRevision(repoRoot: string): string | null {
+  try {
+    return NodeChildProcess.execFileSync("git", ["rev-parse", "--verify", "HEAD"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSourceClean(repoRoot: string): boolean {
+  try {
+    const topLevel = NodeChildProcess.execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+    if (topLevel.length === 0) return false;
+    const output = NodeChildProcess.execFileSync(
+      "git",
+      [
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--",
+        ".",
+        ":(exclude).desktop-build.lock",
+      ],
+      {
+        cwd: topLevel,
+        encoding: "utf8",
+        stdio: "pipe",
+      },
+    ).trim();
+    return output.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A release is tagged on the commit it was built from, and the manifest bump lands on main
  * afterwards, so source at `vX.Y.Z` still carries the previous version. Server, web and desktop

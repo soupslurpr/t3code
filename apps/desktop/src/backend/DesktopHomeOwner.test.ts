@@ -51,6 +51,14 @@ const withTempHome = <A, E>(
     );
   }).pipe(Effect.provide(NodeServices.layer));
 
+describe("DesktopHomeOwner.homeOwnedMessage", () => {
+  it("points at the installed service CLI instead of npx", () => {
+    const message = DesktopHomeOwner.homeOwnedMessage(Option.none(), "/t3-home");
+    assert.include(message, "CLI installed with that service");
+    assert.notInclude(message, "npx");
+  });
+});
+
 describe("DesktopHomeOwner.awaitHomeOwnershipRelease", () => {
   it.effect("waits for a shutting-down owner to release the lock, then gives up", () =>
     withTempHome((userdata) =>

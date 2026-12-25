@@ -335,6 +335,11 @@ jobs:
           key: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ needs.preflight.outputs.ref }}
           restore-keys: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
+      - name: Build the native frame encoder
+        run: |
+          sudo apt-get update && sudo apt-get install -y libwebp-dev
+          cargo build --locked --release -p t3-desktop-frame --manifest-path native/desktop-native/Cargo.toml
+
       # A ref older than test:cached runs its files one at a time.
       - name: Test
         env:
@@ -595,7 +600,7 @@ jobs:
 
       - name: Install browser secret helper build libraries
         if: steps.bundle_build.outputs.script == 'build:desktop'
-        run: sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libwebp-dev libsecret-1-dev pkg-config
 
       # Runs t3#build (which depends on @t3tools/web#build) and the desktop
       # bundle, so apps/server/dist holds the server bundle plus the web client

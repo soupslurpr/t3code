@@ -1,4 +1,8 @@
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
+import packageJson from "../package.json" with { type: "json" };
 import { enableCliCompileCache } from "./cliCompileCache.ts";
+
+declare const __T3CODE_FORK_REVISION__: string | null;
 
 // Packaged builds load this graph with require(esm): top-level await anywhere in it breaks them.
 // ACP agents spawn `acp-mcp-bridge` per session and `acp-mcp-call` per tool call, so those fast
@@ -9,6 +13,19 @@ export async function runCliCommand() {
     // SSH setup probes the installed version; it needs neither the socket guards nor Effect.
     const { printCliVersion } = await import("./cliVersion.ts");
     printCliVersion();
+    return;
+  }
+  if (command === "__ssh-fork-identity") {
+    const revision = typeof __T3CODE_FORK_REVISION__ === "string" ? __T3CODE_FORK_REVISION__ : null;
+    if (
+      forkBuildIdentity === undefined ||
+      (process.argv[3] !== undefined && process.argv[3] !== revision)
+    )
+      process.exitCode = 1;
+    else
+      process.stdout.write(
+        `${forkBuildIdentity.repository} ${forkBuildIdentity.channel} ${packageJson.version}\n`,
+      );
     return;
   }
   // Install the socket guards before importing code that can open outbound connections.

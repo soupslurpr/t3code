@@ -1,3 +1,4 @@
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
 import {
@@ -33,6 +34,8 @@ import { isSpeechPlatformSupported } from "../speech/platform.ts";
 import { opensWindowsDrivePaths } from "../workspace/hostDrivePath.ts";
 import { resolveServerEnvironmentLabel } from "./ServerEnvironmentLabel.ts";
 import { detectServerEnvironmentMachineKind } from "./ServerEnvironmentMachine.ts";
+
+declare const __T3CODE_FORK_REVISION__: string | null;
 
 export class ServerEnvironmentIdPersistenceError extends Schema.TaggedError<ServerEnvironmentIdPersistenceError>()(
   "ServerEnvironmentIdPersistenceError",
@@ -223,11 +226,16 @@ export const make = Effect.gen(function* () {
   const baseDescriptor: Omit<ExecutionEnvironmentDescriptor, "label" | "platform"> = {
     environmentId,
     serverVersion: packageJson.version,
+    forkBuild: {
+      channel: forkBuildIdentity.channel,
+      revision: typeof __T3CODE_FORK_REVISION__ === "string" ? __T3CODE_FORK_REVISION__ : null,
+    },
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     ...(databaseMigration === undefined ? {} : { databaseMigration }),
     capabilities: {
       repositoryIdentity: true,
       connectionProbe: true,
+      userDesktopHostPairing: true,
       attachmentUploads: true,
       accessTokenRenewal: true,
       sessionKeyPairing: true,
@@ -267,6 +275,7 @@ export const make = Effect.gen(function* () {
       threadRestartContinuation: true,
       projectSettingsOverrides: true,
       projectProviderInstanceOverrides: true,
+      modelPreferences: true,
       threadSnooze: true,
       threadForceStop: true,
       hostPressure: true,

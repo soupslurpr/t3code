@@ -2,7 +2,9 @@
 
 T3 Code clients and servers can run on different machines and must share a compatible orchestration protocol. When a server or provider is behind, the sidebar update button and **Settings → Environments** handle updates.
 
-## Update everything at once
+**This fork:** This build only updates from its own source and packages. In-app and `t3 update` downloads of upstream releases are refused, so install a new fork package (or a build from the fork checkout) and restart the app or service yourself when ready. Sections marked **Upstream only** below describe upstream release downloads and do not apply to this fork. Arch maintainers: see [Local Arch package](../operations/local-arch-package.md).
+
+## Upstream only: Update everything at once
 
 On a machine that is always on (up about 22 hours a day for two of the last three days), the desktop app and the T3 Code background service download updates for their current track in advance. On other machines, such as laptops and new installs, updates download when you choose to update. Preparing an update leaves the app and server running. Choose when to install it, since restarting can interrupt work. Nightly builds can download several times a day. The desktop app also waits for you when Windows or NetworkManager marks the connection as metered.
 
@@ -12,7 +14,7 @@ Click the **Update** button at the bottom of the sidebar (web or desktop) to upd
 - Confirmation dialogs show which machines are skipped (offline or manual-only) and how many active threads will pause/resume.
 - Choose **Later** on the desktop restart countdown to restart when ready.
 
-## Switch between Stable and Nightly
+## Upstream only: Switch between Stable and Nightly
 
 In the desktop app, change **Settings → About → Update track** to switch connected machines together.
 
@@ -29,14 +31,16 @@ In the desktop app, change **Settings → About → Update track** to switch con
 
 ## Update a connected server manually
 
-| Situation                           | Action                                                                                                |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Background service / desktop server | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).        |
-| Installed `t3` CLI                  | Run `t3 update <version>` on the host (then `t3 service restart` if you declined the restart prompt). |
-| `npx` server                        | Stop the server and relaunch with `npx t3@<version>` and your usual flags.                            |
-| Package manager (Nix, AUR)          | Update via your package manager.                                                                      |
+On this fork, install the new fork package or build and restart the app or service yourself. The **Update server**, installed `t3` CLI, and `npx` rows below download upstream releases and apply only to upstream builds.
 
-Each server checks npm/Homebrew/pnpm using its own local registry and proxy settings.
+| Situation                                           | Action                                                                                                |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Background service / desktop server (upstream only) | Click **Update server** in **Settings → Environments** (desktop hosts relaunch automatically).        |
+| Installed `t3` CLI (upstream only)                  | Run `t3 update <version>` on the host (then `t3 service restart` if you declined the restart prompt). |
+| `npx` server (upstream only)                        | Stop the server and relaunch with `npx t3@<version>` and your usual flags.                            |
+| Package manager (Nix, AUR; fork and upstream)       | Update via your package manager, then restart the app or service.                                     |
+
+Upstream servers check npm/Homebrew/pnpm using their own local registry and proxy settings.
 
 ## Update providers
 
@@ -47,7 +51,7 @@ Turn on **Automatically update provider CLIs** (**Automatic updates** on mobile)
 ## Mobile updates
 
 - Update connected environments and providers from **Settings → Environments** on mobile. A provider's own page in **Settings → Providers** can also install a recommended version and copy the update command, and **Update all** at the top of **Providers** updates every provider that is behind on the environments you have selected. It leaves out environments you can only view and installations T3 Code can't update itself, and it is hidden while a project is selected.
-- Update the mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
+- Update the upstream mobile app via the App Store or Google Play (background over-the-air updates apply on next app switch and preserve drafts/queued messages).
 - When a newer store release has been out for about half a day and your device has not installed it, the thread list shows **Update available**. Dismissing it hides that release; **Settings → About** keeps the link.
 
 ## Troubleshooting

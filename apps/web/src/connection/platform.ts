@@ -1,4 +1,4 @@
-import { getMessages, msg } from "gt-react";
+import { type M, getMessages, msg } from "gt-react";
 import {
   ClientCapabilities,
   PlatformConnectionSource,
@@ -26,6 +26,7 @@ import { managedRelayAccountChanges, managedRelaySessionAtom } from "@t3tools/cl
 import { clearIssueCommentDraftsEnvironment } from "@t3tools/client-runtime/state/issues";
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   type DesktopBridge,
   type DesktopEnvironmentBootstrap,
@@ -33,6 +34,7 @@ import {
   type DesktopSshEnvironmentTarget,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts/ipc";
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -299,6 +301,18 @@ export const provisionDesktopSshEnvironment = Effect.fn(
   );
 });
 
+const verifySshDescriptorForkBuild = (descriptor: ExecutionEnvironmentDescriptor, m: M) =>
+  forkBuildIdentity !== undefined && descriptor.forkBuild?.channel !== forkBuildIdentity.channel
+    ? Effect.fail(
+        new ConnectionBlockedError({
+          reason: "configuration",
+          detail: m(
+            msg`${{ label: descriptor.label }} is not running this fork build. Start the matching fork build on ${{ label: descriptor.label }}, or add it by pairing URL.`,
+          ),
+        }),
+      )
+    : Effect.void;
+
 const authenticateDesktopSshEnvironment = Effect.fn(
   "web.connectionPlatform.ssh.authenticateDesktop",
 )(function* (
@@ -326,6 +340,7 @@ const authenticateDesktopSshEnvironment = Effect.fn(
       ),
     });
   }
+  yield* verifySshDescriptorForkBuild(descriptor, m);
   const access = yield* Effect.tryPromise({
     try: () => bridge.bootstrapSshBearerSession(bootstrap.httpBaseUrl, pairingToken),
     catch: (cause) => {
@@ -385,6 +400,7 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
           ),
         });
       }
+      yield* verifySshDescriptorForkBuild(descriptor, m);
       const session = yield* Effect.tryPromise({
         try: () => bridge.fetchSshSessionState(bootstrap.httpBaseUrl, bearerToken),
         catch: sshPreparationError,

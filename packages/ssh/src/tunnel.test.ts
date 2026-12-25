@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { DATABASE_MIGRATION_PROGRESS_MESSAGE } from "@t3tools/shared/databaseMigrationLog";
@@ -38,6 +39,9 @@ import * as SshAuth from "./auth.ts";
 import { remoteStateKey } from "./command.ts";
 import { SshCommandError, SshPasswordPromptError, SshReadinessError } from "./errors.ts";
 import * as SshTunnel from "./tunnel.ts";
+
+// Exercise the upstream release runner. Fork SSH uses independently installed runtimes.
+vi.mock("@t3tools/shared/forkBuildIdentity", () => ({ forkBuildIdentity: undefined }));
 
 const isSshCommandError = Schema.is(SshCommandError);
 
@@ -294,8 +298,14 @@ describe("ssh tunnel scripts", () => {
         yield* SshTunnel.launchOrReuseRemoteServer(target, undefined, ARCHIVE).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capture),
         );
-        yield* SshTunnel.issueRemotePairingToken(target, undefined, ARCHIVE).pipe(
+        yield* SshTunnel.issueRemotePairingToken(
+          target,
+          "http://127.0.0.1:3774",
+          undefined,
+          ARCHIVE,
+        ).pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, capture),
+          Effect.provideService(HttpClient.HttpClient, testHttpClient),
         );
         yield* fs.writeFileString(
           `${directory}/.zprofile`,

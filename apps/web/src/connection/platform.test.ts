@@ -1,5 +1,6 @@
 import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type DesktopBridge,
@@ -7,6 +8,7 @@ import {
   type DesktopSshEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts/ipc";
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
 import { describe, expect, it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -66,6 +68,7 @@ function makeBridge(
     readonly failDescriptor?: boolean;
     readonly savedTokenRejected?: boolean;
     readonly savedTokenPermissions?: ReadonlyArray<string>;
+    readonly forkBuild?: ExecutionEnvironmentDescriptor["forkBuild"] | null;
   },
 ): DesktopBridge {
   return {
@@ -102,6 +105,13 @@ function makeBridge(
       if (options?.failDescriptor === true) {
         throw new Error("descriptor unavailable");
       }
+      const forkBuild =
+        options?.forkBuild === null
+          ? undefined
+          : (options?.forkBuild ??
+            (forkBuildIdentity === undefined
+              ? undefined
+              : { channel: forkBuildIdentity.channel, revision: null }));
       return {
         environmentId: EnvironmentId.make("environment-ssh"),
         label: "SSH environment",
@@ -110,6 +120,7 @@ function makeBridge(
           arch: "x64",
         },
         serverVersion: "0.0.0-test",
+        ...(forkBuild === undefined ? {} : { forkBuild }),
         capabilities: {
           repositoryIdentity: true,
         },
@@ -280,6 +291,26 @@ describe("desktop SSH pairing", () => {
       expect(ensure).toHaveBeenCalledExactlyOnceWith(TARGET, { issuePairingToken: false });
       expect(calls).toEqual(["ensure", "descriptor", "session"]);
     }),
+  );
+
+  it.effect(
+    "blocks SSH reconnect before sending saved credentials when the remote server is not this fork build",
+    () =>
+      Effect.gen(function* () {
+        if (forkBuildIdentity === undefined) return;
+        for (const forkBuild of [null, { channel: "other-fork", revision: null }] as const) {
+          const calls: string[] = [];
+          const error = yield* prepareDesktopSshEnvironment(makeBridge(calls, { forkBuild }), {
+            target: TARGET,
+            expectedEnvironmentId: EnvironmentId.make("environment-ssh"),
+            bearerToken: "saved-token",
+          }).pipe(Effect.flip);
+
+          expect(error).toBeInstanceOf(ConnectionBlockedError);
+          expect(error).toMatchObject({ reason: "configuration" });
+          expect(calls).toEqual(["ensure", "descriptor"]);
+        }
+      }),
   );
 
   it.effect("pairs again when the host no longer accepts the saved token", () =>

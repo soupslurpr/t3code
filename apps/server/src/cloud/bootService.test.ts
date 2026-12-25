@@ -14,6 +14,7 @@ import * as Path from "effect/Path";
 import * as CliError from "effect/cli/CliError";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import { vi } from "vite-plus/test";
 
 import * as ProcessRunner from "../processRunner.ts";
 import { restoreMarkerPath, serviceLauncherLockPath } from "../serviceLauncher.ts";
@@ -24,6 +25,7 @@ import { RESTORE_OOMD_WATCH_SCRIPT } from "./userManagerOom.ts";
 import {
   decodeServiceUnit,
   disabledServiceTask,
+  encodeServiceTask,
   parseServiceState,
   serviceTaskIsDisabled,
   SERVICE_ENV_FILE,
@@ -31,6 +33,9 @@ import {
   SERVICE_RESTART_PENDING_FILE,
   serviceStateHasPendingUpdate,
 } from "./serviceProtocol.ts";
+
+const unitDirectoryQuery =
+  "busctl --user --json=short get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager UnitPath";
 
 const SCHTASKS = "D:\\WinNT\\System32\\schtasks.exe";
 const TASKKILL = "D:\\WinNT\\System32\\taskkill.exe";
@@ -110,7 +115,7 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
     /** A Windows launcher: it holds its lock until its task ends. */
     launcher?: { readonly close: () => void };
     /** Task Scheduler's own copy of the task. */
-    task?: { xml: string; enabled: boolean };
+    task?: { xml: string; enabled: boolean; invalidUtf8?: boolean };
     /** What Win32_Process lists for the launcher query. */
     processes?: ReadonlyArray<object>;
   } = {
@@ -256,7 +261,10 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
         timedOut: false,
         stdoutTruncated: false,
         stderrTruncated: false,
-        stdoutInvalidUtf8: false,
+        stdoutInvalidUtf8:
+          input.command === SCHTASKS &&
+          input.args.includes("/XML") &&
+          control.task?.invalidUtf8 === true,
         stderrInvalidUtf8: false,
       };
     }, Effect.orDie),
@@ -357,6 +365,368 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       expect(failure.message).toContain("FutureLayout");
       expect(markersAtStop).toEqual([]);
       expect(yield* fs.readFileString(statePath)).toBe(state);
+    }),
+  );
+
+  it.effect.each(["restart", "maintenance"] as const)(
+    "refuses fork service %s when an inherited unit exists for this home or cannot be parsed, while keeping uninstall working",
+    (operation) =>
+      Effect.gen(function* () {
+        const { service, fs, commands } = yield* makeHarness();
+        const plan = yield* service.install();
+        commands.length = 0;
+        buildProvenance.fork = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            buildProvenance.fork = false;
+          }),
+        );
+        const runOp = () =>
+          operation === "restart"
+            ? service.restart
+            : service.withStopped(
+                Effect.sync(() => {
+                  commands.push("maintenance");
+                  return "repaired";
+                }),
+              );
+        const error = yield* runOp().pipe(Effect.flip);
+        expect(error).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(error.message).toContain("t3 service uninstall");
+        expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
+        expect(commands).not.toContain("maintenance");
+
+        // Unparseable or unreadable unit files fail closed rather than looking absent.
+        yield* fs.writeFileString(plan.unitPath, "not-a-valid-unit");
+        const unparsedError = yield* runOp().pipe(Effect.flip);
+        expect(unparsedError).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(commands).not.toContain("maintenance");
+
+        // Uninstall remains available as the recovery escape hatch, after which restart skips and maintenance proceeds.
+        expect(yield* service.uninstall).toBe(true);
+        expect(yield* service.restart).toBe("skipped");
+        expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
+      }),
+  );
+
+  it.effect(
+    "checks Task Scheduler registration on Windows when the saved XML is missing or differs from the registered task",
+    () =>
+      Effect.gen(function* () {
+        const { service, makeService, fs, home, commands, control } = yield* makeHarness("win32");
+        const plan = yield* service.install();
+        const originalTaskXml = control.task?.xml ?? "";
+        commands.length = 0;
+        buildProvenance.fork = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            buildProvenance.fork = false;
+          }),
+        );
+
+        const otherHomeDir = `${home}/other-home`;
+        const otherRenderedTaskXml = BootService.renderBootServiceTask(
+          {
+            program: [`${otherHomeDir}/runtime/versions/1.2.3/t3`, "__service-launcher"],
+            baseDir: otherHomeDir,
+            logPath: `${otherHomeDir}/userdata/logs/service.log`,
+            unitPath: plan.unitPath,
+          },
+          windowsTaskOptions,
+        );
+
+        // Non-UTF-8 Task Scheduler XML must fail closed on maintenance and leave ownership unknown
+        // even when a stale staged XML file points at another home.
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        control.task = {
+          xml: otherRenderedTaskXml,
+          enabled: true,
+          invalidUtf8: true,
+        };
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        const unreadableStatus = yield* service.status;
+        expect(unreadableStatus).toMatchObject({
+          installed: true,
+          current: false,
+        });
+        expect(unreadableStatus.installedBaseDir).toBeUndefined();
+        expect(unreadableStatus.otherBaseDir).toBeUndefined();
+
+        // A multiline <Description> containing a systemd-style T3CODE_HOME assignment must not override
+        // the real `--base-dir` in <Arguments>.
+        yield* fs.remove(plan.unitPath);
+        control.task = {
+          xml: originalTaskXml.replace(
+            "<Description>T3 Code server</Description>",
+            `<Description>T3 Code server\nEnvironment=T3CODE_HOME=${otherHomeDir}</Description>`,
+          ),
+          enabled: true,
+        };
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(originalTaskXml));
+        control.task = { xml: originalTaskXml, enabled: true };
+
+        // A matching saved XML with a running launcher registered to an older binary must not report current: true,
+        // while XML with &quot;-encoded quotes in <Arguments> still matches the expected action.
+        const runningLauncher = new NodeSqlite.DatabaseSync(serviceLauncherLockPath(plan.baseDir));
+        runningLauncher.exec("BEGIN EXCLUSIVE");
+        let runningLauncherClosed = false;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            if (!runningLauncherClosed) runningLauncher.close();
+          }),
+        );
+        expect((yield* service.status).current).toBe(true);
+        const quotEncodedTaskXml = originalTaskXml.replace(
+          /<Arguments>([^<]*)<\/Arguments>/,
+          (_, args: string) => `<Arguments>${args.replaceAll('"', "&quot;")}</Arguments>`,
+        );
+        control.task = { xml: quotEncodedTaskXml, enabled: true };
+        expect((yield* service.status).current).toBe(true);
+        control.task = {
+          xml: originalTaskXml.replaceAll("1.2.3", "1.2.2"),
+          enabled: true,
+        };
+        expect((yield* service.status).current).toBe(false);
+        runningLauncherClosed = true;
+        runningLauncher.close();
+        control.task = { xml: originalTaskXml, enabled: true };
+
+        // Even if the saved XML is removed, a still-registered Windows task must block maintenance and remain uninstallable.
+        yield* fs.remove(plan.unitPath);
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(yield* service.restart.pipe(Effect.flip)).toMatchObject({
+          _tag: "BootServiceForkUpdateRefusedError",
+        });
+
+        // A saved XML pointing at another home cannot bypass a registered task still owned by this home.
+        const otherXml = (yield* makeService(undefined, "1.2.3", otherHomeDir)).status;
+        const otherUnitPath = (yield* otherXml).unitPath;
+        expect(otherUnitPath).toBe(plan.unitPath);
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        expect(
+          yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+
+        // Removing the saved XML leaves uninstall able to unregister the task, after which maintenance proceeds.
+        yield* fs.remove(plan.unitPath);
+        // Another home must still see the registered task (even with &quot;-encoded quotes) as owned by `plan.baseDir` and refuse to delete it.
+        const otherHomeService = yield* makeService(undefined, "1.2.3", otherHomeDir);
+        control.task = { xml: quotEncodedTaskXml, enabled: true };
+        expect(yield* otherHomeService.status).toMatchObject({
+          installed: true,
+          installedBaseDir: plan.baseDir,
+          otherBaseDir: plan.baseDir,
+          current: false,
+        });
+        commands.length = 0;
+        expect((yield* otherHomeService.uninstall.pipe(Effect.flip))._tag).toBe(
+          "BootServiceOtherBaseDirError",
+        );
+        expect(commands.filter((command) => !command.includes("/Query"))).toEqual([]);
+        control.task = { xml: originalTaskXml, enabled: true };
+
+        // A stale XML pointing at `other-home` must not let `other-home` delete `plan.baseDir`'s registered task.
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        expect(yield* otherHomeService.status).toMatchObject({
+          installed: true,
+          installedBaseDir: plan.baseDir,
+          otherBaseDir: plan.baseDir,
+          current: false,
+        });
+        commands.length = 0;
+        expect((yield* otherHomeService.uninstall.pipe(Effect.flip))._tag).toBe(
+          "BootServiceOtherBaseDirError",
+        );
+        expect(commands.filter((command) => !command.includes("/Query"))).toEqual([]);
+
+        // With stale XML pointing elsewhere, uninstall for the owning home still waits on the registered home's lock.
+        const staleLockPath = serviceLauncherLockPath(`${home}/other-home`);
+        yield* fs.makeDirectory(`${home}/other-home/runtime`, { recursive: true });
+        const staleLauncher = new NodeSqlite.DatabaseSync(staleLockPath);
+        staleLauncher.exec("BEGIN EXCLUSIVE");
+        const realLauncher = new NodeSqlite.DatabaseSync(serviceLauncherLockPath(plan.baseDir));
+        realLauncher.exec("BEGIN EXCLUSIVE");
+        let realLauncherClosed = false;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            staleLauncher.close();
+            if (!realLauncherClosed) realLauncher.close();
+          }),
+        );
+        const endCalled = Promise.withResolvers<void>();
+        control.launcher = {
+          close: () => {
+            endCalled.resolve();
+          },
+        };
+        const uninstallFiber = yield* Effect.forkChild(service.uninstall);
+        yield* Effect.promise(() => endCalled.promise);
+        expect(uninstallFiber.pollUnsafe()).toBeUndefined();
+        realLauncherClosed = true;
+        realLauncher.close();
+        expect(yield* Fiber.join(uninstallFiber)).toBe(true);
+
+        // Unquoted `--base-dir "path"` in registered XML must still report ownership and block wrong-home uninstall.
+        control.task = {
+          xml: originalTaskXml.replace('"--base-dir"', "--base-dir"),
+          enabled: true,
+        };
+        expect(yield* otherHomeService.status).toMatchObject({
+          installed: true,
+          installedBaseDir: plan.baseDir,
+          otherBaseDir: plan.baseDir,
+        });
+        expect((yield* otherHomeService.uninstall.pipe(Effect.flip))._tag).toBe(
+          "BootServiceOtherBaseDirError",
+        );
+
+        // When the registered task is unreadable or has an unparseable home (no --base-dir),
+        // uninstall ignores stale staged XML's lock (staleLauncher is still locked).
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        control.task = { xml: otherRenderedTaskXml, enabled: true, invalidUtf8: true };
+        expect(yield* service.uninstall).toBe(true);
+
+        yield* fs.writeFile(plan.unitPath, encodeServiceTask(otherRenderedTaskXml));
+        control.task = {
+          xml: originalTaskXml.replace(
+            /<Arguments>[^<]*<\/Arguments>/,
+            "<Arguments>--headless</Arguments>",
+          ),
+          enabled: true,
+        };
+        expect(yield* service.uninstall).toBe(true);
+
+        expect(yield* service.uninstall).toBe(false);
+        expect(yield* service.withStopped(Effect.succeed("repaired"))).toBe("repaired");
+        expect(yield* service.restart).toBe("skipped");
+      }),
+  );
+
+  it.effect(
+    "decodes launchd XML entities for status ownership while refusing fork maintenance whenever a plist exists",
+    () =>
+      Effect.gen(function* () {
+        const { makeService, fs, home } = yield* makeHarness("darwin");
+        const apostropheHome = `${home}/o'neil/.t3`;
+        const service = yield* makeService(undefined, "1.2.3", apostropheHome);
+        const plan = yield* service.install();
+        buildProvenance.fork = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            buildProvenance.fork = false;
+          }),
+        );
+
+        const basePlist = yield* fs.readFileString(plan.unitPath);
+        for (const encoded of ["&apos;", "&#39;", "&#x27;"]) {
+          yield* fs.writeFileString(
+            plan.unitPath,
+            basePlist.replaceAll("o'neil", `o${encoded}neil`),
+          );
+          expect((yield* service.status).otherBaseDir).toBeUndefined();
+          expect((yield* service.status).installedBaseDir).toBe(apostropheHome);
+          expect(
+            yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+          ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        }
+
+        // Unknown XML entity references and XML 1.0 non-characters (U+FFFE/U+FFFF) must not decode as a home.
+        for (const badPath of [
+          `${home}/other&unknown;/.t3`,
+          `${home}/other&#xFFFE;/.t3`,
+          `${home}/other&#xFFFF;/.t3`,
+          `${home}/other\uFFFE/.t3`,
+          `${home}/other\uFFFF/.t3`,
+        ]) {
+          yield* fs.writeFileString(plan.unitPath, basePlist.replaceAll(apostropheHome, badPath));
+          expect((yield* service.status).installedBaseDir).toBeUndefined();
+          expect(
+            yield* service.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+          ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        }
+
+        // An XML comment between <key>T3CODE_HOME</key> and <string> must still preserve ownership for status/uninstall.
+        const otherEncodedHome = `${home}/someone's/.t3`;
+        const commentedPlist = basePlist.replace(
+          `<key>T3CODE_HOME</key>\n    <string>${apostropheHome}</string>`,
+          `<key>T3CODE_HOME</key>\n    <!-- home comment -->\n    <string>${otherEncodedHome.replace("'", "&apos;")}</string>`,
+        );
+        yield* fs.writeFileString(plan.unitPath, commentedPlist);
+        expect((yield* service.status).otherBaseDir).toBe(otherEncodedHome);
+
+        // Even a plist for a different home refuses fork maintenance until uninstalled, naming the owning --base-dir.
+        yield* fs.writeFileString(
+          plan.unitPath,
+          basePlist.replaceAll(apostropheHome, otherEncodedHome.replace("'", "&apos;")),
+        );
+        expect((yield* service.status).otherBaseDir).toBe(otherEncodedHome);
+        const otherRefusal = yield* service
+          .withStopped(Effect.succeed("repaired"))
+          .pipe(Effect.flip);
+        expect(otherRefusal).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(otherRefusal.message).toContain(
+          BootService.formatBootServiceBaseDirOption(otherEncodedHome),
+        );
+      }),
+  );
+
+  it.effect(
+    "refuses fork restart and maintenance even when an inherited unit serves another home, without crashing status on unsafe paths",
+    () =>
+      Effect.gen(function* () {
+        const { service, makeService, home, commands } = yield* makeHarness();
+        yield* service.install();
+        const otherHomeService = yield* makeService(undefined, "1.2.3", `${home}/other-home`);
+        commands.length = 0;
+        buildProvenance.fork = true;
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            buildProvenance.fork = false;
+          }),
+        );
+        expect(yield* otherHomeService.restart.pipe(Effect.flip)).toMatchObject({
+          _tag: "BootServiceForkUpdateRefusedError",
+        });
+        expect(
+          yield* otherHomeService.withStopped(Effect.succeed("repaired")).pipe(Effect.flip),
+        ).toMatchObject({ _tag: "BootServiceForkUpdateRefusedError" });
+        expect(commands.filter((cmd) => cmd.startsWith("systemctl"))).toEqual([]);
+
+        // Reporting status for a systemd-unsafe selected path (e.g. an apostrophe) must not throw.
+        const unsafePathService = yield* makeService(undefined, "1.2.3", `${home}/O'Brien/.t3`);
+        expect(yield* unsafePathService.status).toMatchObject({
+          installed: true,
+          current: false,
+        });
+      }),
+  );
+
+  it.effect("refuses fork install before commands, downloads, logs or service state", () =>
+    Effect.gen(function* () {
+      buildProvenance.fork = true;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          buildProvenance.fork = false;
+        }),
+      );
+      const { service, fs, baseDir, statePath, commands } = yield* makeHarness();
+      const error = yield* service
+        .install({ allowDowngrade: true, start: false })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({
+        _tag: "BootServiceForkUpdateRefusedError",
+        reason: expect.stringContaining("fork"),
+      });
+      expect(commands).toEqual([]);
+      expect(yield* fs.exists(statePath)).toBe(false);
+      expect(yield* fs.exists(`${baseDir}/userdata/logs`)).toBe(false);
     }),
   );
 
@@ -527,8 +897,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       const plan = yield* service.install();
       expect(plan.unitPath).toBe(unitPath);
       if (setting === "manager-unavailable") {
-        control.failCommand =
-          "busctl --user --json=short get-property org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager UnitPath";
+        control.failCommand = unitDirectoryQuery;
       }
       const discoveredService = yield* makeService();
 
@@ -824,7 +1193,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       const other = yield* makeService(undefined, "1.2.3", otherHome);
       commands.length = 0;
       expect(yield* other.withStopped(Effect.sync(() => control.active))).toBe(true);
-      expect(commands).toEqual([]);
+      expect(commands).toEqual([unitDirectoryQuery]);
     }),
   );
 
@@ -844,7 +1213,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       // The CLI prints a user message without a stack trace.
       expect(CliError.getUserMessage(refused)).toBe(refused.message);
       expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
-      expect(commands).toEqual([]);
+      expect(commands).toEqual([unitDirectoryQuery]);
       expect((yield* other.status).otherBaseDir).toBe(baseDir);
 
       const quoted = yield* makeService(undefined, "1.2.3", path.join(otherHome, 'T3 "Data"'));
@@ -853,7 +1222,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
       expect(unloadable._tag).toBe("BootServiceBaseDirUnsupportedError");
       expect(CliError.getUserMessage(unloadable)).toBe(unloadable.message);
       expect(yield* fs.readFileString(plan.unitPath)).toBe(unit);
-      expect(commands).toEqual([]);
+      expect(commands).toEqual([unitDirectoryQuery]);
     }),
   );
 
@@ -931,7 +1300,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
         const error = yield* inside.restart.pipe(Effect.flip);
         expect(error).toMatchObject({ _tag: "BootServiceCommandError", exitCode: 1 });
-        expect(commands).toEqual(["systemctl --user daemon-reload"]);
+        expect(commands).toEqual([unitDirectoryQuery, "systemctl --user daemon-reload"]);
         expect(control.active).toBe(true);
         expect(yield* fs.exists(relayMarker)).toBe(false);
         expect(markersAtPreparation.at(-1)).toBe(false);
@@ -1126,7 +1495,7 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
 
       commands.length = 0;
       expect(yield* service.uninstall).toBe(true);
-      expect(commands).toEqual([
+      expect(commands.filter((command) => !command.includes("/Query"))).toEqual([
         `${SCHTASKS} /Change /TN t3code-PC-theo /DISABLE`,
         `${SCHTASKS} /End /TN t3code-PC-theo`,
         `${SCHTASKS} /Delete /TN t3code-PC-theo /F`,
@@ -1499,3 +1868,12 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
     }),
   );
 });
+
+const buildProvenance = vi.hoisted(() => ({ fork: false }));
+vi.mock("@t3tools/shared/forkBuildIdentity", () => ({
+  get forkBuildIdentity() {
+    return buildProvenance.fork
+      ? { repository: "https://github.com/soupslurpr/t3code", channel: "soupslurpr" }
+      : undefined;
+  },
+}));

@@ -1,4 +1,5 @@
 import { DESKTOP_UPDATE_RESTART_MARKER_FILE } from "@t3tools/contracts/desktopBootstrap";
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -50,6 +51,8 @@ import {
   decodeServiceUnit,
   disabledServiceTask,
   encodeServiceTask,
+  serviceTaskActionOf,
+  serviceTaskBaseDirOf,
   serviceTaskIsDisabled,
   serviceUnitBaseDirOf as bootServiceBaseDirOf,
   serviceUnitEnvironmentValueOf,
@@ -749,11 +752,17 @@ type BootServiceProblem = typeof BootServiceProblem.Type;
 
 export function formatBootServiceProblem(
   problem: BootServiceProblem,
-  commands: { readonly install: string; readonly restart: string } = {
+  commands: {
+    readonly install: string;
+    readonly restart: string;
+    readonly uninstall?: string;
+  } = {
     install: "t3 service install",
     restart: "t3 service restart",
+    uninstall: "t3 service uninstall",
   },
 ): string {
+  const uninstall = commands.uninstall ?? "t3 service uninstall";
   switch (problem) {
     case "user-manager-unavailable":
       return "Cannot reach the systemd user manager. Run `systemctl --user status` in a login session for the service user. Install your distribution's systemd user-session support if it is missing; do not run T3 with sudo.";
@@ -762,11 +771,17 @@ export function formatBootServiceProblem(
     case "linger-disabled":
       return 'Lingering is disabled. T3 Code will stop when your last login session ends and will not start at boot. Run `sudo loginctl enable-linger "$(id -un)"` on this machine, then retry the service command as your normal user.';
     case "service-disabled":
-      return `The service is not enabled to start automatically. Run \`${commands.install}\` to repair it.`;
+      return forkBuildUpdateBlockReason() !== undefined
+        ? `The inherited service is not enabled to start automatically. Run \`${uninstall}\` to remove it.`
+        : `The service is not enabled to start automatically. Run \`${commands.install}\` to repair it.`;
     case "service-stopped":
-      return `The service is not running. Check the service log (on Linux, also \`systemctl --user status t3code.service\`), then run \`${commands.install}\`.`;
+      return forkBuildUpdateBlockReason() !== undefined
+        ? `The inherited service is not running. Run \`${uninstall}\` to remove it, and start the installed fork directly.`
+        : `The service is not running. Check the service log (on Linux, also \`systemctl --user status t3code.service\`), then run \`${commands.install}\`.`;
     case "restart-pending":
-      return `A newer version is installed but the service is still running the previous one. Run \`${commands.restart}\` to switch.`;
+      return forkBuildUpdateBlockReason() !== undefined
+        ? `A previous service update is still pending. Run \`${uninstall}\` to remove the inherited service, and start the installed fork directly.`
+        : `A newer version is installed but the service is still running the previous one. Run \`${commands.restart}\` to switch.`;
   }
 }
 
@@ -836,7 +851,17 @@ export class BootServiceBaseDirUnsupportedError extends Schema.TaggedError<BootS
   }
 }
 
+export class BootServiceForkUpdateRefusedError extends Schema.TaggedError<BootServiceForkUpdateRefusedError>()(
+  "BootServiceForkUpdateRefusedError",
+  { reason: Schema.String },
+) {
+  override get message(): string {
+    return this.reason;
+  }
+}
+
 export type BootServiceError =
+  | BootServiceForkUpdateRefusedError
   | BootServiceUnsupportedError
   | BootServiceBaseDirUnsupportedError
   | BootServiceOtherBaseDirError
@@ -892,6 +917,13 @@ export interface BootServiceHost {
   readonly execPath: string;
 }
 
+// Only code in this build can provide it, so the installed build still decides. Tests of inherited
+// upstream service paths provide one that returns undefined; message text keeps reading the constant.
+export const ForkUpdateBlockReason = Context.Reference<typeof forkBuildUpdateBlockReason>(
+  "t3/cloud/bootService/ForkUpdateBlockReason",
+  { defaultValue: () => forkBuildUpdateBlockReason },
+);
+
 export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   readonly baseDir: string;
   readonly logsDir: string;
@@ -925,6 +957,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   ].includes(yield* Config.String(SERVICE_UNIT_ENV).pipe(Config.withDefault("")));
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const forkUpdateBlockReason = yield* ForkUpdateBlockReason;
   const processRunner = yield* ProcessRunner.ProcessRunner;
   // Without a login session nothing sets this, so `--user` commands cannot find the user bus.
   // The directory only appears once lingering starts the manager, so it need not exist yet.
@@ -1026,7 +1059,7 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   };
   // The unit is per user, so the launcher to stop is the one serving the installed unit's home.
   const installedBaseDirOf = (unit: Option.Option<string>) =>
-    Option.getOrUndefined(Option.flatMapNullishOr(unit, bootServiceBaseDirOf)) ?? input.baseDir;
+    Option.getOrUndefined(Option.flatMapNullishOr(unit, serviceTaskBaseDirOf)) ?? input.baseDir;
   const launcherLockPath = (unit: Option.Option<string>) =>
     serviceLauncherLockPath(installedBaseDirOf(unit));
   const windowsTask = ["/TN", windowsSession.taskName];
@@ -1118,10 +1151,29 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       }),
     );
   });
+  const readRegisteredWindowsTask = Effect.fn("cloud.boot_service.read_registered_windows_task")(
+    function* () {
+      const result = yield* probe(schtasks, ["/Query", ...windowsTask, "/XML"]);
+      if (Option.isSome(result) && result.value.code === 0 && !result.value.stdoutInvalidUtf8) {
+        return { state: "present" as const, xml: result.value.stdout };
+      }
+      const taskStatus = yield* probe(schtasks, ["/Query", ...windowsTask, "/HRESULT"]);
+      return Option.isSome(taskStatus) &&
+        Number(taskStatus.value.code) >>> 0 === WINDOWS_TASK_NOT_FOUND
+        ? ({ state: "absent" as const } as const)
+        : ({ state: "unreadable" as const } as const);
+    },
+  );
   // Ending the task closes the launcher's console, which the launcher takes as its SIGTERM.
   // Task Scheduler then reports the task stopped at once, so the lock says when it really is.
   const stopWindowsLauncher = Effect.gen(function* () {
-    const unit = yield* readUnit().pipe(Effect.option);
+    const registered = yield* readRegisteredWindowsTask();
+    const unit =
+      registered.state === "present"
+        ? Option.some(registered.xml)
+        : registered.state === "absent"
+          ? yield* readUnit().pipe(Effect.option)
+          : Option.none();
     const lockPath = launcherLockPath(unit);
     const ended = yield* runner
       .run({ command: schtasks, args: ["/End", ...windowsTask] })
@@ -1196,18 +1248,60 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     };
     return { manager, unitPath, plan, launcherPaths };
   };
-  let systemdUnitDir = platform === "linux" ? yield* readSystemdUnitDirectory(runner) : undefined;
-  let { manager: detectedManager, unitPath, plan, launcherPaths } = resolveTarget(systemdUnitDir);
+  let systemdUnitDir: string | undefined;
+  let { manager: detectedManager, unitPath, plan, launcherPaths } = resolveTarget(undefined);
+  const discoverManager = yield* Effect.cached(
+    Effect.gen(function* () {
+      if (platform !== "linux") return;
+      systemdUnitDir = yield* readSystemdUnitDirectory(runner);
+      ({ manager: detectedManager, unitPath, plan, launcherPaths } = resolveTarget(systemdUnitDir));
+    }),
+  );
   const statePath = path.join(input.baseDir, "runtime", SERVICE_STATE_FILE);
   const restartPendingPath = path.join(input.baseDir, "runtime", SERVICE_RESTART_PENDING_FILE);
   const isThisHome = (dir: string) =>
     Effect.zipWith(canonicalPath(dir), canonicalPath(input.baseDir), (a, b) => a === b);
-  const otherBaseDirOf = (unit: string) => {
-    const installedBaseDir = bootServiceBaseDirOf(unit);
-    return installedBaseDir === undefined
+  const refuseInstalledForkService = Effect.fn("cloud.boot_service.refuse_installed_fork_service")(
+    function* (operation: "restart" | "maintenance") {
+      if (forkUpdateBlockReason() === undefined) return "allow" as const;
+      const unitExists = yield* fs.exists(unitPath);
+      const registered =
+        detectedManager?.kind === "schtasks" ? yield* readRegisteredWindowsTask() : undefined;
+      if (!unitExists && (registered === undefined || registered.state === "absent")) {
+        return "absent" as const;
+      }
+      const detectedBaseDir =
+        registered?.state === "present"
+          ? serviceTaskBaseDirOf(registered.xml)
+          : registered?.state === "unreadable"
+            ? undefined
+            : unitExists
+              ? yield* readUnit().pipe(
+                  Effect.map((unit) =>
+                    detectedManager?.kind === "schtasks"
+                      ? serviceTaskBaseDirOf(unit)
+                      : bootServiceBaseDirOf(unit),
+                  ),
+                  Effect.orElseSucceed(() => undefined),
+                )
+              : undefined;
+      const uninstallCommand = `t3 service uninstall ${formatBootServiceBaseDirOption(detectedBaseDir ?? input.baseDir)}`;
+      return yield* new BootServiceForkUpdateRefusedError({
+        reason:
+          operation === "restart"
+            ? `This fork build does not manage or restart background services. Uninstall the inherited service with \`${uninstallCommand}\` and start the installed fork directly.`
+            : `Refusing offline maintenance while an installed background service exists for this user. Uninstall the inherited service with \`${uninstallCommand}\` and retry.`,
+      });
+    },
+    Effect.mapError((cause) =>
+      cause._tag === "PlatformError" ? new BootServiceInstallError({ cause }) : cause,
+    ),
+  );
+  const otherBaseDirFor = (installedBaseDir: string | undefined) =>
+    installedBaseDir === undefined
       ? Effect.undefined
       : Effect.map(isThisHome(installedBaseDir), (same) => (same ? undefined : installedBaseDir));
-  };
+  const otherBaseDirOf = (unit: string) => otherBaseDirFor(bootServiceBaseDirOf(unit));
   const writeDurably = (filePath: string, contents: string | Uint8Array) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1241,11 +1335,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     catch: (cause) => new BootServiceInstallError({ cause }),
   });
 
-  const requireManager = Effect.suspend(() =>
-    detectedManager === undefined
-      ? new BootServiceUnsupportedError({ platform })
-      : Effect.succeed(detectedManager),
-  );
+  const requireManager = Effect.gen(function* () {
+    yield* discoverManager;
+    if (detectedManager === undefined) return yield* new BootServiceUnsupportedError({ platform });
+    return detectedManager;
+  });
 
   const logFailure = (error: { readonly message: string }) =>
     DateTime.now.pipe(
@@ -1513,6 +1607,9 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     readonly start?: boolean;
     readonly onProgress?: (progress: PinnedRuntimeProgress) => void;
   }) {
+    const forkReason = forkUpdateBlockReason();
+    if (forkReason !== undefined)
+      return yield* new BootServiceForkUpdateRefusedError({ reason: forkReason });
     let manager = yield* requireManager;
     if (manager.kind === "systemd" && systemdUnsafeValue(plan)) {
       return yield* new BootServiceBaseDirUnsupportedError({ baseDir: input.baseDir });
@@ -1767,6 +1864,8 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const restart: BootService["Service"]["restart"] = Effect.gen(function* () {
     const manager = yield* requireManager;
+    const forkCheck = yield* refuseInstalledForkService("restart");
+    if (forkCheck !== "allow") return "skipped" as const;
     const unit = yield* readUnit().pipe(Effect.option);
     if (Option.isNone(unit)) return "skipped" as const;
     const installedBaseDir = bootServiceBaseDirOf(unit.value);
@@ -1816,7 +1915,10 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   const withStopped = Effect.fn("cloud.boot_service.with_stopped")(function* <A, E, R>(
     operation: Effect.Effect<A, E, R>,
   ): Effect.fn.Return<A, E | BootServiceError, R> {
+    yield* discoverManager;
     if (detectedManager === undefined) return yield* operation;
+    const forkCheck = yield* refuseInstalledForkService("maintenance");
+    if (forkCheck !== "allow") return yield* operation;
     const manager = detectedManager;
     const unit = yield* readUnit().pipe(Effect.option);
     if (Option.isNone(unit)) return yield* operation;
@@ -1866,14 +1968,27 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
 
   const uninstall: BootService["Service"]["uninstall"] = Effect.gen(function* () {
     const manager = yield* requireManager;
-    if (
-      !(yield* fs
-        .exists(unitPath)
-        .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause }))))
-    )
+    const unitExists = yield* fs
+      .exists(unitPath)
+      .pipe(Effect.mapError((cause) => new BootServiceInstallError({ cause })));
+    if (manager.kind === "schtasks") {
+      const registered = yield* readRegisteredWindowsTask();
+      if (registered.state === "present") {
+        const installedBaseDir = yield* otherBaseDirFor(serviceTaskBaseDirOf(registered.xml));
+        if (installedBaseDir !== undefined) {
+          return yield* new BootServiceOtherBaseDirError({
+            installedBaseDir,
+            baseDir: input.baseDir,
+          });
+        }
+      } else if (registered.state === "absent" && !unitExists) {
+        return false;
+      }
+    } else if (!unitExists) {
       return false;
+    }
     yield* runSteps(manager.deactivate);
-    yield* fs.remove(unitPath).pipe(
+    yield* (unitExists ? fs.remove(unitPath) : Effect.void).pipe(
       Effect.andThen(
         manager.launcherDir === undefined
           ? Effect.void
@@ -1886,12 +2001,41 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
   }).pipe(Effect.withSpan("cloud.boot_service.uninstall"));
 
   const status: BootService["Service"]["status"] = Effect.gen(function* () {
+    yield* discoverManager;
     const manager = detectedManager;
     if (manager === undefined) {
       return { supported: false, installed: false, current: false, unitPath, logPath };
     }
-    if (!(yield* fs.exists(unitPath))) {
-      return { supported: true, installed: false, current: false, unitPath, logPath };
+    const unitExists = yield* fs.exists(unitPath);
+    const registered = manager.kind === "schtasks" ? yield* readRegisteredWindowsTask() : undefined;
+    if (!unitExists) {
+      if (registered === undefined || registered.state === "absent") {
+        return { supported: true, installed: false, current: false, unitPath, logPath };
+      }
+      if (registered.state === "present") {
+        const installedBaseDir = serviceTaskBaseDirOf(registered.xml);
+        const otherBaseDir = yield* otherBaseDirFor(installedBaseDir);
+        const problems = [...(yield* readSchtasksProblems(Option.some(registered.xml)))];
+        if (yield* fs.exists(restartPendingPath)) problems.push("restart-pending");
+        return {
+          supported: true,
+          installed: true,
+          ...(installedBaseDir === undefined ? {} : { installedBaseDir }),
+          ...(otherBaseDir === undefined ? {} : { otherBaseDir }),
+          problems,
+          current: false,
+          unitPath,
+          logPath,
+        };
+      }
+      return {
+        supported: true,
+        installed: true,
+        problems: [...(yield* readSchtasksProblems(Option.none()))],
+        current: false,
+        unitPath,
+        logPath,
+      };
     }
     const runtimeCurrent = (paths: PinnedRuntimePaths) =>
       Effect.all([
@@ -1913,12 +2057,19 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
     const installedVersion = Option.isSome(stateText)
       ? serviceStateActiveVersion(stateText.value)
       : undefined;
-    const installedBaseDir = bootServiceBaseDirOf(unit);
-    const otherBaseDir = yield* otherBaseDirOf(unit);
+    const unitBaseDir =
+      manager.kind === "schtasks" ? serviceTaskBaseDirOf(unit) : bootServiceBaseDirOf(unit);
+    const installedBaseDir =
+      registered === undefined || registered.state === "absent"
+        ? unitBaseDir
+        : registered.state === "present"
+          ? serviceTaskBaseDirOf(registered.xml)
+          : undefined;
+    const otherBaseDir = yield* otherBaseDirFor(installedBaseDir);
     // Another spelling of this home is current; repairing it would flip the unit between spellings.
     const thisHomeUnit =
-      installedBaseDir !== undefined && otherBaseDir === undefined
-        ? unit.replaceAll(installedBaseDir, () => input.baseDir)
+      unitBaseDir !== undefined && otherBaseDir === undefined && (yield* isThisHome(unitBaseDir))
+        ? unit.replaceAll(unitBaseDir, () => input.baseDir)
         : unit;
     const normalizeUnit = (contents: string) =>
       manager.kind === "launchd"
@@ -1928,9 +2079,40 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       manager.kind === "systemd"
         ? [...(yield* readSystemdProblems(true))]
         : manager.kind === "schtasks"
-          ? [...(yield* readSchtasksProblems(Option.some(unit)))]
+          ? [
+              ...(yield* readSchtasksProblems(
+                registered?.state === "present"
+                  ? Option.some(registered.xml)
+                  : registered?.state === "unreadable"
+                    ? Option.none()
+                    : Option.some(unit),
+              )),
+            ]
           : [...(yield* readLaunchdProblems())];
     if (yield* fs.exists(restartPendingPath)) problems.push("restart-pending");
+    const unitPlan = planForUnit(unit);
+    const expectedUnit =
+      manager.kind === "systemd" && systemdUnsafeValue(unitPlan)
+        ? undefined
+        : manager.render(unitPlan);
+    const registeredActionMatches =
+      manager.kind !== "schtasks" ||
+      (registered?.state === "present" &&
+        expectedUnit !== undefined &&
+        (() => {
+          const registeredAction = serviceTaskActionOf(registered.xml);
+          const expectedAction = serviceTaskActionOf(expectedUnit);
+          if (registeredAction === undefined || expectedAction === undefined) return false;
+          const regBaseDir = serviceTaskBaseDirOf(registered.xml);
+          const normalizedArgs =
+            regBaseDir !== undefined && otherBaseDir === undefined
+              ? registeredAction.arguments.replaceAll(regBaseDir, () => input.baseDir)
+              : registeredAction.arguments;
+          return (
+            registeredAction.command === expectedAction.command &&
+            normalizedArgs === expectedAction.arguments
+          );
+        })());
     return {
       supported: true,
       installed: true,
@@ -1939,9 +2121,11 @@ export const make = Effect.fn("cloud.boot_service.make")(function* (input: {
       ...(otherBaseDir === undefined ? {} : { otherBaseDir }),
       problems,
       current:
+        otherBaseDir === undefined &&
+        registeredActionMatches &&
         problems.length === 0 &&
-        !(manager.kind === "systemd" && systemdUnsafeValue(planForUnit(unit))) &&
-        normalizeUnit(thisHomeUnit) === normalizeUnit(manager.render(planForUnit(unit))) &&
+        expectedUnit !== undefined &&
+        normalizeUnit(thisHomeUnit) === normalizeUnit(expectedUnit) &&
         runtimeIsCurrent &&
         launcherIsCurrent &&
         state?.activeVersion === input.cliVersion &&

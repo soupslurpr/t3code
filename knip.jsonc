@@ -62,6 +62,9 @@
         "src/claude-history-worker.ts!",
         // The server reads these scripts as text and embeds them in the CLI bundle.
         "src/**/*.raw.{js,mjs,cjs}!",
+        // Node and GJS load these packaged resources by their runtime paths.
+        "resources/agent-desktop/image-builder.mjs!",
+        "resources/agent-desktop/guest/atspi.js!",
         "scripts/cli.ts",
         "scripts/fetch-expo-schema.ts",
         "scripts/update-test-shard-weights.ts",
@@ -108,7 +111,8 @@
       ],
       // The injected runtime resolves Playwright by string; release tooling runs
       // electron-builder from this workspace, outside its package scripts.
-      "ignoreDependencies": ["playwright-core", "electron-builder"],
+      // The staged desktop also supplies the shared command supervisor's node-pty runtime.
+      "ignoreDependencies": ["playwright-core", "electron-builder", "node-pty"],
     },
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence

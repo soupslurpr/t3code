@@ -1,3 +1,5 @@
+import { forkBuildIdentity } from "@t3tools/shared/forkBuildIdentity";
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 // oxlint-disable effecttsgo/node-builtin-import -- the launcher must survive unloadable server versions, so it uses Node built-ins without Effect
 // oxlint-disable effecttsgo/global-timers -- the launcher has no Effect runtime; its kill grace, lock retries and polls are plain timers
 // The launcher must survive unloadable server versions; use Node built-ins without Effect.
@@ -332,6 +334,7 @@ async function serviceLogPath(
   options: LauncherOptions,
   serviceUnit: ServiceUnit | undefined,
 ): Promise<string | undefined> {
+  if (forkBuildIdentity !== undefined) return undefined;
   if (options.logFile !== undefined) return options.logFile;
   if (serviceUnit === undefined) return undefined;
   const contents = await NodeFSP.readFile(serviceUnit.path)
@@ -1314,6 +1317,12 @@ async function recoverServiceState(
   try {
     const written = await readStateContents(statePath);
     if (written !== undefined) return written;
+    const forkReason = forkBuildUpdateBlockReason();
+    if (forkReason !== undefined) {
+      throw new Error(
+        `Service state is missing; refusing to select an unverified cached runtime on a fork build. ${forkReason}`,
+      );
+    }
     const activeVersion = await installedRuntimeVersion(baseDir, serviceUnit);
     if (activeVersion === undefined) {
       throw new Error("Service state is missing and no installed runtime was found.");
@@ -1322,6 +1331,36 @@ async function recoverServiceState(
     return NodeFSP.readFile(statePath, "utf8");
   } finally {
     release();
+  }
+}
+
+const FORK_IDENTITY_PROBE_TIMEOUT_MS = 10_000;
+
+async function verifyForkRuntime(
+  entryPath: string,
+  version: string,
+  environment: NodeJS.ProcessEnv,
+): Promise<void> {
+  if (forkBuildIdentity === undefined) return;
+  const expected = `${forkBuildIdentity.repository} ${forkBuildIdentity.channel} ${version}`;
+  const stdout = await new Promise<string | undefined>((resolve) => {
+    NodeChildProcess.execFile(
+      entryPath,
+      ["__ssh-fork-identity"],
+      {
+        env: environment,
+        timeout: FORK_IDENTITY_PROBE_TIMEOUT_MS,
+        encoding: "utf8",
+      },
+      (error, out) => {
+        resolve(error === null ? out : undefined);
+      },
+    );
+  });
+  if (stdout === undefined || stdout.trim() !== expected) {
+    throw new Error(
+      `Refusing to start t3@${version} runtime: it is not verified as this fork build. Uninstall the inherited service with \`t3 service uninstall\` and start the installed fork directly.`,
+    );
   }
 }
 
@@ -1808,6 +1847,11 @@ export class Launcher {
   }
 
   async #recover(): Promise<void> {
+    if (this.#state.update?.status === "pending") {
+      const reason = forkBuildUpdateBlockReason();
+      if (reason !== undefined)
+        throw new Error(`Pending update retained without starting any runtime. ${reason}`);
+    }
     await this.#claimServing();
     // Clear old stop markers to preserve future tunnels; clear restart-pending only for the awaited version to avoid CLI races.
     await NodeFSP.rm(stopMarkerPath(this.#baseDir), { force: true }).catch(() => undefined);
@@ -1840,6 +1884,16 @@ export class Launcher {
     }
     const update = this.#state.update;
     if (update?.status !== "pending") {
+      if (!(await runtimeExists(this.#baseDir, this.#state.activeVersion))) {
+        throw new Error(
+          `Selected t3@${this.#state.activeVersion} runtime is missing or incomplete.`,
+        );
+      }
+      await verifyForkRuntime(
+        runtimePaths(this.#baseDir, this.#state.activeVersion).entryPath,
+        this.#state.activeVersion,
+        this.#environment,
+      );
       if (update?.status === "committed") {
         await this.#discardDatabaseBackup(update.id).catch(() => undefined);
       } else if (update !== undefined) {
@@ -1865,6 +1919,8 @@ export class Launcher {
   }
 
   async #startTrial(pending: PendingServiceUpdate): Promise<void> {
+    const reason = forkBuildUpdateBlockReason();
+    if (reason !== undefined) throw new Error(reason);
     if (await this.#deferForDiskSpace(() => this.#startTrial(pending))) return;
     try {
       await backupDatabaseOnce(this.#baseDir, pending, this.#stopSignal.signal);
@@ -1898,8 +1954,9 @@ export class Launcher {
     if (!(await runtimeExists(this.#baseDir, version))) {
       throw new Error(`Selected t3@${version} runtime is missing or incomplete.`);
     }
-    if (this.#stopping) return;
     const paths = runtimePaths(this.#baseDir, version);
+    await verifyForkRuntime(paths.entryPath, version, this.#environment);
+    if (this.#stopping) return;
     const context: ServiceLauncherContext = {
       protocol: SERVICE_LAUNCHER_PROTOCOL,
       childVersion: version,
@@ -1997,6 +2054,11 @@ export class Launcher {
         );
       }
     };
+    const forkReason = forkBuildUpdateBlockReason();
+    if (forkReason !== undefined) {
+      await reject(forkReason);
+      return;
+    }
     if (child.role !== "active") {
       await reject("Only the active server can request an update.");
       return;
@@ -2065,6 +2127,12 @@ export class Launcher {
     if (this.#child !== child || child.role !== "active" || pending?.status !== "pending") {
       return;
     }
+    const reason = forkBuildUpdateBlockReason();
+    if (reason !== undefined) {
+      this.#clearTimer();
+      await sendMessage(child.process, { type: "update-rejected", reason });
+      return;
+    }
     this.#timer = undefined;
     // Anything thrown outside its own fallback still leaves the offline backup to run.
     const finishOnlineBackup = await startOnlineDatabaseBackup(
@@ -2094,6 +2162,8 @@ export class Launcher {
       }
       throw new Error("Trial child reported prepared for an unexpected update.");
     }
+    const reason = forkBuildUpdateBlockReason();
+    if (reason !== undefined) throw new Error(reason);
     this.#clearTimer();
     const committed = terminalUpdate({ pending, status: "committed" });
     const next: ServiceState = {
@@ -2218,6 +2288,8 @@ export class Launcher {
     this.#clearTimer();
     const pending = this.#state.update;
     if (pending?.status === "pending") {
+      const reason = forkBuildUpdateBlockReason();
+      if (reason !== undefined) throw new Error(reason);
       const discarded = await this.#discardDatabaseBackup(pending.id).then(
         () => true,
         () => false,
@@ -2287,6 +2359,8 @@ export class Launcher {
     reason: string,
     child?: ManagedChild,
   ): Promise<void> {
+    const blocker = forkBuildUpdateBlockReason();
+    if (blocker !== undefined) throw new Error(blocker);
     if (child !== undefined) {
       this.#child = null;
       await this.#terminate(child.process);
@@ -2336,7 +2410,9 @@ export async function main(options: LauncherOptions = {}): Promise<void> {
     throw new Error("T3CODE_HOME is required by the T3 Code service launcher.");
   }
   const output =
-    options.logFile === undefined ? undefined : NodeFS.openSync(options.logFile, "a", 0o600);
+    forkBuildIdentity !== undefined || options.logFile === undefined
+      ? undefined
+      : NodeFS.openSync(options.logFile, "a", 0o600);
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone launcher has no Effect runtime.
   const windows = process.platform === "win32";
   let logTimer: NodeJS.Timeout | undefined;

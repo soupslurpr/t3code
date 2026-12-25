@@ -15,7 +15,11 @@ import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { cliTestFiles } from "../../scripts/lib/cli-test-files";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
-import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
+import {
+  resolveSourceClean,
+  resolveSourceRevision,
+  resolveTaggedSourceVersion,
+} from "../../scripts/lib/tagged-source-version";
 import { testWorkerLimit } from "../../packages/shared/src/testing/workerLimit";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
@@ -462,6 +466,27 @@ export default defineConfig(({ command, mode }) => {
       tailwindPlugins(bundledDev),
       warmBundledDevPlugin(),
       bundledDev ? bundledDevStableNamesPlugin() : undefined,
+      {
+        name: "t3code:web-build-info",
+        apply: "build",
+        generateBundle() {
+          const clean =
+            process.env.T3CODE_BUILD_SOURCE_CLEAN === "1"
+              ? true
+              : process.env.T3CODE_BUILD_SOURCE_CLEAN === "0"
+                ? false
+                : resolveSourceClean(import.meta.dirname);
+          this.emitFile({
+            type: "asset",
+            fileName: "build-info.json",
+            source: `${JSON.stringify({
+              version: configuredAppVersion,
+              commitHash: resolveSourceRevision(import.meta.dirname),
+              clean,
+            })}\n`,
+          });
+        },
+      } satisfies Plugin,
     ],
     optimizeDeps: {
       include: [
@@ -499,6 +524,9 @@ export default defineConfig(({ command, mode }) => {
       ),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
+      "import.meta.env.T3CODE_FORK_REVISION": JSON.stringify(
+        resolveSourceRevision(import.meta.dirname),
+      ),
     },
     resolve: {
       tsconfigPaths: true,

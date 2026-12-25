@@ -1,4 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- CLI integration exercises Node HTTP and filesystem boundaries.
+import * as NodeSqlite from "node:sqlite";
 import * as NodeHttp from "node:http";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -6,7 +7,7 @@ import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthStandardClientScopes } from "@t3tools/contracts/auth";
+import { AuthStandardClientScopes, AuthUserDesktopHostScopes } from "@t3tools/contracts/auth";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -293,10 +294,10 @@ describe("t3 pair", () => {
         assert.include(output, `Pairing URL: ${origin}/pair#token=`);
         assert.isTrue(output.includes("█") || output.includes("▀") || output.includes("▄"));
         const { command: upCommand } = yield* resolveHostCliCommand("up", ["--base-dir", baseDir]);
-        assert.include(
-          output,
-          `only reachable from this machine. To reach it from your other devices, run \`${upCommand}\``,
-        );
+        assert.include(output, "only reachable from this machine");
+        assert.include(output, "--tailscale");
+        assert.notInclude(output, "t3 up");
+        assert.notInclude(output, upCommand);
 
         const token = /#token=([A-Z2-9]+)/.exec(output)?.[1];
         assert.isString(token);
@@ -397,10 +398,9 @@ describe("t3 pair", () => {
           typeof error === "object" && error !== null && "cause" in error ? error.cause : error,
         );
         assert.include(rendered, "No running T3 Code server found.");
-        for (const subcommand of ["serve", "connect"]) {
-          const { command } = yield* resolveHostCliCommand(subcommand, ["--base-dir", baseDir]);
-          assert.include(rendered, `\`${command}\``);
-        }
+        const args = ["--base-dir", baseDir];
+        assert.include(rendered, (yield* resolveHostCliCommand("serve", args)).command);
+        assert.notInclude(rendered, (yield* resolveHostCliCommand("connect", args)).command);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
@@ -471,10 +471,10 @@ describe("t3 pair", () => {
           ]);
           assert.isTrue(Exit.isFailure(exit));
           if (Exit.isFailure(exit)) {
-            assert.include(
-              String(Cause.squash(exit.cause)),
-              `t3@0.0.45 pair --base-dir ${baseDir}`,
-            );
+            const message = String(Cause.squash(exit.cause));
+            assert.include(message, "CLI installed with the running server");
+            assert.include(message, `t3 pair --base-dir ${baseDir}`);
+            assert.notInclude(message, "npx");
           }
         }),
       "127.0.0.1",
@@ -724,6 +724,94 @@ describe("auth scope options", () => {
 });
 
 describe("auth pairing create --base-url", () => {
+  it.effect.each([
+    {
+      kind: "desktop host",
+      flags: ["--user-desktop-id", "workstation"],
+      subject: "desktop-host:workstation",
+      scopes: AuthUserDesktopHostScopes,
+    },
+    {
+      kind: "desktop host with command access",
+      flags: [
+        "--user-desktop-id",
+        "workstation",
+        ...[...AuthUserDesktopHostScopes, "terminal:operate"].flatMap((scope) => [
+          "--scope",
+          scope,
+        ]),
+      ],
+      subject: "desktop-host:workstation",
+      scopes: [...AuthUserDesktopHostScopes, "terminal:operate"],
+    },
+    {
+      kind: "standard client",
+      flags: [],
+      subject: "one-time-token",
+      scopes: AuthStandardClientScopes,
+    },
+  ])(
+    "issues a one-time pairing link with the selected grants for a $kind",
+    ({ flags, subject, scopes }) =>
+      Effect.gen(function* () {
+        const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cli-host-pair-"));
+        try {
+          const output = yield* captureStdout(
+            runCli([
+              "auth",
+              "pairing",
+              "create",
+              "--base-dir",
+              baseDir,
+              ...flags,
+              "--base-url",
+              "https://fixture.invalid",
+              "--json",
+            ]),
+          );
+          const issued = JSON.parse(output) as {
+            id: string;
+            credential: string;
+            pairUrl: string;
+            scopes: string[];
+          };
+          assert.equal(issued.pairUrl, `https://fixture.invalid/pair#token=${issued.credential}`);
+          assert.deepEqual(new Set(issued.scopes), new Set(scopes));
+          using db = new NodeSqlite.DatabaseSync(
+            NodePath.join(baseDir, "userdata", "statev2.sqlite"),
+            { readOnly: true },
+          );
+          const row = db
+            .prepare("SELECT subject, scopes FROM auth_pairing_links WHERE id = ?")
+            .get(issued.id);
+          assert.equal(row?.subject, subject);
+          assert.deepEqual(new Set(JSON.parse(String(row?.scopes)) as string[]), new Set(scopes));
+        } finally {
+          NodeFS.rmSync(baseDir, { recursive: true, force: true });
+        }
+      }),
+  );
+  it.effect("rejects incomplete desktop host scopes before issuing a credential", () =>
+    Effect.gen(function* () {
+      using dir = NodeFS.mkdtempDisposableSync(
+        NodePath.join(NodeOS.tmpdir(), "t3-cli-host-scopes-"),
+      );
+      const flags = ["--base-dir", dir.path, "--json"];
+      const error = yield* runCli([
+        "auth",
+        "pairing",
+        "create",
+        ...flags,
+        "--user-desktop-id",
+        "workstation",
+        "--scope",
+        "terminal:operate",
+      ]).pipe(Effect.provide(layerCliRuntime), Effect.flip);
+      expect(error).toMatchObject({ cause: "invalid_scope" });
+      const output = yield* captureStdout(runCli(["auth", "pairing", "list", ...flags]));
+      assert.deepEqual(JSON.parse(output), []);
+    }),
+  );
   it.effect.each(["http://192.168.1.5:3773"])("prints a pair URL for %s", (baseUrl) =>
     Effect.gen(function* () {
       const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-cli-base-url-test-"));

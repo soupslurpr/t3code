@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { forkBuildUpdateBlockReason } from "@t3tools/shared/forkUpdates";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -23,7 +24,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import { acquireServerOwnership } from "../serverOwnership.ts";
 import { makePersistedServerRuntimeState } from "../serverRuntimeState.ts";
 
-const makeBootServiceLayer = (stateDir: string, calls: Array<string>) =>
+const makeBootServiceLayer = (stateDir: string, calls: Array<string>, forkBuild = false) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -81,6 +82,10 @@ const makeBootServiceLayer = (stateDir: string, calls: Array<string>) =>
             Layer.succeed(ProcessRunner.ProcessRunner, runner),
             Layer.succeed(HostProcess.Platform, "linux"),
             Layer.succeed(HostProcess.UserId, 1000),
+            Layer.succeed(
+              BootService.ForkUpdateBlockReason,
+              forkBuild ? forkBuildUpdateBlockReason : () => undefined,
+            ),
             ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: homeDir } })),
           ),
         ),
@@ -285,6 +290,53 @@ it.effect(
       );
       assert.deepEqual(calls, ["pause", "resume"]);
     }).pipe(Effect.provide(layerHost)),
+);
+
+it.effect("--fix on a fork build refuses before pausing an installed service", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-doctor-fork-" });
+    const dbPath = path.join(stateDir, "statev2.sqlite");
+    yield* fs.writeFileString(dbPath, "");
+    const file = yield* fs.stat(dbPath);
+    const calls: string[] = [];
+    const refused = yield* runDoctor(
+      { dbPath, serverRuntimeStatePath: path.join(stateDir, "server-runtime.json") },
+      { fix: true, dryRun: false, interactive: false },
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          makeBootServiceLayer(stateDir, calls, true),
+          Layer.succeed(DatabaseMaintenance, {
+            inspect: () =>
+              Effect.succeed({
+                databaseBytes: 2000,
+                reclaimableBytes: 1000,
+                file,
+                autoVacuum: 0,
+                legacyDatabaseBytes: 0,
+                legacyOnlyRecords: { projects: 0, threads: 0 },
+              }),
+            compact: () =>
+              Effect.sync(() => {
+                calls.push("compact");
+                return {
+                  beforeBytes: 2000,
+                  afterBytes: 1000,
+                  deletedEventCount: 1,
+                  deletedReceiptCount: 0,
+                };
+              }),
+            removeLegacyDatabase: () => Effect.sync(() => calls.push("remove legacy")),
+          }),
+        ),
+      ),
+      Effect.flip,
+    );
+    assert.equal(refused._tag, "BootServiceForkUpdateRefusedError");
+    assert.deepEqual(calls, []);
+  }).pipe(Effect.provide(layerHost)),
 );
 
 it.effect(

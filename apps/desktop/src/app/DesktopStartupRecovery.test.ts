@@ -16,7 +16,11 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 
 import { createInitialDesktopUpdateState } from "../updates/updateMachine.ts";
-import { listen, resolveStartupRecoveryOffer } from "./DesktopStartupRecovery.ts";
+import {
+  listen,
+  makeStartupRecoveryListener,
+  resolveStartupRecoveryOffer,
+} from "./DesktopStartupRecovery.ts";
 
 const updateState = (patch: Partial<DesktopUpdateState>): DesktopUpdateState => ({
   ...createInitialDesktopUpdateState(
@@ -33,6 +37,7 @@ it("does not offer a downgrade after a startup failure", () => {
     resolveStartupRecoveryOffer(
       updateState({ status: "downloaded", downloadedVersion: "0.1.2" }),
       "generic",
+      null,
     ),
   ).toEqual({ _tag: "Releases" });
 });
@@ -136,7 +141,7 @@ it.effect("installs the build the update action downloaded, not the one it offer
       } as unknown as Electron.BrowserWindow;
       const offered = updateState({ status: "available", availableVersion: "0.1.4" });
       const state = yield* DesktopState.DesktopState;
-      yield* listen.pipe(
+      yield* makeStartupRecoveryListener(null).pipe(
         Effect.provide(
           Layer.mergeAll(
             Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
@@ -183,4 +188,116 @@ it.effect("installs the build the update action downloaded, not the one it offer
       expect(yield* Deferred.await(installed)).toBe("0.1.5");
     }),
   ).pipe(Effect.provide(DesktopState.layer)),
+);
+
+it("offers the fork package recovery guide on fork builds unless managed policy applies", () => {
+  expect(
+    resolveStartupRecoveryOffer(
+      updateState({ status: "available", availableVersion: "0.1.9" }),
+      "incompatible-database",
+    ),
+  ).toEqual({ _tag: "ForkPackageGuide" });
+  expect(resolveStartupRecoveryOffer(updateState({ enabled: false }), "generic")).toEqual({
+    _tag: "ForkPackageGuide",
+  });
+  expect(resolveStartupRecoveryOffer(updateState({ enabled: false }), "managed-policy")).toEqual({
+    _tag: "ManagedPolicy",
+  });
+});
+
+it.effect(
+  "routes fork startup recovery to the fork package guide instead of upstream releases",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const loaded = yield* Queue.unbounded<string>();
+        const openedUrls: Array<string> = [];
+        const openedGuide = yield* Deferred.make<string>();
+        const shown = yield* Deferred.make<void>();
+        let downloadCalled = false;
+        let navigate: ((event: { preventDefault: () => void }, url: string) => void) | undefined;
+        const recovery = {
+          isDestroyed: () => false,
+          loadURL: (url: string) => {
+            Queue.offerUnsafe(loaded, decodeURIComponent(url));
+            return Promise.resolve();
+          },
+          once: () => {},
+          webContents: {
+            setWindowOpenHandler: () => {},
+            on: (_event: string, listener: typeof navigate) => {
+              navigate = listener;
+              Deferred.doneUnsafe(shown, Effect.void);
+            },
+          },
+        } as unknown as Electron.BrowserWindow;
+        const state = yield* DesktopState.DesktopState;
+        yield* listen.pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+                appVersion: "0.1.16",
+                logDir: "/task/logs",
+              } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
+              Layer.succeed(ElectronApp.ElectronApp, {
+                on: () => Effect.void,
+              } as unknown as ElectronApp.ElectronApp["Service"]),
+              Layer.succeed(ElectronShell.ElectronShell, {
+                openExternal: (url: string) =>
+                  Effect.sync(() => {
+                    openedUrls.push(url);
+                    Deferred.doneUnsafe(openedGuide, Effect.succeed(url));
+                    return true;
+                  }),
+              } as unknown as ElectronShell.ElectronShell["Service"]),
+              Layer.succeed(ElectronTheme.ElectronTheme, {
+                shouldUseDarkColors: Effect.succeed(false),
+              } as ElectronTheme.ElectronTheme["Service"]),
+              Layer.succeed(ElectronWindow.ElectronWindow, {
+                main: Effect.succeedNone,
+                create: () => Effect.succeed(recovery),
+              } as unknown as ElectronWindow.ElectronWindow["Service"]),
+              Layer.succeed(DesktopUpdates.DesktopUpdates, {
+                subscribe: Effect.succeed({
+                  latest: updateState({ enabled: false, status: "disabled" }),
+                  changes: Stream.empty,
+                }),
+                check: () => Effect.void,
+                download: Effect.sync(() => {
+                  downloadCalled = true;
+                  return {
+                    accepted: false,
+                    completed: false,
+                    state: updateState({ enabled: false, status: "disabled" }),
+                  };
+                }),
+              } as unknown as DesktopUpdates.DesktopUpdates["Service"]),
+            ),
+          ),
+        );
+        yield* SubscriptionRef.set(state.primaryBackendStartup, {
+          _tag: "Failing",
+          reason: "Server refused startup",
+          kind: "incompatible-database",
+          output: "Conflicting migration",
+        });
+        yield* Deferred.await(shown);
+        const html = yield* Queue.take(loaded);
+        expect(html).toContain("Open the fork recovery guide");
+        expect(html).toContain("https://startup-recovery.invalid/recovery-guide");
+        expect(html).not.toContain("Open releases");
+        expect(html).not.toContain("pingdotgg/t3code/releases");
+
+        navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/releases");
+        navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/update");
+        navigate!({ preventDefault: () => {} }, "https://startup-recovery.invalid/recovery-guide");
+        expect(yield* Deferred.await(openedGuide)).toBe(
+          "https://github.com/soupslurpr/t3code/blob/main/docs/operations/local-arch-package.md",
+        );
+        expect(openedUrls).toEqual([
+          "https://github.com/soupslurpr/t3code/blob/main/docs/operations/local-arch-package.md",
+        ]);
+        expect(downloadCalled).toBe(false);
+      }),
+    ).pipe(Effect.provide(DesktopState.layer)),
 );
