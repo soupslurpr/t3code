@@ -7,6 +7,7 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
+import { isTrialSafeMode } from "../trialSafeMode.ts";
 
 export class Scheduler extends Context.Service<
   Scheduler,
@@ -19,6 +20,11 @@ export class Scheduler extends Context.Service<
 >()("t3/scheduling/Scheduler") {}
 
 const make = Effect.gen(function* () {
+  if (yield* isTrialSafeMode) {
+    yield* Effect.logInfo("Trial safe mode active: skipping scheduled background workers");
+    const register: Scheduler["Service"]["register"] = Effect.fnUntraced(function* () {});
+    return Scheduler.of({ register });
+  }
   const sources = yield* Ref.make(new Map<symbol, Effect.Effect<void>>());
   const register: Scheduler["Service"]["register"] = Effect.fnUntraced(function* <E, R>(
     name: string,

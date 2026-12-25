@@ -64,6 +64,7 @@ import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
+import { isTrialSafeMode } from "./trialSafeMode.ts";
 
 export class ServerRuntimeStartupError extends Schema.TaggedError<ServerRuntimeStartupError>()(
   "ServerRuntimeStartupError",
@@ -640,6 +641,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         },
       });
     }
+    const trialSafeMode = yield* isTrialSafeMode;
     const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
       importLegacyShells: runStartupPhase(
         "orchestration-v2.legacy-v1.import-shells",
@@ -652,27 +654,31 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         ),
       ),
       recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
-      ),
-      // Recovery can rebind a thread to the folder it was launched with, and the worker starts turns.
-      startEffectWorker: runStartupPhase(
-        "projects.relocate-scratch",
-        managedFolders.relocateScratchProject,
-      ).pipe(
-        Effect.andThen(
-          runStartupPhase(
-            "orchestration-v2.effect-worker.start",
-            startEffectWorkerWithRelay({
-              runWorker: EffectWorker.runDaemon,
-              startRelay: agentAwarenessRelay.start(),
-              workerFiberRef: effectWorkerFiber,
-            }),
+      recoverDelegatedTasks: trialSafeMode
+        ? Effect.logInfo("Trial safe mode active: skipping delegated task recovery")
+        : runStartupPhase(
+            "orchestration-v2.delegated-tasks.recover",
+            orchestrator.recoverDelegatedTasks,
           ),
-        ),
-      ),
-      autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd
+      // Recovery can rebind a thread to the folder it was launched with, and the worker starts turns.
+      startEffectWorker: trialSafeMode
+        ? Effect.logInfo("Trial safe mode active: skipping scratch relocation and effect worker")
+        : runStartupPhase(
+            "projects.relocate-scratch",
+            managedFolders.relocateScratchProject,
+          ).pipe(
+            Effect.andThen(
+              runStartupPhase(
+                "orchestration-v2.effect-worker.start",
+                startEffectWorkerWithRelay({
+                  runWorker: EffectWorker.runDaemon,
+                  startRelay: agentAwarenessRelay.start(),
+                  workerFiberRef: effectWorkerFiber,
+                }),
+              ),
+            ),
+          ),
+      autoBootstrap: (serverConfig.autoBootstrapProjectFromCwd && !trialSafeMode
         ? runStartupPhase(
             "welcome.autobootstrap",
             resolveAutoBootstrapWelcomeTargets.pipe(
@@ -686,37 +692,41 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     yield* runStartupPhase("thread-monitors.start", threadMonitors.start);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
-    const projectStore = yield* ProjectStore.ProjectStoreV2;
-    const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
-    const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
-    const autoPullRoots: AutoPullPacing["roots"] = new Map();
-    const autoPullEnabledProjects = Effect.gen(function* () {
-      const projects = yield* projectStore.listShells();
-      const settings = yield* serverSettings.getSettings;
-      const interval = yield* automaticFetchInterval;
-      yield* autoPullProjects(projects, settings, {
-        interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
-        roots: autoPullRoots,
-      });
-    }).pipe(
-      Effect.catch((cause) =>
-        Effect.logWarning("Failed to load projects for automatic pull", { cause }),
-      ),
-    );
-    // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
-    const autoPullOnFetchInterval = Effect.gen(function* () {
-      const interval = yield* automaticFetchInterval;
-      yield* Effect.sleep(
-        Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
+    if (!trialSafeMode) {
+      const projectStore = yield* ProjectStore.ProjectStoreV2;
+      const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
+      const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+      const autoPullRoots: AutoPullPacing["roots"] = new Map();
+      const autoPullEnabledProjects = Effect.gen(function* () {
+        const projects = yield* projectStore.listShells();
+        const settings = yield* serverSettings.getSettings;
+        const interval = yield* automaticFetchInterval;
+        yield* autoPullProjects(projects, settings, {
+          interval: Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
+          roots: autoPullRoots,
+        });
+      }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to load projects for automatic pull", { cause }),
+        ),
       );
-      if (!Duration.isZero(interval) && (yield* backgroundPolicy.shouldRunHostWork)) {
-        yield* autoPullEnabledProjects;
-      }
-    }).pipe(Effect.forever);
-    yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
-      Effect.andThen(autoPullOnFetchInterval),
-      forkParked,
-    );
+      // Status subscriptions only poll roots someone views, so unviewed roots are pulled here.
+      const autoPullOnFetchInterval = Effect.gen(function* () {
+        const interval = yield* automaticFetchInterval;
+        yield* Effect.sleep(
+          Duration.isZero(interval) ? DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL : interval,
+        );
+        if (!Duration.isZero(interval) && (yield* backgroundPolicy.shouldRunHostWork)) {
+          yield* autoPullEnabledProjects;
+        }
+      }).pipe(Effect.forever);
+      yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
+        Effect.andThen(autoPullOnFetchInterval),
+        forkParked,
+      );
+    } else {
+      yield* Effect.logInfo("Trial safe mode active: skipping automatic project git pulls");
+    }
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
       Effect.tap((summary) =>

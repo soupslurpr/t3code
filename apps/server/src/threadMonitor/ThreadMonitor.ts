@@ -25,6 +25,7 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import * as ThreadMonitorRepositoryLayer from "../persistence/ThreadMonitors.ts";
 import { ThreadMonitorRepository } from "../persistence/ThreadMonitors.ts";
 import { forkParked } from "../serverActivation.ts";
+import { isTrialSafeMode } from "../trialSafeMode.ts";
 import { makeMonitorComputerOps, requestControllerReview } from "./monitorComputerOps.ts";
 import { makeMonitorDelivery } from "./monitorDelivery.ts";
 import { makeMonitorLifecycle } from "./monitorLifecycle.ts";
@@ -574,6 +575,10 @@ const make = Effect.gen(function* () {
   );
 
   const start = Effect.fn("ThreadMonitor.start")(function* () {
+    if (yield* isTrialSafeMode) {
+      yield* Effect.logInfo("Trial safe mode active: skipping durable thread monitor scheduler");
+      return;
+    }
     const afterSequence = yield* eventSink.latestSequence().pipe(Effect.orDie);
     yield* lifecycle.processCancellationRequests().pipe(Effect.orDie);
     const outstanding = yield* repository

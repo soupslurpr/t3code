@@ -158,6 +158,7 @@ import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import { isTrialSafeMode } from "./trialSafeMode.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
@@ -1097,14 +1098,28 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
-    RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
+    isTrialSafeMode.pipe(
+      Effect.flatMap((safe) =>
+        safe
+          ? Effect.logInfo("Trial safe mode active: skipping remote delegation follower")
+          : RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),
+      ),
+    ),
   ),
   // Runs moves that waited for a turn to end, and settles any a restart cut short.
   Layer.effectDiscard(
-    ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
+    isTrialSafeMode.pipe(
+      Effect.flatMap((safe) =>
+        safe
+          ? Effect.logInfo("Trial safe mode active: skipping thread handoff worker")
+          : ThreadHandoff.ThreadHandoff.pipe(Effect.flatMap((handoff) => handoff.start_())),
+      ),
+    ),
   ),
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
-  ProviderAutoUpdate.layer,
+  Layer.unwrap(
+    isTrialSafeMode.pipe(Effect.map((safe) => (safe ? Layer.empty : ProviderAutoUpdate.layer))),
+  ),
 ).pipe(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
@@ -1248,32 +1263,39 @@ export const layerApplication = Layer.unwrap(
         );
       }),
     );
-    const layerTailscaleServe = config.tailscaleServeEnabled
-      ? Layer.effectDiscard(
-          Effect.gen(function* () {
-            yield* Deferred.succeed(tailscaleParked, undefined).pipe(Effect.orDie);
-            yield* awaitActivation;
-            yield* Effect.gen(function* () {
-              const server = yield* HttpServer.HttpServer;
-              const address = server.address;
-              if (typeof address === "string" || !("port" in address)) {
-                return false;
-              }
-              return yield* manageTailscaleServe({
-                localPort: address.port,
-                servePort: config.tailscaleServePort,
-                localHost: loopbackUrlHostForAddress(address),
-              });
-            }).pipe(
-              Effect.onExit((exit) =>
-                Deferred.succeed(tailscaleServePublished, Exit.isSuccess(exit) && exit.value),
-              ),
-            );
-          }),
-        ).pipe(Layer.provide(NetService.layer))
-      : Layer.empty;
+    const trialSafeMode = yield* isTrialSafeMode;
+    const layerTailscaleServe =
+      config.tailscaleServeEnabled && !trialSafeMode
+        ? Layer.effectDiscard(
+            Effect.gen(function* () {
+              yield* Deferred.succeed(tailscaleParked, undefined).pipe(Effect.orDie);
+              yield* awaitActivation;
+              yield* Effect.gen(function* () {
+                const server = yield* HttpServer.HttpServer;
+                const address = server.address;
+                if (typeof address === "string" || !("port" in address)) {
+                  return false;
+                }
+                return yield* manageTailscaleServe({
+                  localPort: address.port,
+                  servePort: config.tailscaleServePort,
+                  localHost: loopbackUrlHostForAddress(address),
+                });
+              }).pipe(
+                Effect.onExit((exit) =>
+                  Deferred.succeed(tailscaleServePublished, Exit.isSuccess(exit) && exit.value),
+                ),
+              );
+            }),
+          ).pipe(Layer.provide(NetService.layer))
+        : Layer.empty;
     const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
       Effect.gen(function* () {
+        if (trialSafeMode) {
+          yield* Effect.logInfo("Trial safe mode active: skipping cloud link reconciliation");
+          yield* Deferred.succeed(cloudLinkParked, undefined).pipe(Effect.orDie);
+          return;
+        }
         const cloudLink = yield* CloudLink.CloudLink;
         // CloudLink unlinks on startup when the policy turns Connect off; nothing to restore.
         if (!ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy)) {
@@ -1503,7 +1525,9 @@ export const layerApplication = Layer.unwrap(
           Deferred.await(runtimeStateParked),
           Deferred.await(cloudLinkParked),
           Deferred.await(routesReady),
-          ...(config.tailscaleServeEnabled ? [Deferred.await(tailscaleParked)] : []),
+          ...(config.tailscaleServeEnabled && !trialSafeMode
+            ? [Deferred.await(tailscaleParked)]
+            : []),
         ],
         { concurrency: "unbounded" },
       ).pipe(Effect.asVoid),
