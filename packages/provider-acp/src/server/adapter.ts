@@ -3065,6 +3065,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return created;
         };
         const unreadSteers = new Map<string, MessageId>();
+        const confirmedSteerIds = new Set<string>();
         // Sent steers whose reply, and so whose steer id, has not arrived yet.
         const sendingSteers = new Set<MessageId>();
         let pendingStopCloseTurn: ActiveAcpTurn | null = null;
@@ -4052,6 +4053,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               agentBackgroundWork = null;
               yield* Ref.set(wakeBuffer, []);
               unreadCommands.clear();
+              deliveredCommandIds.clear();
               yield* Ref.set(wakeReports, noWakeReports);
               yield* Ref.set(continuationRequested, false);
               yield* Ref.set(interruptedToolCallIds, null);
@@ -4601,6 +4603,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const messageId = unreadSteers.get(steerId);
           const context = yield* Ref.get(activeTurn);
           if (messageId === undefined || context === null) return;
+          confirmedSteerIds.add(steerId);
           unreadSteers.delete(steerId);
           steerInjections.delete(steerId);
           yield* emitSteerStatus(context, messageId, "completed", true);
@@ -7430,6 +7433,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
 
         const unreadCommands = new Map<string, AcpUnreadBackgroundCommand>();
+        const deliveredCommandIds = new Set<string>();
 
         const offerContinuationRun = Effect.fnUntraced(function* (
           sessionId: string,
@@ -7528,7 +7532,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     yield* clearOwner;
                     return yield* Effect.failCause(exit.cause);
                   }
-                  for (const taskId of unread.keys()) unreadCommands.delete(taskId);
+                  for (const taskId of unread.keys()) {
+                    unreadCommands.delete(taskId);
+                    deliveredCommandIds.add(taskId);
+                  }
                   return Option.some(exit.value);
                 }),
               ),
@@ -7956,7 +7963,8 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             observed = true;
             if (stopped) continue;
             if (command.unread === undefined) unreadCommands.delete(command.taskId);
-            else unreadCommands.set(command.taskId, command.unread);
+            else if (!deliveredCommandIds.has(command.taskId))
+              unreadCommands.set(command.taskId, command.unread);
             // The turn ends without it, and an earlier turn's command stays on its own card.
             if (
               openTurn !== null &&
@@ -9199,12 +9207,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               }
               const injectedSteerId = flavor.steering?.injectedSteerId?.(rawNotification);
               if (injectedSteerId !== undefined) {
-                // A receipt between turns or for another session names none of this turn's steers.
+                // A receipt between turns, for another session, or already confirmed names none of
+                // this turn's unread steers.
                 const context = yield* Ref.get(activeTurn);
                 if (
                   context !== null &&
                   !context.finalized &&
-                  context.nativeThreadId === rawNotification.sessionId
+                  context.nativeThreadId === rawNotification.sessionId &&
+                  !confirmedSteerIds.has(injectedSteerId)
                 ) {
                   yield* Deferred.succeed(steerInjection(injectedSteerId), undefined);
                   yield* confirmSteer(injectedSteerId);
@@ -10029,6 +10039,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 yield* Ref.set(interruptedToolCallIds, null);
                 yield* Ref.set(wakeBuffer, []);
                 unreadCommands.clear();
+                deliveredCommandIds.clear();
                 yield* Ref.set(wakeReports, noWakeReports);
                 yield* Ref.set(continuationRequested, false);
                 yield* Ref.set(detachedUnawaitedTools, new Map());
@@ -10803,12 +10814,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context.finalizedStatus = settledStatus;
           context.finalized = true;
           if (settledStatus === "interrupted") {
-            // The orchestrator reports the pending ones. The agent reads steers in order, so
-            // receipts that match no reply yet belong to the earliest of these.
-            const readCount = steerInjections.size - unreadSteers.size;
-            for (const [index, messageId] of [...sendingSteers].entries()) {
-              const read = index < readCount;
-              yield* emitSteerStatus(context, messageId, read ? "completed" : "pending", read);
+            // Any steer whose RPC reply has not arrived yet cannot be attributed to a receipt;
+            // leave it pending so Stop reports delivery unconfirmed instead of guessing by count.
+            for (const messageId of sendingSteers) {
+              yield* emitSteerStatus(context, messageId, "pending", false);
             }
           }
           sendingSteers.clear();
@@ -11073,6 +11082,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           // A steer whose reply is late still reads its own turn's receipts.
           steerInjections = new Map();
           unreadSteers.clear();
+          confirmedSteerIds.clear();
           if (
             postSettleContinuationEnabled &&
             !directStopQuarantine &&
@@ -13422,6 +13432,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 return yield* new ProviderAdapter.ProviderAdapterSteerRunUnsupportedError({
                   driver,
                   providerThreadId: turnInput.providerThread.id,
+                });
+              }
+              // Transports with asynchronous steer delivery receipts return before injection is
+              // confirmed; durable harness wakes (monitors) are accepted on steer return and not
+              // recovered from unread steers on turn end, so decline them to queue a follow-up turn.
+              if (
+                steering.reportsDelivery === true &&
+                turnInput.message.inputSource === "harness"
+              ) {
+                return yield* new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                  driver,
+                  providerThreadId: turnInput.providerThread.id,
+                  providerTurnId: turnInput.providerTurnId,
                 });
               }
               const context = yield* Ref.get(activeTurn);

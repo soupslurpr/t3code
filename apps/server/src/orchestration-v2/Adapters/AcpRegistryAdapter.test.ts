@@ -3163,10 +3163,7 @@ describe("AcpRegistryAdapter", () => {
                     ? event.status
                     : undefined,
               );
-            assert.deepEqual(
-              reported,
-              stopped ? [wasRead ? "read" : "pending", "interrupted"] : ["completed"],
-            );
+            assert.deepEqual(reported, stopped ? ["pending", "interrupted"] : ["completed"]);
           }
         }).pipe(Effect.provide(layerTest)),
     );
@@ -3546,6 +3543,144 @@ describe("AcpRegistryAdapter", () => {
         );
         assert.lengthOf(reg.offers, 2);
       }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "ignores duplicate Glimmer steer receipts and never confirms an unrelated in-flight steer on Stop",
+      () =>
+        Effect.gen(function* () {
+          const prompts = yield* Queue.unbounded<void>();
+          const answers = yield* Queue.unbounded<EffectAcpSchema.PromptResponse>();
+          const secondRequested = yield* Queue.unbounded<void>();
+          const secondReply = yield* Deferred.make<unknown>();
+          let steerCount = 0;
+          const reg = yield* openRegistryHarness({
+            settings: GLIMMER_WRAPPER,
+            runtime: {
+              initializeResult: GLIMMER_INIT,
+              onPrompt: () =>
+                Queue.offer(prompts, undefined).pipe(Effect.andThen(Queue.take(answers))),
+              onCancel: () => Queue.offer(answers, { stopReason: "cancelled" }).pipe(Effect.asVoid),
+              onRequest: () => {
+                steerCount += 1;
+                if (steerCount === 1) return Effect.succeed({ steerId: "steer-a" });
+                return Queue.offer(secondRequested, undefined).pipe(
+                  Effect.andThen(Deferred.await(secondReply)),
+                );
+              },
+            },
+          });
+          const receipt = (steerId: string) => ({
+            sessionUpdate: "session_info_update",
+            _meta: { glimmer: { steeringInjected: steerId } },
+          });
+          const turn = yield* reg.thread.startTurn("one");
+          yield* Queue.take(prompts);
+
+          const msgA = MessageId.make("msg-a");
+          yield* turn.steer("first", { messageId: msgA });
+          yield* emit(reg.controller(), receipt("steer-a"));
+          // Duplicate receipt for already-confirmed steer-a must not poison later Stop handling.
+          yield* emit(reg.controller(), receipt("steer-a"));
+          yield* reg.awaitMarker("duplicate steer-a processed");
+
+          const msgB = MessageId.make("msg-b");
+          const steerB = yield* Effect.forkScoped(
+            Effect.exit(turn.steer("second", { messageId: msgB })),
+          );
+          yield* Queue.take(secondRequested);
+          yield* turn.interrupt({ requestRuntimeRestart: true });
+          yield* turn.awaitTerminal();
+          yield* Deferred.succeed(secondReply, { steerId: "steer-b" });
+          yield* Fiber.join(steerB);
+
+          assert.deepEqual(
+            reg.harness
+              .eventsOf("steer.updated")
+              .filter((event) => event.messageId === msgA)
+              .map((event) => event.status),
+            ["pending", "completed"],
+          );
+          assert.deepEqual(
+            reg.harness
+              .eventsOf("steer.updated")
+              .filter((event) => event.messageId === msgB)
+              .map((event) => [event.status, event.atPromptStart ?? false]),
+            [["pending", false]],
+          );
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "ignores replayed Glimmer job completions after a continuation has already been dispatched",
+      () =>
+        Effect.gen(function* () {
+          const { reg, pending } = yield* openJobs([{ emit: [running("job-dup")] }, {}]);
+          yield* reg.thread.turn("one");
+          yield* emit(reg.controller(), finished("job-dup"));
+          yield* Queue.take(reg.offered);
+          assert.lengthOf(reg.offers, 1);
+
+          // Successful dispatch records job-dup as delivered for this session.
+          const dispatched = yield* reg.offers[0]!.dispatchIfCurrent!(Effect.void);
+          assert.isTrue(Option.isSome(dispatched));
+          yield* reg.thread.turn(reg.offers[0]!.detail ?? "", nth(2));
+          assert.isFalse(yield* pending);
+
+          // Replaying the same completion frame must not queue a second continuation wake.
+          yield* emit(reg.controller(), finished("job-dup"));
+          yield* reg.awaitMarker("replayed job-dup ignored");
+          assert.lengthOf(reg.offers, 1);
+          assert.isFalse(yield* pending);
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "declines harness-sourced monitor wakes during an active Glimmer turn without calling _glimmer/steer",
+      () =>
+        Effect.gen(function* () {
+          const prompts = yield* Queue.unbounded<void>();
+          const answers = yield* Queue.unbounded<EffectAcpSchema.PromptResponse>();
+          let steerRequests = 0;
+          const reg = yield* openRegistryHarness({
+            settings: GLIMMER_WRAPPER,
+            runtime: {
+              initializeResult: GLIMMER_INIT,
+              onPrompt: () =>
+                Queue.offer(prompts, undefined).pipe(Effect.andThen(Queue.take(answers))),
+              onRequest: () => {
+                steerRequests += 1;
+                return Effect.succeed({ steerId: "unexpected" });
+              },
+            },
+          });
+          const turn = yield* reg.thread.startTurn("working");
+          yield* Queue.take(prompts);
+
+          const providerTurnId = yield* turn.providerTurnId;
+          assert.isDefined(providerTurnId);
+          const exit = yield* Effect.exit(
+            reg.harness.session.steerTurn({
+              threadId: reg.thread.threadId,
+              runId: turn.runId,
+              providerThread: reg.thread.currentProviderThread(),
+              providerTurnId: providerTurnId!,
+              message: {
+                messageId: MessageId.make("thread-monitor-group:g1:continuation"),
+                text: "Monitor fired",
+                attachments: [],
+                createdBy: "system",
+                creationSource: "server",
+                inputSource: "harness",
+              },
+            }),
+          );
+          assert.equal(failureTag(exit), "ProviderAdapterSteerDeclinedError");
+          assert.equal(steerRequests, 0);
+
+          yield* Queue.offer(answers, END_TURN);
+          yield* turn.awaitTerminal();
+        }).pipe(Effect.provide(layerTest)),
     );
   });
 });
