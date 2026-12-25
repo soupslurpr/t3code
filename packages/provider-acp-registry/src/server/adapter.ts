@@ -7,6 +7,14 @@ import {
   rewriteDevinSkillMentions,
 } from "./devinAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
+import {
+  glimmerBackgroundCommands,
+  glimmerPromptDiscarded,
+  glimmerReportsJobs,
+  glimmerRuntimeModeMeta,
+  glimmerSteering,
+  isGlimmerAcp,
+} from "./glimmerAcp.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
@@ -251,6 +259,9 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
       /^(?:factory-)?droid(\.exe|\.cmd)?$/i.test(
         options.settings.commandPath.split(/[\\/]/).pop() ?? "",
       ));
+  const isGlimmer =
+    options.settings.source === "local" &&
+    /^glimmer-acp(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? "");
   const isVibe =
     registryAgentId === "mistral-vibe" ||
     (options.settings.source === "local" &&
@@ -278,13 +289,14 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
   const flavor: AcpAdapterFlavor = {
     driver: ACP_REGISTRY_PROVIDER,
-    // Cancelling a Copilot prompt also kills the background agents it started.
-    capabilities: isCopilot
-      ? {
-          ...AcpProviderCapabilities,
-          turns: { ...AcpProviderCapabilities.turns, supportsSteeringByInterruptRestart: false },
-        }
-      : AcpProviderCapabilities,
+    // Cancelling a Copilot or Glimmer prompt also kills the background work it started.
+    capabilities:
+      isCopilot || isGlimmer
+        ? {
+            ...AcpProviderCapabilities,
+            turns: { ...AcpProviderCapabilities.turns, supportsSteeringByInterruptRestart: false },
+          }
+        : AcpProviderCapabilities,
     customModels: readCustomModelEntries(options.settings.customModels).map((entry) => entry.slug),
     compactViaAdvertisedCommand: true,
     // Claude Code has native ToolSearch; Copilot uses dynamic tools/list_changed; other ACP agents defer via tool_search/tool_call.
@@ -313,6 +325,12 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
                 ),
             ),
         }),
+    // glimmer-acp may run through a wrapper, so these read its initialize reply and `_meta`.
+    cancelEndsBackgroundWork: isGlimmerAcp,
+    steering: glimmerSteering,
+    runtimeModeMeta: glimmerRuntimeModeMeta,
+    promptDiscarded: glimmerPromptDiscarded,
+    ...glimmerBackgroundCommands,
     ...(isVibe ? { registerExtensions: registerMistralVibeAcpExtensions } : {}),
     // Both take effect only when the agent negotiates ACP v2.
     followAgentWorkState: true,
@@ -328,7 +346,7 @@ export const makeAcpRegistryAdapter = Effect.fn("makeAcpRegistryAdapter")(functi
     // Hermes is not in the public registry and may run through a wrapper, so only its
     // initialize reply identifies it. agy does the same and is known by its command.
     enablePostSettleContinuation: (initializeResult) =>
-      isAntigravityCli || isHermes(initializeResult),
+      isAntigravityCli || isHermes(initializeResult) || glimmerReportsJobs(initializeResult),
     deferFinalizeForBackgroundWork: (initializeResult) =>
       isAntigravityCli || isHermes(initializeResult),
     ...(isDevin

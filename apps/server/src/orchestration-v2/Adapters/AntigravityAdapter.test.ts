@@ -3176,6 +3176,34 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         assert.equal(agy.controller().cancels(), cancels);
       }).pipe(Effect.provide(layerSession)),
   );
+
+  it.effect(
+    "retires settled background work on Stop without cancelling or closing the session",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openAgyHarness({
+          runtime: {
+            initializeResult: {
+              ...agyInit(),
+              agentCapabilities: {
+                ...agyInit().agentCapabilities,
+                sessionCapabilities: { close: {} },
+              },
+            },
+            onCloseSession: () => Effect.die("Stop must only restart agy"),
+          },
+        });
+        const { turn, terminal } = yield* agy.thread.turn("start a timer");
+        yield* agy.controller().emitSessionUpdate(u.msg("The timer fired."));
+        assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+        yield* turn.interrupt({
+          providerTurnId: terminal.providerTurnId,
+          requestRuntimeRestart: true,
+        });
+        assert.equal(agy.controller().cancels(), 0);
+        assert.isFalse(yield* agy.harness.session.hasPendingBackgroundWork!);
+      }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapter executed model", () => {

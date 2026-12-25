@@ -1,5 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
-import { EnvironmentId, ProviderSessionId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  ProviderSessionId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ProviderUserInputAnswers, RuntimeMode } from "@t3tools/contracts/providerPolicy";
@@ -39,11 +44,13 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import type * as EffectAcpSchema from "effect-acp/compat";
+import type * as EffectAcpErrors from "effect-acp/errors";
 
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { appendUserInputAttachmentPaths } from "../../provider/userInputAttachments.ts";
@@ -1550,6 +1557,7 @@ describe("AcpRegistryAdapter", () => {
           runtime: (index) => ({
             sessionId: index === 0 ? "copilot-session" : "copilot-session-2",
             initializeResult: COPILOT_INIT,
+            onCloseSession: () => Effect.die("Stop closes only sessions whose jobs need it"),
             onPrompt: Effect.fn("copilotBg.onPrompt")(function* (_p, _o, ctrl) {
               yield* copilotEvt(ctrl, "assistant.turn_start");
               yield* emit(
@@ -2902,4 +2910,642 @@ describe("AcpRegistryAdapter", () => {
         });
       }).pipe(Effect.provide(layerTest)),
   );
+
+  describe("Glimmer", () => {
+    const glimmerInit = (glimmer?: Record<string, boolean>) =>
+      defaultAcpInitializeResult({
+        protocolVersion: 1,
+        agentInfo: { name: "glimmer-acp", version: "0.2.0" },
+        agentCapabilities: {
+          promptCapabilities: { image: true, embeddedContext: true },
+          sessionCapabilities: { resume: {}, close: {} },
+          ...(glimmer === undefined ? {} : { _meta: { glimmer } }),
+        },
+      });
+    const GLIMMER_INIT = glimmerInit({
+      steering: true,
+      backgroundJobs: true,
+      perTurnUsage: true,
+      runtimeModeSwitch: true,
+    });
+    const GLIMMER_BINARY = { source: "local", commandPath: "/usr/local/bin/glimmer-acp" };
+    // The new binary is recognised by what it advertises, not by its file name.
+    const GLIMMER_WRAPPER = { source: "local", commandPath: "/opt/wrappers/run-agent.sh" };
+
+    const job = (
+      id: string,
+      status: "in_progress" | "completed" | "failed",
+      meta: Record<string, unknown>,
+    ) =>
+      u.toolCall(`call-${id}`, {
+        name: "run_shell",
+        kind: "execute",
+        status,
+        _meta: { glimmer: { jobId: id, command: `run ${id}`, ...meta } },
+      });
+    const running = (id: string) => job(id, "in_progress", { state: "running" });
+    const finished = (id: string, exitCode = 0) =>
+      job(id, exitCode === 0 ? "completed" : "failed", {
+        state: "finished",
+        reportedToModel: false,
+        exitCode,
+      });
+    const poll = (id: string, meta: Record<string, unknown> = {}) =>
+      u.toolCall(`poll-${id}`, {
+        name: "shell_status",
+        kind: "other",
+        status: "completed",
+        _meta: { glimmer: { jobId: id, ...meta } },
+      });
+    const nth = (n: number) => ({ runOrdinal: n, providerTurnOrdinal: n });
+    const failureTag = (exit: Exit.Exit<unknown, unknown>) => {
+      const reason = Exit.isFailure(exit) ? exit.cause.reasons[0] : undefined;
+      return reason?._tag === "Fail"
+        ? (reason.error as { readonly _tag?: string })._tag
+        : undefined;
+    };
+
+    /** A session whose prompts replay `turns[n]`, answering `end_turn` unless the turn says otherwise. */
+    const openJobs = (
+      turns: ReadonlyArray<{
+        readonly emit?: ReadonlyArray<EmitItem>;
+        readonly result?: Effect.Effect<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>;
+      }>,
+      runtime: FakeAcpRuntimeOptions = {},
+    ) =>
+      Effect.gen(function* () {
+        const prompts: Array<string> = [];
+        const reg = yield* openRegistryHarness({
+          settings: GLIMMER_WRAPPER,
+          runtime: {
+            initializeResult: GLIMMER_INIT,
+            onPrompt: Effect.fn("glimmer.onPrompt")(function* (payload, _options, ctrl) {
+              const turn = turns[prompts.push(JSON.stringify(payload.prompt)) - 1];
+              yield* emit(ctrl, ...(turn?.emit ?? []));
+              return yield* turn?.result ?? Effect.succeed(END_TURN);
+            }),
+            ...runtime,
+          },
+        });
+        const cardStatus = (id: string) =>
+          reg.harness.turnItems().find((item) => item.nativeItemRef?.nativeId === `call-${id}`)
+            ?.status;
+        return { reg, prompts, cardStatus, pending: reg.harness.session.hasPendingBackgroundWork! };
+      });
+
+    it.effect("steers the running prompt and confirms only the steers the agent read", () =>
+      Effect.gen(function* () {
+        const started = yield* Queue.unbounded<void>();
+        const replies = yield* Queue.unbounded<EffectAcpSchema.PromptResponse>();
+        const sent: Array<string> = [];
+        let cancels = 0;
+        let prompts = 0;
+        let respond: (
+          ctrl: FakeAcpRuntimeController,
+          method: string,
+        ) => Effect.Effect<unknown, EffectAcpErrors.AcpError> = () =>
+          Effect.succeed({ steerId: "unset" });
+        const reg = yield* openRegistryHarness({
+          settings: GLIMMER_WRAPPER,
+          runtime: {
+            initializeResult: GLIMMER_INIT,
+            onPrompt: () =>
+              Effect.sync(() => void (prompts += 1)).pipe(
+                Effect.andThen(Queue.offer(started, undefined)),
+                Effect.andThen(Queue.take(replies)),
+              ),
+            onCancel: () =>
+              Effect.sync(() => void (cancels += 1)).pipe(
+                Effect.andThen(Queue.offer(replies, { stopReason: "cancelled" })),
+              ),
+            onRequest: (method, payload, ctrl) => {
+              sent.push(`${method} ${JSON.stringify(payload)}`);
+              return respond(ctrl, method);
+            },
+          },
+        });
+        const injected = (steerId: string) =>
+          ({
+            sessionUpdate: "session_info_update",
+            _meta: { glimmer: { steeringInjected: steerId } },
+          }) as const;
+        const statuses = (messageId: MessageId) =>
+          reg.harness
+            .eventsOf("steer.updated")
+            .filter((event) => event.messageId === messageId)
+            .map((event) => event.status);
+        const turn = yield* reg.thread.startTurn("Render", {
+          appContext: [{ key: "file", text: "context A" }],
+        });
+        yield* Queue.take(started);
+        const providerTurnId = (yield* turn.awaitStarted()).id;
+        const steerWithContext = (id: string, text: string) =>
+          reg.harness.session.steerTurn({
+            threadId: reg.threadId,
+            runId: turn.runId,
+            providerThread: reg.thread.currentProviderThread(),
+            providerTurnId,
+            appContext: [{ key: "file", text }],
+            message: {
+              messageId: MessageId.make(id),
+              text: `steer ${id}`,
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+            },
+          });
+
+        // Unread steers cannot be assumed delivered, so going back to A sends A again.
+        respond = () => Effect.succeed({ steerId: "steer-b" });
+        yield* steerWithContext("b", "context B");
+        respond = () => Effect.succeed({ steerId: "steer-a" });
+        yield* steerWithContext("a", "context A");
+        assert.match(sent[0] ?? "", /^_glimmer\/steer .*context B.*steer b/);
+        assert.include(sent[1] ?? "", "context A");
+        yield* reg.awaitMarker("both accepted");
+        assert.deepEqual(statuses(MessageId.make("b")), ["pending"]);
+        yield* emit(reg.controller(), injected("steer-b"));
+        yield* reg.awaitMarker("b read");
+        assert.deepEqual(statuses(MessageId.make("b")), ["pending", "completed"]);
+        assert.deepEqual(statuses(MessageId.make("a")), ["pending"]);
+
+        // The receipt can overtake the reply to the steer request.
+        respond = (ctrl) =>
+          emit(ctrl, injected("steer-early")).pipe(Effect.as({ steerId: "steer-early" }));
+        const early = yield* turn.steer("early");
+        yield* reg.awaitMarker("early read");
+        assert.deepEqual(statuses(early), ["pending", "completed"]);
+
+        // The agent refuses once its turn is over, which makes the message a follow-up.
+        respond = (_ctrl, method) => acpRequestError({ code: -32600, message: "idle", method });
+        assert.equal(
+          failureTag(yield* Effect.exit(turn.steer("late"))),
+          "ProviderAdapterSteerDeclinedError",
+        );
+        yield* Queue.offer(replies, END_TURN);
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(prompts, 1);
+        assert.equal(cancels, 0);
+
+        // Left pending, a steer the turn never read is recovered by the orchestrator.
+        const second = yield* reg.thread.startTurn("Next", nth(2));
+        yield* Queue.take(started);
+        respond = () => Effect.succeed({ steerId: "steer-unread" });
+        const unread = yield* second.steer("unread");
+        yield* second.interrupt();
+        assert.equal((yield* second.awaitTerminal()).status, "interrupted");
+        assert.deepEqual(statuses(unread), ["pending"]);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "settles a steer whose reply arrives after its turn by whether the agent read it",
+      () =>
+        Effect.gen(function* () {
+          const requested = yield* Queue.unbounded<void>();
+          const replies = yield* Queue.unbounded<void>();
+          const prompts = yield* Queue.unbounded<void>();
+          const answers = yield* Queue.unbounded<EffectAcpSchema.PromptResponse>();
+          let read = true;
+          const reg = yield* openRegistryHarness({
+            settings: GLIMMER_WRAPPER,
+            runtime: {
+              initializeResult: GLIMMER_INIT,
+              onPrompt: () =>
+                Queue.offer(prompts, undefined).pipe(Effect.andThen(Queue.take(answers))),
+              onCancel: () => Queue.offer(answers, { stopReason: "cancelled" }).pipe(Effect.asVoid),
+              onRequest: Effect.fn("glimmer.lateReply")(function* (_method, _payload, ctrl) {
+                if (read) {
+                  yield* emit(ctrl, {
+                    sessionUpdate: "session_info_update",
+                    _meta: { glimmer: { steeringInjected: "steer-1" } },
+                  });
+                }
+                yield* Queue.offer(requested, undefined);
+                yield* Queue.take(replies);
+                return { steerId: "steer-1" };
+              }),
+            },
+          });
+          for (const [ordinal, wasRead, stopped, outcome] of [
+            [1, true, false, "accepted"],
+            [2, false, false, "ProviderAdapterSteerDeclinedError"],
+            // Stop needs both reported before the turn ends: it says a pending steer was unconfirmed.
+            [3, true, true, "accepted"],
+            [4, false, true, "accepted"],
+          ] as const) {
+            read = wasRead;
+            const turn = yield* reg.thread.startTurn("Render", nth(ordinal));
+            yield* Queue.take(prompts);
+            const messageId = MessageId.make(`late-${ordinal}`);
+            const steer = yield* Effect.forkScoped(
+              Effect.exit(turn.steer("change course", { messageId })),
+            );
+            yield* Queue.take(requested);
+            if (stopped) yield* turn.interrupt({ requestRuntimeRestart: true });
+            else yield* Queue.offer(answers, END_TURN);
+            yield* turn.awaitTerminal();
+            yield* Queue.offer(replies, undefined);
+            const exit = yield* Fiber.join(steer);
+            assert.equal(Exit.isSuccess(exit) ? "accepted" : failureTag(exit), outcome);
+            yield* reg.awaitMarker(`steer ${ordinal} settled`);
+            const reported = reg.harness
+              .events()
+              .filter(
+                (event) =>
+                  (event.type === "steer.updated" && event.messageId === messageId) ||
+                  (event.type === "turn.terminal" && event.runOrdinal === ordinal),
+              )
+              .map((event) =>
+                event.type === "steer.updated" && event.atPromptStart
+                  ? "read"
+                  : "status" in event
+                    ? event.status
+                    : undefined,
+              );
+            assert.deepEqual(
+              reported,
+              stopped ? [wasRead ? "read" : "pending", "interrupted"] : ["completed"],
+            );
+          }
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("trusts only receipts for the running turn, and never an unnamed steer", () =>
+      Effect.gen(function* () {
+        const prompts = yield* Queue.unbounded<void>();
+        const answers = yield* Queue.unbounded<EffectAcpSchema.PromptResponse>();
+        const requested = yield* Queue.unbounded<void>();
+        const replies = yield* Queue.unbounded<unknown>();
+        const reg = yield* openRegistryHarness({
+          settings: GLIMMER_WRAPPER,
+          runtime: {
+            initializeResult: GLIMMER_INIT,
+            onPrompt: () =>
+              Queue.offer(prompts, undefined).pipe(Effect.andThen(Queue.take(answers))),
+            onCancel: () => Queue.offer(answers, { stopReason: "cancelled" }).pipe(Effect.asVoid),
+            onRequest: () =>
+              Queue.offer(requested, undefined).pipe(Effect.andThen(Queue.take(replies))),
+          },
+        });
+        const receipt = (steerId: string) => ({
+          sessionUpdate: "session_info_update",
+          _meta: { glimmer: { steeringInjected: steerId } },
+        });
+        const first = yield* reg.thread.startTurn("one");
+        yield* Queue.take(prompts);
+        // An accepted steer the agent does not name can never be confirmed, nor safely resent.
+        for (const reply of [{}, { steerId: "" }]) {
+          yield* Queue.offer(replies, reply);
+          assert.equal(
+            failureTag(yield* Effect.exit(first.steer("unnamed"))),
+            "ProviderAdapterSteerRunError",
+          );
+          yield* Queue.take(requested);
+        }
+        yield* Queue.offer(answers, END_TURN);
+        yield* first.awaitTerminal();
+
+        // Neither a receipt between turns nor another session's says this steer was read.
+        yield* emit(reg.controller(), receipt("stale"));
+        const second = yield* reg.thread.startTurn("two", nth(2));
+        yield* Queue.take(prompts);
+        yield* emit(reg.controller(), ["another-session", receipt("foreign")]);
+        const messageId = MessageId.make("unread");
+        yield* Effect.forkScoped(Effect.exit(second.steer("change course", { messageId })));
+        yield* Queue.take(requested);
+        yield* second.interrupt({ requestRuntimeRestart: true });
+        yield* second.awaitTerminal();
+        assert.deepEqual(
+          reg.harness
+            .eventsOf("steer.updated")
+            .filter((event) => event.messageId === messageId)
+            .map((event) => event.status),
+          ["pending"],
+        );
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "negotiates each capability and never cancels an older binary's prompt to steer",
+      () =>
+        Effect.gen(function* () {
+          const metas: Array<unknown> = [];
+          const open = (
+            settings: Record<string, unknown>,
+            initializeResult: EffectAcpSchema.InitializeResponse,
+          ) =>
+            openRegistryHarness({
+              settings,
+              runtimeMode: "full-access",
+              runtime: {
+                initializeResult,
+                onPrompt: (payload) =>
+                  Effect.sync(() => {
+                    metas.push(payload._meta);
+                    return {
+                      ...END_TURN,
+                      usage: {
+                        totalTokens: 1500,
+                        inputTokens: 1200,
+                        outputTokens: 300,
+                        cachedReadTokens: 800,
+                      },
+                    };
+                  }),
+              },
+            });
+          const reg = yield* open(GLIMMER_WRAPPER, GLIMMER_INIT);
+          const { turns, sessions } = reg.harness.session.providerSession.capabilities;
+          assert.isTrue(turns.supportsActiveSteering);
+          assert.isTrue(turns.activeSteeringDuringCompaction);
+          assert.isFalse(turns.supportsSteeringByInterruptRestart);
+          assert.isTrue(sessions.supportsRuntimeModeSwitchInSession);
+          assert.isTrue(reg.harness.session.backgroundTasksEndWithProcess);
+          yield* reg.thread.turn("one");
+          yield* reg.thread.turn("two", {
+            ...nth(2),
+            runtimePolicy: { runtimeMode: "approval-required" },
+          });
+          assert.deepEqual(metas, [
+            { glimmer: { runtimeMode: "full-access" } },
+            { glimmer: { runtimeMode: "approval-required" } },
+          ]);
+          const usage = reg.harness
+            .eventsOf("provider_turn.updated")
+            .findLast((event) => event.providerTurn.status === "completed")
+            ?.providerTurn.turnTokenUsage;
+          assert.deepInclude(usage, {
+            inputTokens: 1200,
+            outputTokens: 300,
+            cachedInputTokens: 800,
+          });
+
+          // Neither a wrapper nor an unadvertised capability may be mistaken for support.
+          for (const [settings, initializeResult] of [
+            [GLIMMER_BINARY, glimmerInit()],
+            [GLIMMER_WRAPPER, glimmerInit()],
+            [GLIMMER_WRAPPER, glimmerInit({ steering: false, backgroundJobs: false })],
+          ] as const) {
+            const old = yield* open(settings, initializeResult);
+            const oldCapabilities = old.harness.session.providerSession.capabilities;
+            assert.isFalse(oldCapabilities.turns.supportsActiveSteering);
+            assert.isFalse(oldCapabilities.turns.supportsSteeringByInterruptRestart);
+            assert.isFalse(oldCapabilities.sessions.supportsRuntimeModeSwitchInSession);
+            assert.isUndefined(old.harness.session.backgroundTasksEndWithProcess);
+            yield* old.thread.turn("one");
+            assert.isUndefined(metas.at(-1));
+          }
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("keeps the session for a running job and prompts the agent when it ends", () =>
+      Effect.gen(function* () {
+        const { reg, prompts, cardStatus, pending } = yield* openJobs([
+          { emit: [running("job-1"), poll("job-1")] },
+          {},
+          { emit: [running("job-2")] },
+          { emit: [finished("job-2")] },
+        ]);
+        yield* reg.thread.turn("one");
+        assert.equal(cardStatus("job-1"), "running");
+        assert.isTrue(yield* pending);
+
+        yield* emit(reg.controller(), finished("job-1"));
+        yield* Queue.take(reg.offered);
+        yield* reg.awaitMarker("job-1 ended");
+        assert.equal(cardStatus("job-1"), "completed");
+        const wake = reg.offers[0]!;
+        assert.equal(wake.delivery, "message_text");
+        assert.include(wake.detail ?? "", "run job-1");
+        assert.isTrue(yield* pending);
+        yield* wake.dispatchIfCurrent!(Effect.void);
+        yield* reg.thread.turn(wake.detail ?? "", nth(2));
+        assert.include(prompts[1] ?? "", "run job-1");
+        assert.isFalse(yield* pending);
+
+        // A job from an earlier turn ends during this one, but its wake never runs.
+        yield* reg.thread.turn("three", nth(3));
+        yield* reg.thread.turn("four", nth(4));
+        yield* Queue.take(reg.offered);
+        yield* reg.awaitMarker("job-2 ended");
+        assert.equal(cardStatus("job-2"), "completed");
+        yield* reg.offers[1]!.clearIfCurrent!();
+        // A dropped wake releases the session, and the next turn offers its result again.
+        assert.isFalse(yield* pending);
+        yield* reg.thread.turn("five", nth(5));
+        yield* Queue.take(reg.offered);
+        assert.isTrue(Option.isNone(yield* reg.offers[1]!.dispatchIfCurrent!(Effect.void)));
+        assert.include(reg.offers[2]?.detail ?? "", "run job-2");
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("wakes only for jobs of its own session, and only when the agent reports jobs", () =>
+      Effect.gen(function* () {
+        const { reg, pending } = yield* openJobs([{}]);
+        yield* reg.thread.turn("one");
+        yield* emit(reg.controller(), ["another-session", finished("foreign")]);
+        yield* reg.awaitMarker("foreign job ignored");
+        assert.lengthOf(reg.offers, 0);
+        assert.isFalse(yield* pending);
+        // Its own job still wakes it, and that wake names no other session's job.
+        yield* emit(reg.controller(), finished("own"));
+        yield* Queue.take(reg.offered);
+        assert.include(reg.offers[0]?.detail ?? "", "run own");
+        assert.notInclude(reg.offers[0]?.detail ?? "", "run foreign");
+
+        const old = yield* openJobs([{ emit: [running("silent")] }], {
+          initializeResult: glimmerInit({ steering: true }),
+        });
+        yield* old.reg.thread.turn("one");
+        yield* emit(old.reg.controller(), finished("silent"));
+        yield* old.reg.awaitMarker("unnegotiated job ignored");
+        assert.lengthOf(old.reg.offers, 0);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "wakes once for unread jobs only, and Stop ends the rest even if its close hangs",
+      () =>
+        Effect.gen(function* () {
+          const closing = yield* Queue.unbounded<void>();
+          let closeHangs = false;
+          let cancels = 0;
+          const { reg, cardStatus, pending } = yield* openJobs(
+            [
+              {
+                emit: [
+                  running("server"),
+                  finished("ok"),
+                  finished("bad", 1),
+                  finished("seen"),
+                  poll("seen", { reportedToModel: true }),
+                  job("told", "completed", {
+                    state: "finished",
+                    reportedToModel: true,
+                    exitCode: 0,
+                  }),
+                  job("stopped", "completed", { state: "stopped", reportedToModel: false }),
+                ],
+              },
+            ],
+            {
+              onCancel: () => Effect.sync(() => void (cancels += 1)),
+              onCloseSession: () =>
+                closeHangs
+                  ? Queue.offer(closing, undefined).pipe(Effect.andThen(Effect.never))
+                  : Effect.succeed({}),
+            },
+          );
+          const { terminal } = yield* reg.thread.turn("one");
+          yield* Queue.take(reg.offered);
+          assert.lengthOf(reg.offers, 1);
+          const detail = reg.offers[0]?.detail ?? "";
+          assert.include(detail, "run ok");
+          assert.include(detail, "run bad");
+          assert.notMatch(detail, /run (?:server|seen|told|stopped)/);
+
+          const stoppedRuntime = reg.controller();
+          closeHangs = true;
+          const stop = yield* reg.harness.session
+            .interruptTurn({
+              providerThread: reg.thread.currentProviderThread(),
+              providerTurnId: terminal.providerTurnId,
+              requestRuntimeRestart: true,
+            })
+            .pipe(Effect.forkScoped);
+          yield* Queue.take(closing);
+          const beforeClose = [cancels, reg.retiredRuntimes()];
+          // A job that ends while the agent closes settles its card but must not start a turn.
+          yield* emit(reg.controller(), finished("server"));
+          const wake = yield* reg.offers[0]!.dispatchIfCurrent!(Effect.void);
+          yield* TestClock.adjust("2 seconds");
+          yield* Fiber.join(stop);
+          assert.isTrue(Option.isNone(wake));
+          assert.equal(cardStatus("server"), "completed");
+          assert.deepEqual(beforeClose, [1, 0]);
+          assert.equal(reg.retiredRuntimes(), 1);
+          assert.isFalse(yield* pending);
+          yield* emit(stoppedRuntime, finished("late"));
+          assert.lengthOf(reg.offers, 1);
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("ends earlier turns' jobs on their own cards when Stop interrupts a later turn", () =>
+      Effect.gen(function* () {
+        const stopped = (id: string) =>
+          job(id, "completed", { state: "stopped", reportedToModel: true });
+        const prompting = yield* Deferred.make<void>();
+        const cancelled = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+        const { reg, pending } = yield* openJobs(
+          [
+            { emit: [running("old"), running("late")] },
+            {
+              emit: [running("new")],
+              result: Deferred.succeed(prompting, undefined).pipe(
+                Effect.andThen(Deferred.await(cancelled)),
+              ),
+            },
+          ],
+          {
+            onCancel: (ctrl) =>
+              emit(ctrl, stopped("old"), stopped("new")).pipe(
+                Effect.andThen(Deferred.succeed(cancelled, { stopReason: "cancelled" })),
+              ),
+          },
+        );
+        const first = yield* reg.thread.turn("one");
+        const second = yield* reg.thread.startTurn("two", nth(2));
+        yield* Deferred.await(prompting);
+        yield* second.interrupt({ requestRuntimeRestart: true });
+        const interrupted = yield* second.awaitTerminal();
+        // An update can also arrive once the stopped turn has settled.
+        yield* emit(reg.controller(), stopped("late"));
+        yield* reg.awaitMarker("jobs stopped");
+        const cards = (id: string) =>
+          reg.harness
+            .turnItems()
+            .filter((item) => item.nativeItemRef?.nativeId === `call-${id}`)
+            .map((item) => [item.type, item.providerTurnId, item.status]);
+        const { providerTurnId } = first.terminal;
+        assert.deepEqual(cards("old"), [["command_execution", providerTurnId, "completed"]]);
+        assert.deepEqual(cards("late"), [["command_execution", providerTurnId, "completed"]]);
+        assert.deepEqual(cards("new"), [
+          ["command_execution", interrupted.providerTurnId, "completed"],
+        ]);
+        assert.isFalse(yield* pending);
+        assert.lengthOf(reg.offers, 0);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("repeats T3's notes only when the agent dropped the prompt that carried them", () =>
+      Effect.gen(function* () {
+        const truncated = (promptRetained: boolean) => ({
+          result: Effect.succeed({
+            stopReason: "max_tokens" as const,
+            _meta: { glimmer: { promptRetained } },
+          }),
+        });
+        const { reg, prompts } = yield* openJobs([truncated(false), truncated(true), {}]);
+        const appContext = [{ key: "file", text: "context A" }];
+        for (const ordinal of [1, 2, 3]) {
+          yield* reg.thread.turn("same message", { ...nth(ordinal), appContext });
+        }
+        assert.deepEqual(
+          reg.harness
+            .eventsOf("turn.terminal")
+            .map((event) => event.status === "failed" && event.promptDropped === true),
+          [true, false, false],
+        );
+        assert.include(prompts[0] ?? "", "context A");
+        assert.equal(prompts[1], prompts[0]);
+        assert.notInclude(prompts[2] ?? "", "context A");
+        assert.isBelow(prompts[2]!.length, prompts[1]!.length);
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("keeps jobs across a failed or truncated turn, but not across a lost process", () =>
+      Effect.gen(function* () {
+        const { reg, cardStatus, pending } = yield* openJobs([
+          {
+            emit: [running("truncated")],
+            result: Effect.succeed({ stopReason: "max_tokens" as const }),
+          },
+          {
+            emit: [running("failed")],
+            result: acpRequestError({ code: -32603, message: "daemon error" }),
+          },
+          { emit: [running("lost")], result: acpTransportError("agent exited") },
+        ]);
+        for (const [index, id] of ["truncated", "failed"].entries()) {
+          const { terminal } = yield* reg.thread.turn(id, nth(index + 1));
+          assert.isTrue(terminal.status === "failed" && terminal.childTurnsContinue === true);
+          assert.equal(cardStatus(id), "running");
+          assert.isTrue(yield* pending);
+          yield* emit(reg.controller(), finished(id));
+          yield* Queue.take(reg.offered);
+          yield* reg.awaitMarker(`${id} ended`);
+          assert.equal(cardStatus(id), "completed");
+          const wake = reg.offers.at(-1)!;
+          assert.include(wake.detail ?? "", `run ${id}`);
+          yield* wake.dispatchIfCurrent!(Effect.void);
+        }
+        const { terminal } = yield* reg.thread.turn("lost", nth(3));
+        assert.isFalse(terminal.status === "failed" && terminal.childTurnsContinue === true);
+        yield* reg.controller().terminate(acpTransportError("agent exited"));
+        assert.isFalse(yield* pending);
+        yield* reg.thread.turn("replacement", nth(4));
+        yield* reg.awaitMarker("agent replaced");
+        assert.deepEqual(
+          reg.harness
+            .eventsOf("turn_item.updated")
+            .filter(({ turnItem }) => turnItem.nativeItemRef?.nativeId === "call-lost")
+            .map(({ turnItem }) => turnItem.status)
+            .filter((status) => status !== "running"),
+          ["failed"],
+        );
+        assert.lengthOf(reg.offers, 2);
+      }).pipe(Effect.provide(layerTest)),
+    );
+  });
 });
