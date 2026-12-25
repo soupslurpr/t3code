@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit 27dc50e99d4 */
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";

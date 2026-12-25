@@ -31,7 +31,6 @@ const status: ComputerAutomationStatus = {
   cursor: null,
 };
 const agentDesktop = { kind: "agent", desktopId: "agent" } as const;
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit aa09194796e
 const noUserHosts = Layer.mock(UserDesktopHosts)({
   forSocket: () => {
     throw new Error("Unexpected host enrollment");

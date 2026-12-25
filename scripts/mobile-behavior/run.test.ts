@@ -15,11 +15,9 @@ import * as Effect from "effect/Effect";
 import * as Command from "effect/cli/Command";
 import { vi } from "vite-plus/test";
 
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit 7a3b4fa221b */
 vi.mock(import("node:child_process"), async (original) => ({ ...(await original()) }));
 vi.mock(import("node:fs"), async (original) => ({ ...(await original()) }));
 vi.mock(import("node:fs/promises"), async (original) => ({ ...(await original()) }));
-/* oxlint-enable t3code/no-mock-soup-in-tests */
 
 import { main, runTarget } from "../mobile-behavior.ts";
 import { Device as PoolDevice, type Pool } from "../mobile-e2e/device.ts";

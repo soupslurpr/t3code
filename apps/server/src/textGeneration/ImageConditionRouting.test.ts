@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit dcbf893ba95 */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";

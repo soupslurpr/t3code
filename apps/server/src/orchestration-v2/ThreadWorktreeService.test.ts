@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit 4c6fa4e0eb5 */
 import { expect, it } from "@effect/vitest";
 import { ProjectId, ProviderThreadId, RunId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";

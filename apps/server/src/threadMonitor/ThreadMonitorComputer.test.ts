@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit dcbf893ba95 */
 import { assert, describe, expect, it } from "@effect/vitest";
 import {
   EnvironmentId,

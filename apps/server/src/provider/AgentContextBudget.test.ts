@@ -23,6 +23,7 @@ import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
 import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { ComputerToolkit } from "../mcp/toolkits/computer/tools.ts";
 import { MonitorImageToolkit } from "../mcp/toolkits/monitor/tools.ts";
+import { ToolSearchToolkit } from "../mcp/toolkits/toolSearch/tools.ts";
 
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -426,17 +427,23 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         exposure.search("context-budget", query, { mode: "deferred-proxy" });
       const missing: Array<string> = [];
       for (const tool of tools) {
-        const results = yield* search(tool.name);
-        expect(utf8Bytes(JSON.stringify({ tools: results })), tool.name).toBeLessThanOrEqual(8_000);
-        const exact = results.find((result) => result.name === tool.name);
+        const result = yield* search(tool.name);
+        expect(utf8Bytes(JSON.stringify(result)), tool.name).toBeLessThanOrEqual(8_000);
+        const exact = result.tools.find((entry) => entry.name === tool.name);
         if (exact?.inputSchema === undefined) missing.push(tool.name);
       }
       expect(missing).toEqual([]);
-      expect((yield* search("  COMPUTER_ACT  "))[0]).toMatchObject({
+      expect((yield* search("  COMPUTER_ACT  ")).tools[0]).toMatchObject({
         name: "computer_act",
         inputSchema: { type: "object" },
       });
-      expect((yield* search("computer_act input"))[0]).toEqual({
+      expect(ToolSearchToolkit.tools.tool_search.description).toContain("usage limits");
+      expect(
+        (yield* search("usage limits")).tools.some(
+          (entry) => entry.name === "t3_usage_limits_read",
+        ),
+      ).toBe(true);
+      expect((yield* search("computer_act input")).tools[0]).toEqual({
         name: "computer_act",
         description: expect.any(String),
       });

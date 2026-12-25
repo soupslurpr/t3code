@@ -27,7 +27,6 @@ const state = vi.hoisted(() => ({
   persistLocal: vi.fn(),
 }));
 
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit 939bac88267
 vi.mock("~/localApi", () => ({
   ensureLocalApi: () => ({
     persistence: {
@@ -37,7 +36,6 @@ vi.mock("~/localApi", () => ({
   }),
 }));
 
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit 939bac88267
 vi.mock(import("~/connection/catalog"), async (original) => {
   const actual = await original();
   const AtomModule = await import("effect/reactivity/Atom");
@@ -56,7 +54,6 @@ vi.mock(import("~/connection/catalog"), async (original) => {
     },
   };
 });
-// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- legacy fork test ported from pre-rule commit 939bac88267
 vi.mock(import("~/state/server"), async (original) => {
   const actual = await original();
   return {
