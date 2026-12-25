@@ -560,6 +560,71 @@ it.effect(
       assert.lengthOf((yield* ledgers).fork, 16);
       assert.strictEqual((yield* ledgers).upstream.length, 182);
 
+      // Case 7: prematurely inserting a subsequent fork migration ledger row rolls back cleanly.
+      const withPrematureLedgerInsert: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (18, 'DataOnlyStep')`;
+          }),
+        },
+        {
+          id: 18,
+          name: "DataOnlyStep",
+          up: Effect.void,
+        },
+      ];
+      const prematureLedgerExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withPrematureLedgerInsert }),
+      );
+      assert.isTrue(Exit.isFailure(prematureLedgerExit));
+      assert.include(String(prematureLedgerExit), "upstream or fork ledger inconsistent");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.isEmpty(yield* sql`SELECT name FROM sqlite_master WHERE name = 'sample_follows'`);
+
+      // Case 8: undeclared sqlite-prefixed table without underscore (GLOB vs LIKE wildcard) rolls back.
+      const withSqlitePrefixTable: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`CREATE TABLE sqlitecache (id TEXT PRIMARY KEY)`;
+          }),
+        },
+      ];
+      const sqlitePrefixExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withSqlitePrefixTable }),
+      );
+      assert.isTrue(Exit.isFailure(sqlitePrefixExit));
+      assert.include(String(sqlitePrefixExit), "sqlitecache");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.isEmpty(yield* sql`SELECT name FROM sqlite_master WHERE name = 'sqlitecache'`);
+
+      // Case 9: same-named undeclared trigger alongside declared table rolls back cleanly.
+      const withSameNamedTrigger: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`CREATE TRIGGER sample_follows AFTER INSERT ON projection_thread_messages BEGIN SELECT 1; END`;
+          }),
+        },
+      ];
+      const sameNamedTriggerExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withSameNamedTrigger }),
+      );
+      assert.isTrue(Exit.isFailure(sameNamedTriggerExit));
+      assert.include(String(sameNamedTriggerExit), "trigger sample_follows");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.isEmpty(yield* sql`SELECT name FROM sqlite_master WHERE name = 'sample_follows'`);
+
       // Corrected retry succeeds and validates cleanly on the next startup.
       const repaired = yield* runMigrations({ forkMigrations: sampleIncrementalMigrations });
       assert.deepStrictEqual(repaired, [
