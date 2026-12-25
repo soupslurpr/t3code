@@ -805,7 +805,9 @@ function poolMember(account: LimitAccount, reported: ServerProviderUsageWindow, 
             window.usedPercent >= 100 &&
             (account.driver === "claudeAgent"
               ? window.id === "seven_day"
-              : account.driver === "codex" && window.kind === "weekly"),
+              : account.driver === "muse"
+                ? window.id === "weekly"
+                : account.driver === "codex" && window.kind === "weekly"),
         )
       : undefined;
   if (!spentWeekly) return { account, window: reported, refillPercent: reported.usedPercent };
@@ -936,7 +938,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
 const DEFAULT_LIMIT_NOTICE_COPY = {
   needsUsageAccess: () => "Allow usage access to show this agent's limits.",
   unsupported: () => "This account has no subscription limits.",
-  probeFailed: () => "Could not read limits.",
+  probeFailed: (message?: string) => message ?? "Could not read limits.",
   noLimitsReported: () => "No limits reported.",
   unreadProviders: (source: string, providers: string) =>
     `${source}: No Codex, Claude, or Grok accounts. Skipped ${providers}.`,
@@ -956,7 +958,7 @@ export function limitsNotice(
     return limits.unavailable.message ?? copy.unsupported();
   }
   if (limits.unavailable?.reason === "probeFailed") {
-    return limits.unavailable.message ?? copy.probeFailed();
+    return copy.probeFailed(limits.unavailable.message);
   }
   return limits.windows.length === 0 ? copy.noLimitsReported() : null;
 }

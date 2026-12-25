@@ -61,12 +61,21 @@ export function collectExternalUsageLinks(presentations: LimitPresentations, res
 const limitNoticeCopy = (resolve: M) => ({
   needsUsageAccess: () => resolve(msg("Allow usage access to show this agent's limits.")),
   unsupported: () => resolve(msg("This account has no subscription limits.")),
-  probeFailed: () => resolve(msg("Could not read limits.")),
+  probeFailed: (message?: string) =>
+    message === undefined
+      ? resolve(msg("Could not read limits."))
+      : MUSE_USAGE_NOTICES.has(message)
+        ? resolve(message)
+        : message,
   noLimitsReported: () => resolve(msg("No limits reported.")),
   unreadProviders: (source: string, providers: string) =>
     resolve(msg`${{ source }}: No Codex, Claude, or Grok accounts. Skipped ${{ providers }}.`),
   noAccountsReported: (source: string) => resolve(msg`${{ source }}: No accounts reported.`),
 });
+const MUSE_USAGE_NOTICES = new Set<string>([
+  msg("Muse could not report subscription usage."),
+  msg("Muse has not reported subscription usage yet. Run a Muse turn, then refresh."),
+]);
 
 /** @public */
 export function limitsNotice(

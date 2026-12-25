@@ -114,10 +114,10 @@ const jobPids = (job: bigint) => {
       capacity = assigned;
       continue;
     }
-    if (ok === 0 || count > capacity) break;
+    if (ok === 0 || count > capacity || count !== assigned) break;
     return Array.from({ length: count }, (_, i) => Number(buffer.readBigUInt64LE(8 + i * 8)));
   }
-  return [];
+  return undefined;
 };
 
 /**
@@ -154,7 +154,8 @@ const assignDescendants = (job: bigint, rootPid: number, rootCreated: bigint) =>
  */
 export interface WindowsKillJob {
   readonly add: (pid: number) => boolean;
-  readonly stop: () => void;
+  /** True only if the exact job was observed empty before its handle closed. */
+  readonly stop: () => boolean;
   /** Processes in the job now, or none once it has been stopped. */
   readonly pids: () => ReadonlyArray<number>;
 }
@@ -186,14 +187,20 @@ export function windowsKillJob(pid: number): WindowsKillJob | undefined {
       return undefined;
     }
     const stop = () => {
-      if (ended) return;
+      if (ended) return false;
       ended = true;
       try {
         call("TerminateJobObject", [job, 1], false);
-        call("CloseHandle", [job], false);
-      } catch {}
+        return jobPids(job)?.length === 0;
+      } catch {
+        return false;
+      } finally {
+        try {
+          call("CloseHandle", [job], false);
+        } catch {}
+      }
     };
-    return { add, stop, pids: () => (ended ? [] : jobPids(job)) };
+    return { add, stop, pids: () => (ended ? [] : (jobPids(job) ?? [])) };
   } catch {
     return undefined;
   }

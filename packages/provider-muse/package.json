@@ -9,6 +9,7 @@
     "./server/driver": "./src/server/driver.ts",
     "./server/MuseUsageHome": "./src/server/MuseUsageHome.ts",
     "./server/usage": "./src/server/usage.ts",
+    "./server/usageLimits": "./src/server/usageLimits.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {

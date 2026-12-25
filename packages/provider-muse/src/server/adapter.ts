@@ -21,7 +21,7 @@ import type { ProviderApprovalDecision } from "@t3tools/contracts/providerPolicy
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { MuseSettings } from "../settings.ts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
-import { trackAgentProcess, AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
+import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -59,14 +59,12 @@ import {
   museApprovalOptions,
   type MuseItem,
 } from "./protocol.ts";
-import {
-  isMuseUsageLimitFailure,
-  museUsageLimitResetAt,
-  museUsageToLimits,
-} from "./usageLimits.ts";
+import { isMuseUsageLimitFailure, museUsageLimitResetAt, museUsageReport } from "./usageLimits.ts";
 import {
   createMuseSdkHostEffect,
+  isMuseConnectionEof,
   MuseSdkError,
+  MuseScopeCleanupUnconfirmedError,
   museApprovalMode,
   museCanonicalPath,
   musePermissionProfile,
@@ -127,6 +125,8 @@ interface ActiveTurn {
   providerTurn: OrchestrationV2ProviderTurn;
   readonly nativeId: string;
   readonly joined: Set<string>;
+  /** Joined turns not yet observed terminal. */
+  readonly liveJoined: Set<string>;
   readonly items: Map<string, MuseItem>;
   readonly ordinals: Map<string, number>;
   readonly started: Map<string, DateTime.Utc>;
@@ -138,6 +138,8 @@ interface ActiveTurn {
   nextOrdinal: number;
   flushScheduled: boolean;
   interruptRequested: boolean;
+  /** This run's queued native turn was reclaimed; finish waits for live joined turns. */
+  unqueued: boolean;
   compact: boolean;
 }
 
@@ -182,12 +184,12 @@ const backgroundTaskId = (item: MuseItem) =>
   item.kind === "subagent" ? item.childSessionId || item.subagentId || item.itemId : item.itemId;
 const recordSchema = Schema.Record(Schema.String, Schema.Unknown);
 const INFORMATIONAL_NOTIFICATIONS = new Set([
+  "usage/changed",
   "session/contextUsage",
   "session/tokenUsage",
   "session/todoListChanged",
   "turn/retryScheduled",
   "turn/modelRetryScheduled",
-  "usage/changed",
 ]);
 const TOOLS_WITH_NATIVE_ROWS = new Set(["write_todos", "request_user_input", "workflow"]);
 // Reminder children and other runtime items can start while the model is still retrying.
@@ -264,6 +266,11 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       let hasT3Mcp = false;
       let hasBrowserTools = false;
       let active: ActiveTurn | undefined;
+      let runningNativeTurnId: string | undefined;
+      // Keep delayed acknowledgements from overwriting newer lifecycle observations.
+      const terminalNativeTurnIds = new Set<string>();
+      const nativeTurnStartedRevisions = new Map<string, number>();
+      let nativeLifecycleRevision = 0;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
       let latestSubscriptionUsage: MuseSubscriptionUsage | undefined;
       const agentEndedAt = new Map<string, DateTime.Utc>();
@@ -1078,6 +1085,15 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       });
       const owns = (turn: ActiveTurn, turnId: string) =>
         turnId === turn.nativeId || turn.joined.has(turnId);
+      const ownsActiveTurn = (turn: ActiveTurn, epoch: number) =>
+        active === turn && !closed && !broken && hostEpoch === epoch;
+      const isNativeTurnTargetRejection = (error: unknown) =>
+        isProtocolError(error) &&
+        error.payload instanceof MspError &&
+        error.payload.kind === "commandRejected" &&
+        (error.payload.data?.reason === "invalid_target" ||
+          error.payload.data?.reason === "already_terminal" ||
+          error.payload.data?.reason === "missing_run");
       const decideApproval = Effect.fnUntraced(function* (
         entry: PendingRequest,
         decision: ProviderApprovalDecision | undefined,
@@ -1314,7 +1330,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         if (method === "usage/changed") {
           latestSubscriptionUsage = yield* decode(MuseSubscriptionUsage, params);
           if (options.onUsageLimits) {
-            yield* options.onUsageLimits(museUsageToLimits(latestSubscriptionUsage));
+            yield* options.onUsageLimits(museUsageReport(latestSubscriptionUsage));
           }
           return;
         }
@@ -1362,13 +1378,48 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         if (params.subagentOrigin !== undefined && method.startsWith("approval/"))
           return yield* handleRequestEvent(method, params, undefined);
         if (
+          typeof params.turnId === "string" &&
+          (method === "turn/started" || method === "turn/completed" || method === "turn/unqueued")
+        ) {
+          nativeLifecycleRevision++;
+          if (method === "turn/started") {
+            if (!terminalNativeTurnIds.has(params.turnId)) {
+              nativeTurnStartedRevisions.set(params.turnId, nativeLifecycleRevision);
+              runningNativeTurnId = params.turnId;
+            }
+          } else if (method === "turn/completed") {
+            terminalNativeTurnIds.add(params.turnId);
+            if (params.turnId === runningNativeTurnId) runningNativeTurnId = undefined;
+            active?.liveJoined.delete(params.turnId);
+          } else if (method === "turn/unqueued") {
+            terminalNativeTurnIds.add(params.turnId);
+            if (params.turnId === runningNativeTurnId) runningNativeTurnId = undefined;
+            const turn = active;
+            if (turn) {
+              if (params.turnId === turn.nativeId) {
+                if (turn.liveJoined.size === 0)
+                  yield* finish(turn, turn.interruptRequested ? "interrupted" : "cancelled");
+                else turn.unqueued = true;
+              } else {
+                turn.liveJoined.delete(params.turnId);
+                if (turn.unqueued && turn.liveJoined.size === 0)
+                  yield* finish(turn, turn.interruptRequested ? "interrupted" : "cancelled");
+              }
+            }
+            return;
+          }
+        }
+        if (
           method === "turn/started" &&
           typeof params.turnId === "string" &&
+          !terminalNativeTurnIds.has(params.turnId) &&
           params.turnId !== active?.nativeId &&
           params.turnId !== wake?.nativeId
         ) {
-          if (active && !active.compact) active.joined.add(params.turnId);
-          else if (!active && !wake) {
+          if (active && !active.compact) {
+            active.joined.add(params.turnId);
+            active.liveJoined.add(params.turnId);
+          } else if (!active && !wake) {
             const held = { nativeId: params.turnId, events: [] };
             wake = held;
             const notification = backgroundWorkNotification(finishedBackground.splice(0));
@@ -1478,8 +1529,13 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           case "turn/completed": {
             if (turn.compact) return;
             const result = yield* decode(MuseTurnCompleted, params);
-            // A joined Muse turn ending does not end this run; its own turn does.
-            if (result.turnId !== turn.nativeId) break;
+            // A joined turn ending only ends this run if its own queued turn was
+            // already reclaimed and no joined turn remains live.
+            if (result.turnId !== turn.nativeId) {
+              if (turn.unqueued && turn.liveJoined.size === 0)
+                yield* finish(turn, turn.interruptRequested ? "interrupted" : "cancelled");
+              break;
+            }
             if (result.usage) {
               const usage = result.usage;
               turn.providerTurn = {
@@ -1723,42 +1779,79 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           },
           mcpSession,
         );
-        const launch = yield* agentScope.wrap({
-          command: options.settings.binaryPath || "muse",
-          args: [],
-          name: "muse",
-          threadId: input.threadId,
-          env: environment,
-        });
-        // Finalizers run in reverse order: reap detached work after closing the host.
-        const scopeUnit = launch.unit;
-        const stopper = createScopeStopper(agentScope, scopeUnit);
-        yield* Scope.addFinalizer(scope, stopper.stop());
         const runSync = Effect.runSyncWith(yield* Effect.context<never>());
-        const processExited = yield* Deferred.make<ProcessExit>();
-        let stopAfterExit = stopper.stop();
-        // Observe raw exit before acquisition: inherited stdout can also block startup cleanup.
-        yield* Deferred.await(processExited).pipe(
-          Effect.andThen(Effect.suspend(() => stopAfterExit)),
-          Effect.forkIn(scope),
-        );
+        const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+        let scopeUnit: string | undefined;
         const created = yield* Effect.acquireRelease(
           createMuseSdkHostEffect(
             {
-              binaryPath: launch.command,
-              launchArgs: launch.args,
+              binaryPath: options.settings.binaryPath || "muse",
               cwd,
               environment,
               runtimeMode: input.runtimePolicy.runtimeMode,
-              onProcessExit: (exit) => {
-                stopAfterExit = stopper.stop(exit.signal === "SIGKILL");
-                Deferred.doneUnsafe(processExited, Effect.succeed(exit));
-              },
-              onProcessSpawn: (pid) =>
-                runSync(
-                  scopeUnit === undefined
-                    ? trackAgentProcess(agentScope, scope, pid, "muse", input.threadId)
-                    : agentScope.hold(scopeUnit, pid),
+              prepareAttempt: (launch) =>
+                runPromise(
+                  Effect.gen(function* () {
+                    const wrapped = yield* agentScope.wrap({
+                      ...launch,
+                      name: "muse",
+                      threadId: input.threadId,
+                      env: environment,
+                    });
+                    scopeUnit = wrapped.unit;
+                    const unit = wrapped.unit;
+                    let released = false;
+                    let unregisterProcess: (() => void) | undefined;
+                    const releaseProcess = Effect.sync(() => {
+                      released = true;
+                      unregisterProcess?.();
+                      unregisterProcess = undefined;
+                    });
+                    const stopper = createScopeStopper(agentScope, unit);
+                    const stopScope = unit === undefined ? releaseProcess : stopper.stop();
+                    let stopAfterExit = stopScope;
+                    const confirmScope = yield* Effect.cached(
+                      unit === undefined
+                        ? Effect.succeed(true)
+                        : (agentScope.confirmStopped?.(unit) ?? Effect.succeed(false)),
+                    );
+                    // Finalizers run after host close, including interrupted acquisition.
+                    yield* Scope.addFinalizer(scope, stopScope);
+                    const exited = yield* Deferred.make<ProcessExit>();
+                    // Raw exit reaps inherited stdio holders even before initialize completes.
+                    yield* Deferred.await(exited).pipe(
+                      Effect.andThen(Effect.suspend(() => stopAfterExit)),
+                      Effect.forkIn(scope),
+                    );
+                    return {
+                      launch: wrapped,
+                      onProcessSpawn: (pid: number) =>
+                        runSync(
+                          unit === undefined
+                            ? Effect.sync(() => {
+                                unregisterProcess?.();
+                                if (released) return;
+                                unregisterProcess = agentScope.processes?.register(
+                                  pid,
+                                  "muse",
+                                  input.threadId,
+                                );
+                              })
+                            : agentScope.hold(unit, pid),
+                        ),
+                      beginTeardown: stopper.beginTeardown,
+                      onProcessExit: (exit: ProcessExit) => {
+                        if (unit !== undefined)
+                          stopAfterExit = stopper.stop(exit.signal === "SIGKILL");
+                        Deferred.doneUnsafe(exited, Effect.succeed(exit));
+                      },
+                      close: async (requireConfirmation = false) => {
+                        await runPromise(stopAfterExit);
+                        if (requireConfirmation && !(await runPromise(confirmScope)))
+                          throw new MuseScopeCleanupUnconfirmedError();
+                      },
+                    };
+                  }),
                 ),
             },
             options.createHost,
@@ -1778,7 +1871,6 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 closed = true;
                 hostEpoch++;
               }
-              stopper.beginTeardown();
               const close = Effect.tryPromise({
                 try: () => created.close(),
                 catch: (cause) => new MuseSdkError({ operation: "close", cause }),
@@ -1803,20 +1895,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           });
         });
         created.connection.onProtocolError((cause) => {
+          // EOF can precede Node's exit event; native shutdown supplies that host's diagnosis.
+          if (isMuseConnectionEof(cause)) return;
           Queue.offerUnsafe(inbox, { type: "failure", cause, epoch });
         });
         created.connection.onServerRequest(async (request) => {
           if (request.method === "approval/request" || request.method === "userInput/request")
             return {};
           throw new Error(`Unsupported Muse server request: ${request.method}`);
-        });
-        void created.connection.closed.then(() => {
-          if (!closed && epoch === hostEpoch)
-            Queue.offerUnsafe(inbox, {
-              type: "failure",
-              cause: new Error("Muse connection closed unexpectedly"),
-              epoch,
-            });
         });
         const reportExit = (exit: ProcessExit) => {
           if (!closed && epoch === hostEpoch) {
@@ -1833,11 +1919,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
             });
           }
         };
-        void created.exited.then(reportExit);
-        yield* Deferred.await(processExited).pipe(
-          Effect.tap((exit) => Effect.sync(() => reportExit(exit))),
-          Effect.forkIn(scope),
-        );
+        const reportFailure = (cause: unknown) => {
+          if (!closed && epoch === hostEpoch)
+            Queue.offerUnsafe(inbox, { type: "failure", cause, epoch });
+        };
+        void created.connection.closed.then(async () => {
+          if (closed || epoch !== hostEpoch) return;
+          try {
+            await created.close("eof");
+            reportExit(await created.exited);
+          } catch (cause) {
+            reportFailure(cause);
+          }
+        }, reportFailure);
+        void created.exited.then(reportExit, reportFailure);
+        void created.processExited?.then(reportExit, reportFailure);
       });
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
@@ -1883,7 +1979,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         )
           return thread;
         if (thread) return yield* protocolError("Open a new host to attach another Muse session");
-        let missingNativeSession = false;
+        let resumeRejectedByHost = false;
         return yield* Effect.gen(function* () {
           nativeSessionId = requestedId ?? host.connection.mintCommandId();
           const mcpSession = yield* mcpSessions.read(args.threadId);
@@ -1921,10 +2017,8 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
                 },
           ).pipe(
             Effect.catch((error) => {
-              missingNativeSession =
-                requestedId !== undefined &&
-                error.payload instanceof MspError &&
-                (error.payload.kind === "sessionNotFound" || error.payload.kind === "notFound");
+              // A resume rejection from the host leaves it reusable for a fresh session.
+              resumeRejectedByHost = requestedId !== undefined && error.payload instanceof MspError;
               return Effect.fail(error);
             }),
             Effect.flatMap((value) => decode(MuseSessionResult, value)),
@@ -1984,7 +2078,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           return thread;
         }).pipe(
           Effect.onError((cause) =>
-            missingNativeSession ? Effect.void : eventPermit.withPermits(1)(failHost(cause)),
+            resumeRejectedByHost ? Effect.void : eventPermit.withPermits(1)(failHost(cause)),
           ),
         );
       });
@@ -2089,6 +2183,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           providerTurn,
           nativeId,
           joined: new Set(),
+          liveJoined: new Set(),
           items: new Map(),
           ordinals: new Map(),
           started: new Map(),
@@ -2099,6 +2194,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           nextOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
           flushScheduled: false,
           interruptRequested: false,
+          unqueued: false,
           compact,
         };
         yield* Effect.gen(function* () {
@@ -2120,7 +2216,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
           const held = compact ? undefined : wake;
           if (held) wake = undefined;
           if (continuation && !held) return yield* finish(turn, "completed");
-          if (held && !continuation) turn.joined.add(held.nativeId);
+          if (held && !continuation) {
+            turn.joined.add(held.nativeId);
+            if (!terminalNativeTurnIds.has(held.nativeId)) turn.liveJoined.add(held.nativeId);
+          }
           for (const [method, data] of held?.events ?? [])
             yield* handleNotification(method, data).pipe(Effect.catch(failHost));
         }).pipe(eventPermit.withPermits(1));
@@ -2147,6 +2246,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               (root) => museCanonicalPath(root).pipe(Effect.flatMap(museWorkspaceRoot)),
             );
             yield* turnInput.onPromptOffer ?? Effect.void;
+            const lifecycleRevision = nativeLifecycleRevision;
             const result = yield* request(
               "turn/start",
               {
@@ -2181,6 +2281,14 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
             }
+            if (
+              active === turn &&
+              lifecycleRevision === nativeLifecycleRevision &&
+              !terminalNativeTurnIds.has(nativeId) &&
+              (result.disposition === "started" ||
+                (result.disposition === undefined && runningNativeTurnId === undefined))
+            )
+              runningNativeTurnId = nativeId;
           }
         }).pipe(
           Effect.onError((cause) => {
@@ -2304,13 +2412,68 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               turn.compact
             )
               return yield* protocolError("This Muse turn cannot be steered");
+            const epoch = hostEpoch;
             const parts = yield* prompt(args.message);
-            const result = yield* request("turn/steer", {
-              expectedTurnId: turn.nativeId,
-              input: parts,
-            }).pipe(Effect.flatMap((value) => decode(MuseTurnStartResult, value)));
-            if (result.turnId !== turn.nativeId)
-              return yield* protocolError("Muse steering targeted a different turn");
+            const attempted = new Map<string, { running: boolean; revision: number }>();
+            let lastTargetRejection: ProviderAdapter.ProviderAdapterProtocolError | undefined;
+            while (true) {
+              if (!ownsActiveTurn(turn, epoch))
+                return yield* protocolError("This Muse turn is no longer active");
+              // Muse may start another joined turn while rejecting the previous target.
+              const candidates = [
+                ...new Set([
+                  ...(runningNativeTurnId && owns(turn, runningNativeTurnId)
+                    ? [runningNativeTurnId]
+                    : []),
+                  turn.nativeId,
+                  ...[...turn.joined].toReversed(),
+                ]),
+              ].filter((id) => !terminalNativeTurnIds.has(id));
+              const candidate = candidates.find((id) => {
+                const previous = attempted.get(id);
+                return (
+                  previous === undefined ||
+                  (id === runningNativeTurnId &&
+                    (!previous.running ||
+                      (nativeTurnStartedRevisions.get(id) ?? 0) > previous.revision))
+                );
+              });
+              if (candidate === undefined)
+                return yield* (
+                  lastTargetRejection ?? protocolError("This Muse turn cannot be steered")
+                );
+              const wasRunning = candidate === runningNativeTurnId;
+              const lifecycleRevision = nativeLifecycleRevision;
+              attempted.set(candidate, { running: wasRunning, revision: lifecycleRevision });
+              const result = yield* request("turn/steer", {
+                expectedTurnId: candidate,
+                input: parts,
+              }).pipe(
+                Effect.flatMap((value) => decode(MuseTurnStartResult, value)),
+                Effect.result,
+              );
+              if (result._tag === "Failure") {
+                const error = result.failure;
+                if (!isNativeTurnTargetRejection(error)) return yield* error;
+                lastTargetRejection = error;
+                if (
+                  wasRunning &&
+                  candidate === runningNativeTurnId &&
+                  lifecycleRevision === nativeLifecycleRevision
+                )
+                  runningNativeTurnId = undefined;
+                continue;
+              }
+              if (result.success.turnId !== candidate)
+                return yield* protocolError("Muse steering targeted a different turn");
+              if (
+                active === turn &&
+                lifecycleRevision === nativeLifecycleRevision &&
+                !terminalNativeTurnIds.has(candidate)
+              )
+                runningNativeTurnId = result.success.turnId;
+              return;
+            }
           },
           (effect, args) =>
             effect.pipe(
@@ -2363,10 +2526,51 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
               );
               return;
             }
+            const epoch = hostEpoch;
+            // Remove queued work before stopping the joined turn can launch it.
+            let unqueued = turn.unqueued;
+            if (!unqueued && runningNativeTurnId !== turn.nativeId) {
+              unqueued = yield* request("turn/unqueue", { turnId: turn.nativeId }).pipe(
+                Effect.as(true),
+                Effect.catchIf(isNativeTurnTargetRejection, () => Effect.succeed(false)),
+              );
+              if (unqueued) turn.unqueued = true;
+            }
+            if (closed || broken || hostEpoch !== epoch)
+              return yield* protocolError("This Muse turn is no longer active");
             // Muse runs a joined turn first, so Stop must end it too.
-            for (const joined of turn.joined)
-              yield* request("turn/interrupt", { turnId: joined }).pipe(Effect.ignore);
-            yield* request("turn/interrupt", { turnId: turn.nativeId });
+            const attemptedJoined = new Set<string>();
+            while (true) {
+              for (const joined of turn.liveJoined)
+                if (terminalNativeTurnIds.has(joined)) turn.liveJoined.delete(joined);
+              if (
+                runningNativeTurnId &&
+                runningNativeTurnId !== turn.nativeId &&
+                turn.joined.has(runningNativeTurnId) &&
+                !terminalNativeTurnIds.has(runningNativeTurnId)
+              )
+                turn.liveJoined.add(runningNativeTurnId);
+              const joinedToInterrupt = [...turn.liveJoined].filter(
+                (joined) => !attemptedJoined.has(joined),
+              );
+              if (joinedToInterrupt.length === 0) break;
+              for (const joined of joinedToInterrupt) {
+                if (!ownsActiveTurn(turn, epoch))
+                  return yield* protocolError("This Muse turn is no longer active");
+                attemptedJoined.add(joined);
+                const result = yield* request("turn/interrupt", { turnId: joined }).pipe(
+                  Effect.result,
+                );
+                if (result._tag === "Failure" && !isNativeTurnTargetRejection(result.failure))
+                  return yield* result.failure;
+              }
+            }
+            unqueued = unqueued || turn.unqueued;
+            if (!unqueued) {
+              if (!ownsActiveTurn(turn, epoch))
+                return yield* protocolError("This Muse turn is no longer active");
+              yield* request("turn/interrupt", { turnId: turn.nativeId });
+            }
             yield* Deferred.await(turn.done).pipe(
               Effect.timeout(options.requestTimeoutMs ?? 30_000),
               Effect.mapError((cause) => protocolError("Muse did not confirm interruption", cause)),
