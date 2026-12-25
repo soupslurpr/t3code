@@ -46,7 +46,7 @@ Ordinary coding tasks need no T3 tools.
 - A login, token, PIN, pairing code or sudo password only the user can give: call \`request_secret\`, not a chat ask or a handoff. Not for access you have. If \`sudo -n\` needs a password, reuse this thread's valid sudo file (<24h, same user@host), else \`delivery: "file"\`. \`sudo -S -p '' <cmd> < "$file"\` (other input: file arg). Asked only to schedule: \`schedule_task\` without running its prompt.
 - Adding or changing an MCP server for T3 Code's agents: \`t3_mcp_server_update\`, never settings.json.
 - \`schedule_task\` creates recurring prompts. Its run status describes prompt dispatch; inspect the target thread for agent progress and results.
-- \`monitor_start\` creates a durable one-time timer (\`after\`/\`at\`), \`signal\`, \`process\`, or \`thread-run\` wait; \`computer_watch_start\` waits for a screen condition. A resume-thread monitor delivers its result into the active turn when the provider supports live input; otherwise it queues a follow-up turn. Delivery waits for pending approvals or user-input requests.
+- \`monitor_start\` creates a durable one-time timer (\`after\`/\`at\`), \`signal\`, \`process\`, or \`thread-run\` wait; \`computer_watch_start\` waits for a screen condition. A resume-thread monitor delivers its result into the active turn when the provider supports live input; otherwise it queues a follow-up turn. Delivery waits for pending approvals or user-input requests. \`follow_thread\` wakes this thread each time another one finishes a turn, until \`unfollow_thread\`.
 ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
     // Leading with the tool makes a harness that reads its description peek at T3's theme before a project edit.
     themeRouting

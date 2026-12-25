@@ -24,6 +24,7 @@ import { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
 import { ThreadTokenUsageSnapshot } from "@t3tools/contracts/providerRuntime";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -49,6 +50,7 @@ import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadFollows from "../persistence/ThreadFollows.ts";
 import { markThreadMonitorsCancellationRequested } from "../persistence/ThreadMonitors.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
@@ -742,9 +744,21 @@ const layerBase: Layer.Layer<
       );
     };
 
+    // A turn must be stored even if its followers cannot be told, so a failure stays contained.
+    const followBookkeeping = Effect.catchCause((cause: Cause.Cause<SqlError.SqlError>) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.logWarning("Could not update threads that follow others", { cause }).pipe(
+            Effect.as(undefined),
+          ),
+    );
+
     const applyStoredEvents =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>) {
+        yield* sql
+          .withTransaction(ThreadFollows.recordEvents(sql, storedEvents))
+          .pipe(followBookkeeping);
         yield* projectionStore.applyStoredEvents(storedEvents);
         for (const stored of storedEvents) {
           if (
@@ -1425,6 +1439,23 @@ const layerBase: Layer.Layer<
               resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
               status: "rejected",
               error: "The monitor wake is no longer ready for delivery.",
+            };
+            yield* commandReceipts.upsert(receipt);
+            return { receipt, storedEvents: [], committed: false as const, cancelledEffectIds: [] };
+          }
+
+          if (
+            ThreadFollows.isNoticeCommand(input.commandId) &&
+            !(yield* ThreadFollows.acceptNotice(sql, input.threadId, input))
+          ) {
+            const receipt: CommandReceiptStore.CommandReceiptV2 = {
+              commandId: input.commandId,
+              threadId: input.threadId,
+              commandType: input.commandType,
+              acceptedAt: input.acceptedAt,
+              resultSequence: yield* eventStore.latestSequence({ threadId: input.threadId }),
+              status: "rejected",
+              error: "The thread moved on, or no longer waits for this notice.",
             };
             yield* commandReceipts.upsert(receipt);
             return { receipt, storedEvents: [], committed: false as const, cancelledEffectIds: [] };

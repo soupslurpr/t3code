@@ -19,6 +19,8 @@ import { AgentDesktopToolkit } from "../agentDesktop/tools.ts";
 import { ComputerToolkitHandlersLive } from "../computer/handlers.ts";
 import { computerResult } from "../computer/results.ts";
 import { ComputerToolkit } from "../computer/tools.ts";
+import * as FollowHandlers from "../follow/handlers.ts";
+import { FollowToolkit } from "../follow/tools.ts";
 import {
   MonitorImageToolkitHandlersLive,
   MonitorStandardToolkitHandlersLive,
@@ -116,6 +118,7 @@ export const makeForkTools = (helpers: ForkMcpRegistrationHelpers) => {
     layerComputerTools,
     helpers.toolkitRegistration(AgentDesktopToolkit, agentDesktopHandlers),
     layerMonitorToolkit,
+    helpers.toolkitRegistration(FollowToolkit, FollowHandlers.layer),
   );
 
   return { layerMonitorToolkit, layerForkTools };

@@ -20,6 +20,7 @@ export type T3McpToolSummaryAction =
   | "thread-read"
   | "thread-send"
   | "thread-wait"
+  | "thread-follow"
   | "thread-interrupt"
   | "workflow-stop"
   | "background-wait"
@@ -135,6 +136,7 @@ const MCP_SERVER_REMOVE = tool(
   "mcp-server-remove",
 );
 
+const FOLLOWED_THREADS = tool(["List", "Listing", "Listed", "followed threads"], "thread-follow");
 const PULL_REQUEST_SEARCH = tool(
   ["Search", "Searching", "Searched", "pull requests"],
   "search-repo-prs",
@@ -258,6 +260,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_read: tool(["Read", "Reading", "Read", "a T3 thread"], "thread-read"),
   t3_thread_send: tool(["Send", "Sending", "Sent", "to a T3 thread"], "thread-send"),
   t3_thread_wait: tool(["Wait", "Waiting", "Waited", "for a T3 thread"], "thread-wait"),
+  follow_thread: tool(["Follow", "Following", "Followed", "a thread"], "thread-follow"),
+  unfollow_thread: tool(["Unfollow", "Unfollowing", "Unfollowed", "a thread"], "thread-follow"),
   t3_workflow_stop: tool(
     ["Stop", "Stopping", "Requested a stop for", "a workflow"],
     "workflow-stop",
@@ -686,6 +690,13 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (
+    name === "follow_thread" &&
+    fields &&
+    (fields.threadId ?? asSummaryInput(fields.args)?.threadId) === undefined
+  ) {
+    return FOLLOWED_THREADS;
+  }
   if (
     name === "t3_thread_configure" &&
     fields &&

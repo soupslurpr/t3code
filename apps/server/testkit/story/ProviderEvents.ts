@@ -19,6 +19,7 @@ import type {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
+  OrchestrationV2UserInputQuestion,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -409,7 +410,12 @@ export const ProviderEvents = {
 
   userInputRequest: (
     threadId: ThreadId,
-    input: { readonly id: string; readonly responseMode?: "live" | "message" },
+    input: {
+      readonly id: string;
+      readonly responseMode?: "live" | "message";
+      /** An answer is only kept as a message when the question has text. */
+      readonly questions?: ReadonlyArray<OrchestrationV2UserInputQuestion>;
+    },
   ) =>
     builder(
       threadId,
@@ -417,8 +423,11 @@ export const ProviderEvents = {
       Effect.fn("Story.Provider.userInputRequest")(function* (turn) {
         const now = yield* DateTime.now;
         const requestId = RuntimeRequestId.make(input.id);
-        if (input.responseMode !== "message") {
-          const capability = { type: "live" as const, providerSessionId: turn.providerSessionId };
+        const capability =
+          input.responseMode === "message"
+            ? { type: "message" as const }
+            : { type: "live" as const, providerSessionId: turn.providerSessionId };
+        if (capability.type === "live" && input.questions === undefined) {
           return {
             events: [runtimeRequest(turn, requestId, "user_input", capability, now)],
             ingested: runtimeRequestIs(turn, requestId),
@@ -427,7 +436,7 @@ export const ProviderEvents = {
         const itemId = TurnItemId.make(`item:${input.id}`);
         return {
           events: [
-            runtimeRequest(turn, requestId, "user_input", { type: "message" }, now),
+            runtimeRequest(turn, requestId, "user_input", capability, now),
             {
               type: "turn_item.updated",
               driver: turn.driver,
@@ -445,8 +454,8 @@ export const ProviderEvents = {
                 status: "waiting",
                 title: null,
                 requestId,
-                questions: [],
-                responseMode: "message",
+                questions: input.questions ?? [],
+                ...(capability.type === "message" ? { responseMode: "message" as const } : {}),
                 startedAt: now,
                 completedAt: null,
                 updatedAt: now,

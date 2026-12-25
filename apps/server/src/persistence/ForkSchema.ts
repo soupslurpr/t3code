@@ -6,6 +6,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import { desktopAuthorizationActivitySql } from "./desktopAuthorizationActivity.ts";
 import { reconciledV2PreviewHistory } from "./reconcileV2PreviewMigration.ts";
+import { createThreadFollows } from "./threadFollowsSchema.ts";
 
 export const forkBaselineManifest = [
   [1, "ThreadMonitors"],
@@ -38,7 +39,14 @@ export interface ForkIncrementalMigration {
  * Post-F16 fork migrations applied incrementally, each in its own transaction,
  * after upstream migrations and the F1..F16 baseline are present.
  */
-export const forkIncrementalMigrations: ReadonlyArray<ForkIncrementalMigration> = [];
+export const forkIncrementalMigrations: ReadonlyArray<ForkIncrementalMigration> = [
+  {
+    id: 17,
+    name: "ThreadFollows",
+    objects: ["thread_follows", "idx_thread_follows_target", "thread_follow_finishes"],
+    up: createThreadFollows,
+  },
+];
 
 export const buildForkMigrationManifest = (
   incremental: ReadonlyArray<ForkIncrementalMigration> = forkIncrementalMigrations,

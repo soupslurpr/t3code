@@ -2808,6 +2808,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "thread-follow": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Managed followed threads ${{ count }} time`,
+                other: part`Managed followed threads ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to manage followed threads ${{ count }} time`,
+                other: part`Tried to manage followed threads ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "monitor": {
       const count = selected.length;
       label = done

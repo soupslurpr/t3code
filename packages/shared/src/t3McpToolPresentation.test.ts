@@ -54,4 +54,15 @@ describe("resolveT3McpSummaryAction", () => {
     );
     expect(resolveT3McpSummaryAction("delegate_task", { task: "x" })).toBe("delegate");
   });
+
+  it("tells listing followed threads from following one", () => {
+    const name = (input: unknown) => resolveT3McpToolPresentation("follow_thread", input);
+    const following = name({ threadId: "thread:worker" });
+    expect(name({})).not.toEqual(following);
+    expect(name({ toolName: "follow_thread", args: {} })).toEqual(name({}));
+    expect(name({ toolName: "follow_thread", args: { threadId: "thread:worker" } })).toEqual(
+      following,
+    );
+    expect(name(undefined)).toEqual(following);
+  });
 });

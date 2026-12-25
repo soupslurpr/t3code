@@ -1,5 +1,7 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
@@ -27,14 +29,20 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerEnvironment from "../../src/environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
+import * as CommandReceiptStore from "../../src/orchestration-v2/CommandReceiptStore.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
 import { planProjectCommand } from "../../src/orchestration-v2/ProjectCommands.ts";
 import * as ProviderAdapterRegistry from "../../src/orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../../src/orchestration-v2/ProviderRuntimeRecoveryService.ts";
+import * as ThreadManagementService from "../../src/orchestration-v2/ThreadManagementService.ts";
+import * as Scheduler from "../../src/scheduling/Scheduler.ts";
+import * as ServerSettings from "../../src/serverSettings.ts";
+import * as ThreadFollows from "../../src/threadFollow/ThreadFollows.ts";
 import * as ProviderReplayHarness from "../ProviderReplayHarness.ts";
 import * as Calls from "./Calls.ts";
 import { isRecord } from "./Match.ts";
@@ -109,6 +117,12 @@ const run = Effect.fn("Story.run")(function* (
       )
     : undefined;
 
+  const storySettings = {
+    ...settings,
+    providerInstances: Object.fromEntries(
+      adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
+    ),
+  };
   const layerDatabase = SqlitePersistence.layerMemory;
   const runtime = yield* Layer.build(
     Layer.merge(
@@ -124,12 +138,7 @@ const run = Effect.fn("Story.run")(function* (
           ...harnessOptions,
           databaseLayer: layerDatabase,
           runEffectWorker: false,
-          settings: {
-            ...settings,
-            providerInstances: Object.fromEntries(
-              adapters.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]),
-            ),
-          },
+          settings: storySettings,
         },
       ),
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
@@ -142,6 +151,55 @@ const run = Effect.fn("Story.run")(function* (
     ProviderRuntimeRecoveryService.ProviderRuntimeRecoveryService,
   );
   const sql = Context.get(runtime, SqlClient.SqlClient);
+  const threads = Context.get(
+    yield* Layer.build(
+      ThreadManagementService.layer.pipe(
+        Layer.provide(CommandReceiptStore.layer),
+        Layer.provide(ServerSettings.layerTest(storySettings)),
+      ),
+    ).pipe(Effect.provideContext(runtime), Effect.orDie),
+    ThreadManagementService.ThreadManagementService,
+  );
+  let beforeNotice: Effect.Effect<void, StepFailed> = Effect.void;
+  // The follow worker's own copy, so a story can act between its choice of a notice and the send.
+  const layerFollowThreads = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    ...threads,
+    dispatch: (command) =>
+      Effect.suspend(() => {
+        const before = beforeNotice;
+        beforeNotice = Effect.void;
+        return before.pipe(Effect.orDie);
+      }).pipe(Effect.andThen(threads.dispatch(command))),
+  });
+  let lookForNotices: Effect.Effect<void> = Effect.void;
+  const follows = Context.get(
+    yield* Layer.build(
+      ThreadFollows.layerWorker.pipe(
+        // The story takes the place of the scheduler, so it also tests when the worker looks again.
+        Layer.provide(
+          Layer.succeed(Scheduler.Scheduler, {
+            register: Effect.fnUntraced(function* <E, R>(
+              _name: string,
+              runDueWork: Effect.Effect<void, E, R>,
+            ) {
+              const context = yield* Effect.context<R>();
+              lookForNotices = runDueWork.pipe(Effect.provideContext(context), Effect.orDie);
+            }),
+          }),
+        ),
+        Layer.provideMerge(ThreadFollows.layer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(layerFollowThreads),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("env-story")),
+            getDescriptor: Effect.die("stories have no environment descriptor"),
+          }),
+        ),
+      ),
+    ).pipe(Effect.provideContext(runtime), Effect.orDie),
+    ThreadFollows.ThreadFollows,
+  );
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
 
   let losesReply: RegExp | undefined;
@@ -193,6 +251,7 @@ const run = Effect.fn("Story.run")(function* (
   let messageSeq = 0;
   const commandContext: CommandContext = {
     orchestrator,
+    resolve,
     defaultModel: defaultModel ?? {
       instanceId: ProviderInstanceId.make(providers[0]?.[0] ?? "codex"),
       model: "test-model",
@@ -518,6 +577,46 @@ const run = Effect.fn("Story.run")(function* (
           yield* sql`DROP TABLE story_disk`.pipe(Effect.orDie);
         }
         return;
+      }
+      case "ForceStop": {
+        yield* threads.forceStopThread({ threadId: resolve(step.threadId) }).pipe(Effect.orDie);
+        return yield* settle;
+      }
+      case "Follow": {
+        const outcome = yield* follows
+          .follow({ follower: resolve(step.follower), target: resolve(step.target) })
+          .pipe(Effect.orDie);
+        if (outcome !== step.expected) {
+          return yield* new StepFailed({
+            message: "unexpected follow result",
+            expected: step.expected,
+            actual: outcome,
+          });
+        }
+        return;
+      }
+      case "Unfollow": {
+        yield* follows
+          .unfollow({
+            follower: resolve(step.follower),
+            ...(step.target === undefined ? {} : { target: resolve(step.target) }),
+          })
+          .pipe(Effect.orDie);
+        return;
+      }
+      case "Following": {
+        const followed = yield* follows.list(resolve(step.follower)).pipe(Effect.orDie);
+        const actual = followed.map(({ threadId }) => threadId).join(", ");
+        const expected = step.expected.map(resolve).join(", ");
+        if (actual !== expected) {
+          return yield* new StepFailed({ message: "followed threads mismatch", expected, actual });
+        }
+        return;
+      }
+      case "DeliverFollowNotices": {
+        if (step.meanwhile !== undefined) beforeNotice = execute(step.meanwhile, index);
+        yield* lookForNotices;
+        return yield* settle;
       }
       case "Advance": {
         yield* TestClock.adjust(step.by);

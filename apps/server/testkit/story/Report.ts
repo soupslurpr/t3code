@@ -64,6 +64,16 @@ export const describeStep = (step: Step): string => {
       return String(step.commandId);
     case "ResumeQueuedRuns":
       return "resumeQueuedRuns";
+    case "ForceStop":
+      return `force stop ${step.threadId}`;
+    case "Follow":
+      return `${step.follower} follows ${step.target}: ${step.expected}`;
+    case "Unfollow":
+      return `${step.follower} unfollows ${step.target ?? "every thread"}`;
+    case "Following":
+      return `${step.follower} follows [${step.expected.join(", ")}]`;
+    case "DeliverFollowNotices":
+      return `deliverFollowNotices${step.meanwhile === undefined ? "" : `, and just before it sends one: ${describeStep(step.meanwhile)}`}`;
     case "Advance":
       return `+${typeof step.by === "string" ? step.by : String(step.by)}`;
     case "Reconcile":

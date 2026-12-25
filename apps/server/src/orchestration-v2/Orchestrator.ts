@@ -1984,9 +1984,9 @@ function askingScheduledSession(
 }
 
 /**
- * Wakes and fresh starts act on the active session; a message continues the conversation. A
- * delegated task's completion goes back to the session its dispatching run ran on, and a resumed
- * run stays on its own.
+ * Wakes and fresh starts act on the active session; a message, or a notice about followed threads,
+ * continues the conversation. A delegated task's completion goes back to the session its
+ * dispatching run ran on, and a resumed run stays on its own.
  */
 function dispatchProviderThread(
   projection: Pick<
@@ -2000,7 +2000,10 @@ function dispatchProviderThread(
     Pick<OrchestrationV2Run, "manualContinuationOfRunId" | "usageLimitContinuationOfRunId">,
   freshContext: boolean,
 ): OrchestrationV2ProviderThread | undefined {
-  if (freshContext || message.notification !== undefined) {
+  if (
+    freshContext ||
+    (message.notification !== undefined && message.notification.follow === undefined)
+  ) {
     return projection.providerThreads.find(
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     );

@@ -2519,6 +2519,57 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Follow\nFollowing\nFollowed\na thread",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Following a thread",
+            completed: "Followed a thread",
+            failed: "Failed to follow a thread",
+            declined: "Declined to follow a thread",
+            stopped: "Stopped following a thread",
+            other: "Following a thread",
+          },
+        )}`,
+    },
+  ],
+  [
+    "List\nListing\nListed\nfollowed threads",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Listing followed threads",
+            completed: "Listed followed threads",
+            failed: "Failed to list followed threads",
+            declined: "Declined to list followed threads",
+            stopped: "Stopped listing followed threads",
+            other: "Listing followed threads",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Unfollow\nUnfollowing\nUnfollowed\na thread",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Unfollowing a thread",
+            completed: "Unfollowed a thread",
+            failed: "Failed to unfollow a thread",
+            declined: "Declined to unfollow a thread",
+            stopped: "Stopped unfollowing a thread",
+            other: "Unfollowing a thread",
+          },
+        )}`,
+    },
+  ],
+  [
     "Start\nStarting\nStarted\na monitor",
     {
       detail: ({ status }: { status: string }) =>

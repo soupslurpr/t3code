@@ -11,6 +11,7 @@ import type * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 
 import type * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
+import type { FollowOutcome } from "../../src/persistence/ThreadFollows.ts";
 import type { CallMatcher, CallOutcome, Calls } from "./Calls.ts";
 import { summarize } from "./Match.ts";
 import { type ProviderEventBuilder, ProviderEvents } from "./ProviderEvents.ts";
@@ -74,6 +75,24 @@ export type Step =
   | { readonly _tag: "LoseReply"; readonly commandId: RegExp }
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "FailWrites"; readonly failing: boolean }
+  | {
+      readonly _tag: "Follow";
+      readonly follower: ThreadId;
+      readonly target: ThreadId;
+      readonly expected: FollowOutcome;
+    }
+  | {
+      readonly _tag: "Unfollow";
+      readonly follower: ThreadId;
+      readonly target?: ThreadId;
+    }
+  | {
+      readonly _tag: "Following";
+      readonly follower: ThreadId;
+      readonly expected: ReadonlyArray<ThreadId>;
+    }
+  | { readonly _tag: "DeliverFollowNotices"; readonly meanwhile?: Step }
+  | { readonly _tag: "ForceStop"; readonly threadId: ThreadId }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
   | {
       readonly _tag: "Reconcile";
@@ -189,6 +208,38 @@ export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 
 /** While `failing`, every event write fails with SQLITE_FULL. */
 export const failWrites = (failing: boolean): Step => ({ _tag: "FailWrites", failing });
+
+/** The user force-stops the thread to free its memory. */
+export const forceStop = (threadId: ThreadId): Step => ({ _tag: "ForceStop", threadId });
+
+/** `follower`'s agent calls follow_thread on `target`. */
+export const follow = (
+  follower: ThreadId,
+  target: ThreadId,
+  expected: FollowOutcome = "following",
+): Step => ({ _tag: "Follow", follower, target, expected });
+
+/** Without `target`, unfollows every thread. */
+export const unfollow = (follower: ThreadId, target?: ThreadId): Step => ({
+  _tag: "Unfollow",
+  follower,
+  ...(target === undefined ? {} : { target }),
+});
+
+export const following = (follower: ThreadId, expected: ReadonlyArray<ThreadId>): Step => ({
+  _tag: "Following",
+  follower,
+  expected,
+});
+
+/**
+ * One pass of the follow worker, which stories run by hand instead of on its scheduler.
+ * `meanwhile` happens after it chose the first notice to send, before it sends that one.
+ */
+export const deliverFollowNotices = (meanwhile?: Step): Step => ({
+  _tag: "DeliverFollowNotices",
+  ...(meanwhile === undefined ? {} : { meanwhile }),
+});
 
 export const advance = (by: Duration.Input): Step => ({ _tag: "Advance", by });
 

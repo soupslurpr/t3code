@@ -1796,6 +1796,17 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
 );
 export type OrchestrationV2NotificationSource = typeof OrchestrationV2NotificationSource.Type;
 
+/** What a notice about followed threads tells, and what led to it. */
+export const OrchestrationV2FollowNotice = Schema.Struct({
+  /** The latest finished run it tells of each thread. */
+  runIds: Schema.Array(RunId),
+  /** The turns behind the ones it tells of that its thread hasn't heard of before. */
+  origins: Schema.Array(Schema.Struct({ runId: RunId, asked: Schema.Boolean })),
+  /** Notices in a row, this one included, without news of anything somebody newly asked for. */
+  rounds: NonNegativeInt,
+});
+export type OrchestrationV2FollowNotice = typeof OrchestrationV2FollowNotice.Type;
+
 export const OrchestrationV2Notification = Schema.Struct({
   systemEvent: Schema.optional(OrchestrationSystemEvent),
   source: OrchestrationV2NotificationSource,
@@ -1805,6 +1816,7 @@ export const OrchestrationV2Notification = Schema.Struct({
   detail: Schema.optional(Schema.String),
   /** The threads it is about, when `source` does not name one child thread here. */
   threads: Schema.optional(Schema.Array(OrchestrationV2ThreadReference)),
+  follow: Schema.optional(OrchestrationV2FollowNotice),
 });
 export type OrchestrationV2Notification = typeof OrchestrationV2Notification.Type;
 

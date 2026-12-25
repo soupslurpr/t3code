@@ -4,6 +4,7 @@ import {
   type ProjectId,
   type RunId,
   type ScheduledTaskId,
+  EnvironmentId,
   IsoDateTime,
   RuntimeRequestId,
   ThreadId,
@@ -12,6 +13,7 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2Command,
+  OrchestrationV2IdleCompaction,
   OrchestrationV2LinkedSender,
   OrchestrationV2Notification,
   OrchestrationV2RemoteTaskChild,
@@ -38,6 +40,8 @@ export interface CommandContext {
   readonly orchestrator: Orchestrator.OrchestratorV2["Service"];
   readonly defaultModel: ModelSelection;
   readonly defaultProjectId: ProjectId;
+  /** The real id of a story alias. */
+  readonly resolve: (threadId: ThreadId) => ThreadId;
   readonly nextCommandId: (prefix: string) => CommandId;
   readonly nextMessageId: (prefix: string) => MessageId;
 }
@@ -112,7 +116,7 @@ const delegatedTask = (
 interface SendOptions {
   readonly attachments?: ReadonlyArray<ChatAttachment>;
   readonly modelSelection?: ModelSelection;
-  readonly createdBy?: "user" | "agent";
+  readonly createdBy?: "user" | "agent" | "system";
   readonly creationSource?: "web" | "mcp" | "provider" | "server";
   readonly senderThreadId?: ThreadId;
   readonly linkedSender?: OrchestrationV2LinkedSender;
@@ -121,6 +125,7 @@ interface SendOptions {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
   readonly explicitQueue?: true;
+  readonly idleCompaction?: OrchestrationV2IdleCompaction;
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
 }
 
@@ -142,13 +147,16 @@ const dispatchMessage = (
   text,
   attachments: [...(options.attachments ?? [])],
   ...(options.modelSelection === undefined ? {} : { modelSelection: options.modelSelection }),
-  ...(options.senderThreadId === undefined ? {} : { senderThreadId: options.senderThreadId }),
+  ...(options.senderThreadId === undefined
+    ? {}
+    : { senderThreadId: ctx.resolve(options.senderThreadId) }),
   ...(options.linkedSender === undefined ? {} : { linkedSender: options.linkedSender }),
   ...(options.deliveryIntent === undefined ? {} : { deliveryIntent: options.deliveryIntent }),
   ...(options.freshContext === undefined ? {} : { freshContext: options.freshContext }),
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }),
   ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
@@ -273,6 +281,48 @@ export const Thread = {
         { type: "restart_active", targetRunId: runId },
         options,
       );
+    }),
+  }),
+
+  /** The turn waits until its worktree is set up. */
+  sendInNewWorktree: (threadId: ThreadId, text: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `send ${quote(text)} (new worktree)`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed(
+        dispatchMessage(
+          ctx,
+          tid,
+          "send-in-new-worktree",
+          text,
+          { type: "defer_start", workspaceStrategy: { type: "worktree", baseRef: "main" } },
+          {},
+        ),
+      ),
+  }),
+
+  failWorktreeSetup: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "prepared-run.fail",
+    threadId,
+    build: Effect.fn("Story.Thread.failWorktreeSetup")(function* (ctx, tid) {
+      const runId = yield* orFail(
+        activeRunId(yield* projectionOf(ctx.orchestrator, tid)),
+        "no run to fail",
+      );
+      return {
+        type: "prepared-run.fail",
+        commandId: ctx.nextCommandId("fail-worktree-setup"),
+        threadId: tid,
+        runId,
+        failure: {
+          class: "unknown",
+          message: "Could not create the worktree.",
+          code: null,
+          retryable: null,
+        },
+      };
     }),
   }),
 
@@ -629,6 +679,8 @@ export const Thread = {
       readonly decision?: ProviderApprovalDecision;
       readonly answers?: ProviderUserInputAnswers;
       readonly feedback?: string;
+      readonly createdBy?: SendOptions["createdBy"];
+      readonly creationSource?: SendOptions["creationSource"];
     },
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -641,6 +693,19 @@ export const Thread = {
         threadId: tid,
         requestId: RuntimeRequestId.make(requestId),
         ...input,
+      }),
+  }),
+
+  dismissQuestion: (threadId: ThreadId, requestId: string): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.user-input.dismiss (${requestId})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.user-input.dismiss",
+        commandId: ctx.nextCommandId("dismiss-question"),
+        threadId: tid,
+        requestId: RuntimeRequestId.make(requestId),
       }),
   }),
 
@@ -769,6 +834,27 @@ export const Thread = {
       }),
   }),
 
+  /** The thread now lives in another environment. */
+  moveAway: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.handoff.update (departed)",
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.handoff.update",
+        commandId: ctx.nextCommandId("move-away"),
+        threadId: tid,
+        expected: null,
+        handoff: {
+          state: "departed",
+          handoffId: "handoff:moved",
+          environmentId: EnvironmentId.make("environment:box"),
+          label: "Box",
+          threadId: ThreadId.make("thread:on-the-box"),
+        },
+      }),
+  }),
+
   delete: (
     threadId: ThreadId,
     options: { readonly onlyIfUnused?: boolean } = {},
@@ -846,6 +932,24 @@ export const Thread = {
         scopeId: checkpoint.scopeId,
         checkpointId: checkpoint.id,
         ...(options.restoreFiles === undefined ? {} : { restoreFiles: options.restoreFiles }),
+      };
+    }),
+  }),
+
+  /** The user picks "resume when the limit resets". */
+  resumeAfterLimit: (threadId: ThreadId): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: "thread.metadata.update (resume after limit)",
+    threadId,
+    build: Effect.fn("Story.Thread.resumeAfterLimit")(function* (ctx, tid) {
+      const shell = yield* ctx.orchestrator.getThreadShell(tid).pipe(Effect.orDie);
+      const runId = yield* orFail(shell?.latestRunId ?? undefined, "no run hit a limit");
+      const resetAt = yield* orFail(shell?.usageLimitResetAt ?? undefined, "no limit reset");
+      return {
+        type: "thread.metadata.update",
+        commandId: ctx.nextCommandId("resume-after-limit"),
+        threadId: tid,
+        limitRecovery: { runId, resetAt, autoResume: true },
       };
     }),
   }),

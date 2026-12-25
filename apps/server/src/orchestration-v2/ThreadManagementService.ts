@@ -2202,6 +2202,19 @@ const make = Effect.gen(function* () {
                 );
           // Shared scopes are never tracked per thread, so this only kills the thread's own agent.
           const killed = yield* agentScope.kill(input.threadId);
+          // Follows stay quiet after this, also when it leaves no turn to settle.
+          const now = yield* DateTime.now;
+          yield* receipts.insertIfAbsent({
+            commandId: CommandId.make(
+              `server:force-stop-request:${input.threadId}:${DateTime.toEpochMillis(now)}`,
+            ),
+            threadId: input.threadId,
+            commandType: "thread.force-stop",
+            acceptedAt: now,
+            resultSequence: yield* orchestrator.getThreadEventSequence(input.threadId),
+            status: "accepted",
+            error: null,
+          });
           return { providerThreads: records.providerThreads, providerTurn, target, killed };
         }),
       );

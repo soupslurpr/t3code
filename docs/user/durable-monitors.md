@@ -23,6 +23,26 @@ A native thread wait uses the app's run events. Ask the agent to wait for an
 exact run or the next run. The result says whether that run completed, failed,
 or stopped; completion does not establish broader task success.
 
+To hear about every turn instead, ask the agent to follow the thread. Its own
+thread then wakes each time that one finishes a turn, until you tell it to
+unfollow. A busy thread hears once it is idle, after any messages you queued.
+Turns that finish in the meantime arrive as one message. A thread whose last
+turn you can still resume, because it hit the usage limit or ended before the
+agent got your message, hears once it has gone on. One that settled on its own
+reopens when it hears something.
+
+After you press **Stop** or **Force stop**, or settle or archive a thread
+yourself, nothing it follows wakes it or its delegated tasks. Once you resume
+it, or you or an agent sends it a message, it follows them again and hears what
+finished in the meantime. An archived thread stops following for good, but its
+delegated tasks go on once you restore it.
+
+Threads can follow each other without waking each other in a loop: each one
+passes a finished turn on once. When a thread hears ten times in a row about
+work that nobody newly asked for, such as background work that reports back, the
+next messages slow down to one every 15 minutes. New requests still come through
+right away, and a message from you or an agent brings it back to full speed.
+
 Waits survive a T3 server restart. T3 Code does not run timers in a hosted
 service while the environment is offline; an overdue wait is reconciled the
 next time that server starts. Deleting a thread cancels its outstanding waits.

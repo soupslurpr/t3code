@@ -105,6 +105,7 @@
     "./speech": "./src/speech.ts",
     "./t3ProjectFile": "./src/t3ProjectFile.ts",
     "./terminal": "./src/terminal.ts",
+    "./threadFollow": "./src/threadFollow.ts",
     "./threadMetadataMcp": "./src/threadMetadataMcp.ts",
     "./threadMonitor": "./src/threadMonitor.ts",
     "./threadMonitorComputer": "./src/threadMonitorComputer.ts",
