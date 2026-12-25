@@ -10,6 +10,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
+import { type ForkIncrementalMigration, forkBaselineManifest } from "./ForkSchema.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -239,4 +240,195 @@ it.effect(
       Effect.scoped,
       Effect.provide(DatabaseMaintenance.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     ),
+);
+
+const sampleIncrementalMigrations: ReadonlyArray<ForkIncrementalMigration> = [
+  {
+    id: 17,
+    name: "SampleFollows",
+    objects: ["sample_follows", "idx_sample_follows_target"],
+    up: Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE sample_follows (follower_id TEXT NOT NULL, target_id TEXT NOT NULL, PRIMARY KEY (follower_id, target_id))`;
+      yield* sql`CREATE INDEX idx_sample_follows_target ON sample_follows(target_id)`;
+    }),
+  },
+  {
+    id: 18,
+    name: "SampleAliases",
+    objects: ["sample_aliases", "idx_sample_aliases_target"],
+    up: Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE sample_aliases (alias TEXT PRIMARY KEY, thread_id TEXT NOT NULL)`;
+      yield* sql`CREATE UNIQUE INDEX idx_sample_aliases_target ON sample_aliases(thread_id)`;
+    }),
+  },
+];
+
+it.effect(
+  "upgrades a released F16 database incrementally through F17 and F18 preserving rows",
+  () =>
+    Effect.gen(function* () {
+      yield* releasedFork;
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO thread_monitors (monitor_id,thread_id,label,condition_type,condition_json,continuation_mode,status,created_at,updated_at)
+      VALUES ('watch-1','thread-1','Keep','signal',NULL,'record-only','active','t0','t0')`;
+
+      const executed = yield* runMigrations({ forkMigrations: sampleIncrementalMigrations });
+      assert.deepStrictEqual(executed, [
+        [17, "SampleFollows"],
+        [18, "SampleAliases"],
+      ]);
+
+      const { fork } = yield* ledgers;
+      assert.deepStrictEqual(
+        fork.map((row) => [row.migration_id, row.name] as const),
+        [...forkBaselineManifest, [17, "SampleFollows"] as const, [18, "SampleAliases"] as const],
+      );
+      assert.deepStrictEqual(yield* sql`SELECT monitor_id, status FROM thread_monitors`, [
+        { monitor_id: "watch-1", status: "active" },
+      ]);
+
+      yield* sql`INSERT INTO sample_follows (follower_id, target_id) VALUES ('a', 'b')`;
+      yield* sql`INSERT INTO sample_aliases (alias, thread_id) VALUES ('short', 'thread-1')`;
+
+      // Re-running is a read-only no-op once current.
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(
+        yield* runMigrations({ forkMigrations: sampleIncrementalMigrations }),
+        [],
+      );
+    }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect("bootstraps a fresh database through F1..F16 and all incremental fork migrations", () =>
+  Effect.gen(function* () {
+    const executed = yield* runMigrations({ forkMigrations: sampleIncrementalMigrations });
+    assert.deepStrictEqual(executed.slice(-18), [
+      ...forkBaselineManifest,
+      [17, "SampleFollows"],
+      [18, "SampleAliases"],
+    ]);
+    const { fork } = yield* ledgers;
+    assert.lengthOf(fork, 18);
+  }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect("commits F17 before a failing F18 rolls back and resumes cleanly at F18", () =>
+  Effect.gen(function* () {
+    yield* releasedFork;
+    const sql = yield* SqlClient.SqlClient;
+    let shouldFail = true;
+    const migrations: ReadonlyArray<ForkIncrementalMigration> = [
+      sampleIncrementalMigrations[0]!,
+      {
+        id: 18,
+        name: "SampleAliases",
+        objects: ["sample_aliases"],
+        up: Effect.gen(function* () {
+          yield* sql`CREATE TABLE sample_aliases (alias TEXT PRIMARY KEY, thread_id TEXT NOT NULL)`;
+          if (shouldFail) {
+            yield* sql.unsafe("SELECT * FROM nonexistent_table_forces_rollback");
+          }
+        }),
+      },
+    ];
+
+    const firstExit = yield* Effect.exit(runMigrations({ forkMigrations: migrations }));
+    assert.isTrue(Exit.isFailure(firstExit));
+    // F17 committed cleanly, F18 rolled back cleanly (table + ledger row absent).
+    assert.deepStrictEqual(
+      (yield* ledgers).fork.map((row) => [row.migration_id, row.name] as const),
+      [...forkBaselineManifest, [17, "SampleFollows"] as const],
+    );
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM sqlite_schema WHERE name IN ('sample_follows', 'sample_aliases') ORDER BY name`,
+      [{ name: "sample_follows" }],
+    );
+
+    shouldFail = false;
+    const second = yield* runMigrations({ forkMigrations: migrations });
+    assert.deepStrictEqual(second, [[18, "SampleAliases"]]);
+    assert.lengthOf((yield* ledgers).fork, 18);
+  }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect.each([
+  [
+    "future fork migration unknown to this build",
+    "INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (19, 'FutureForkFeature')",
+    "19_FutureForkFeature",
+  ],
+  [
+    "wrong name at incremental slot 17",
+    "INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (17, 'WrongName')",
+    "17_WrongName",
+  ],
+  [
+    "gap skipping slot 17 directly to 18",
+    "INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (18, 'SampleAliases')",
+    "18_SampleAliases",
+  ],
+  [
+    "orphan table for unapplied incremental migration",
+    "CREATE TABLE sample_follows (follower_id TEXT)",
+    "sample_follows",
+  ],
+  [
+    "recorded incremental migration missing its declared table",
+    "INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (17, 'SampleFollows')",
+    "sample_follows",
+  ],
+] as const)("refuses invalid incremental fork history: %s", ([_label, change, diagnostic]) =>
+  Effect.gen(function* () {
+    yield* releasedFork;
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.unsafe(change);
+    const exit = yield* Effect.exit(runMigrations({ forkMigrations: sampleIncrementalMigrations }));
+    assert.isTrue(Exit.isFailure(exit));
+    assert.include(String(exit), diagnostic);
+  }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect("rolls back if an incremental fork migration omits a declared schema object", () =>
+  Effect.gen(function* () {
+    yield* releasedFork;
+    const migrations: ReadonlyArray<ForkIncrementalMigration> = [
+      {
+        id: 17,
+        name: "IncompleteFollows",
+        objects: ["sample_follows", "idx_missing_index"],
+        up: Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+        }),
+      },
+    ];
+
+    const exit = yield* Effect.exit(runMigrations({ forkMigrations: migrations }));
+    assert.isTrue(Exit.isFailure(exit));
+    assert.include(String(exit), "did not create idx_missing_index");
+    assert.lengthOf((yield* ledgers).fork, 16);
+    const sql = yield* SqlClient.SqlClient;
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM sqlite_schema WHERE name = 'sample_follows'`,
+      [],
+    );
+  }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect("refuses non-consecutive incremental fork migration definitions", () =>
+  Effect.gen(function* () {
+    yield* releasedFork;
+    const migrations: ReadonlyArray<ForkIncrementalMigration> = [
+      {
+        id: 18,
+        name: "Skipped17",
+        up: Effect.void,
+      },
+    ];
+    const exit = yield* Effect.exit(runMigrations({ forkMigrations: migrations }));
+    assert.isTrue(Exit.isFailure(exit));
+    assert.include(String(exit), "expected id 17");
+  }).pipe(Effect.provide([memory, NodeServices.layer])),
 );

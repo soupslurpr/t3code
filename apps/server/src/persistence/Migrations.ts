@@ -14,7 +14,13 @@ import {
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
   formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
-import { bootstrapForkSchema, inspectForkSchema } from "./ForkSchema.ts";
+import {
+  applyForkMigration,
+  bootstrapForkSchema,
+  type ForkIncrementalMigration,
+  forkIncrementalMigrations,
+  inspectForkSchema,
+} from "./ForkSchema.ts";
 import {
   reconciledV2PreviewHistory,
   reconcileV2PreviewMigration,
@@ -652,8 +658,10 @@ export function checkMigrationHistory(
   return { history, latest, preview: history !== recorded };
 }
 
-export const checkMigrations = Effect.fn("checkMigrations")(function* () {
-  return yield* inspectForkSchema(migrationManifest);
+export const checkMigrations = Effect.fn("checkMigrations")(function* (
+  forkMigrations: ReadonlyArray<ForkIncrementalMigration> = forkIncrementalMigrations,
+) {
+  return yield* inspectForkSchema(migrationManifest, forkMigrations);
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -683,19 +691,22 @@ const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
+  readonly forkMigrations?: ReadonlyArray<ForkIncrementalMigration> | undefined;
 }
 
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
+  forkMigrations = forkIncrementalMigrations,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const state = yield* inspectForkSchema(migrationManifest);
+  const state = yield* inspectForkSchema(migrationManifest, forkMigrations);
   const includeFork = toMigrationInclusive === undefined;
+  const pendingFork = includeFork ? state.pendingForkMigrations : [];
   // The desktop waits past its readiness budget until the finished line follows this one.
   const hasPending =
     state.preview ||
     state.upstream.length < (toMigrationInclusive ?? migrationEntries.length) ||
-    (includeFork && !state.installed);
+    (includeFork && (!state.installed || pendingFork.length > 0));
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
@@ -711,7 +722,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
   const needsForkBootstrap = includeFork && !state.installed;
-  const totalSteps = pending.length + (needsForkBootstrap ? 1 : 0);
+  const totalSteps = pending.length + (needsForkBootstrap ? 1 : 0) + pendingFork.length;
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
@@ -721,9 +732,11 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
       pending.some(([id]) => id === 139 || id === 149 || id === 153 || id === 185)
         ? yield* migrationPrefetch()
         : undefined;
+    let currentStep = 0;
     for (const [index, [id, name]] of pending.entries()) {
+      currentStep += 1;
       const step = {
-        current: index + 1,
+        current: currentStep,
         total: totalSteps,
         ...(LONG_MIGRATION_IDS.has(id) || (index === 0 && prefetch) ? { long: true } : {}),
       };
@@ -734,7 +747,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
         yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
-            progress: `${index + 1} of ${totalSteps}`,
+            progress: `${currentStep} of ${totalSteps}`,
           }),
         );
       }
@@ -742,7 +755,8 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
       executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
     }
     if (needsForkBootstrap) {
-      const step = { current: totalSteps, total: totalSteps };
+      currentStep += 1;
+      const step = { current: currentStep, total: totalSteps };
       if (Option.isSome(progress)) {
         yield* Ref.set(progress.value.current, step);
       }
@@ -750,11 +764,29 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
         yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: "fork_bootstrap",
-            progress: `${totalSteps} of ${totalSteps}`,
+            progress: `${currentStep} of ${totalSteps}`,
           }),
         );
       }
-      executedMigrations.push(...(yield* bootstrapForkSchema(migrationManifest)));
+      executedMigrations.push(...(yield* bootstrapForkSchema(migrationManifest, forkMigrations)));
+    }
+    for (const migration of pendingFork) {
+      currentStep += 1;
+      const step = { current: currentStep, total: totalSteps };
+      if (Option.isSome(progress)) {
+        yield* Ref.set(progress.value.current, step);
+      }
+      if (latestRecordedId > 0) {
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
+          Effect.annotateLogs({
+            migration: `fork_${migration.id}_${migration.name}`,
+            progress: `${currentStep} of ${totalSteps}`,
+          }),
+        );
+      }
+      executedMigrations.push(
+        ...(yield* applyForkMigration(migrationManifest, migration, forkMigrations)),
+      );
     }
   }).pipe(
     Effect.scoped,

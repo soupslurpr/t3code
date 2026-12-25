@@ -105,7 +105,10 @@ const makeLayerSetup = <E, R>(
       yield* sql`PRAGMA busy_timeout = 5000;`;
       const state = yield* inspectForkSchema(migrationManifest);
       const needsMigration =
-        state.preview || state.upstream.length < migrationManifest.length || !state.installed;
+        state.preview ||
+        state.upstream.length < migrationManifest.length ||
+        !state.installed ||
+        state.pendingForkMigrations.length > 0;
       yield* sql`PRAGMA foreign_keys = ON;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.

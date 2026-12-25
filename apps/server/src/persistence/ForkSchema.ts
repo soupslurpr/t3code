@@ -2,11 +2,12 @@ import * as CliError from "effect/cli/CliError";
 import * as Effect from "effect/Effect";
 import * as Migrator from "effect/sql/Migrator";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 
 import { desktopAuthorizationActivitySql } from "./desktopAuthorizationActivity.ts";
 import { reconciledV2PreviewHistory } from "./reconcileV2PreviewMigration.ts";
 
-export const forkMigrationManifest = [
+export const forkBaselineManifest = [
   [1, "ThreadMonitors"],
   [2, "ThreadMonitorDelivery"],
   [3, "ComputerThreadMonitors"],
@@ -24,6 +25,30 @@ export const forkMigrationManifest = [
   [15, "DesktopAuthorizationActivity"],
   [16, "ProcessMonitors"],
 ] as const;
+
+export interface ForkIncrementalMigration {
+  readonly id: number;
+  readonly name: string;
+  /** Table and index names created by this migration, checked strictly during preflight. */
+  readonly objects?: ReadonlyArray<string>;
+  readonly up: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient>;
+}
+
+/**
+ * Post-F16 fork migrations applied incrementally, each in its own transaction,
+ * after upstream migrations and the F1..F16 baseline are present.
+ */
+export const forkIncrementalMigrations: ReadonlyArray<ForkIncrementalMigration> = [];
+
+export const buildForkMigrationManifest = (
+  incremental: ReadonlyArray<ForkIncrementalMigration> = forkIncrementalMigrations,
+): ReadonlyArray<readonly [number, string]> => [
+  ...forkBaselineManifest,
+  ...incremental.map((entry) => [entry.id, entry.name] as const),
+];
+
+export const forkMigrationManifest: ReadonlyArray<readonly [number, string]> =
+  buildForkMigrationManifest();
 
 const tables = {
   effect_sql_fork_migrations: `migration_id INTEGER PRIMARY KEY NOT NULL,
@@ -89,7 +114,7 @@ const catalog = new Map([
   ),
 ]);
 const retired = ["preview_sessions", "tool_runs"];
-const catalogNames = [...catalog.keys(), ...retired, "effect_sql_migrations"];
+const baselineCatalogNames = [...catalog.keys(), ...retired, "effect_sql_migrations"];
 
 // SQLite quotes a renamed table. Keep string literals (including JSON paths) byte-exact.
 const normalize = (ddl: string) =>
@@ -110,17 +135,30 @@ const invalid = (message: string) =>
   new ForkSchemaError({ kind: "BadState", message: `Cannot adopt migration history: ${message}.` });
 type Manifest = ReadonlyArray<readonly [number, string]>;
 type Identity = { readonly id: number; readonly name: string };
+
+function validateIncrementalDefinitions(
+  incremental: ReadonlyArray<ForkIncrementalMigration>,
+): ForkSchemaError | undefined {
+  let expectedId = forkBaselineManifest.length + 1;
+  for (const entry of incremental) {
+    if (entry.id !== expectedId || !entry.name.trim()) {
+      return invalid(
+        `invalid incremental fork migration manifest entry ${entry.id}_${entry.name} (expected id ${expectedId})`,
+      );
+    }
+    expectedId++;
+  }
+  return undefined;
+}
+
 function divergence(
   table: string,
   rows: ReadonlyArray<Identity>,
   manifest: Manifest,
-  complete: boolean,
+  minLength: number,
 ) {
-  for (
-    let index = 0;
-    index < (complete ? Math.max(rows.length, manifest.length) : rows.length);
-    index++
-  ) {
+  const limit = Math.max(rows.length, minLength);
+  for (let index = 0; index < limit; index++) {
     const row = rows[index];
     const expected = manifest[index];
     if (!expected || row?.id !== expected[0] || row.name !== expected[1]) {
@@ -131,13 +169,23 @@ function divergence(
   }
 }
 
-export const inspectForkSchema = Effect.fn("inspectForkSchema")(function* (manifest: Manifest) {
+export const inspectForkSchema = Effect.fn("inspectForkSchema")(function* (
+  manifest: Manifest,
+  incremental: ReadonlyArray<ForkIncrementalMigration> = forkIncrementalMigrations,
+) {
+  const definitionError = validateIncrementalDefinitions(incremental);
+  if (definitionError) return yield* definitionError;
+
   const sql = yield* SqlClient.SqlClient;
+  const declaredIncrementalObjects = incremental.flatMap((entry) => entry.objects ?? []);
+  const lookupNames = [...new Set([...baselineCatalogNames, ...declaredIncrementalObjects])];
+  const tableLookupNames = [...new Set([...Object.keys(tables), ...declaredIncrementalObjects])];
   const objects = yield* sql<{ name: string; sql: string }>`
     SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND
-      (name COLLATE NOCASE IN ${sql.in(catalogNames)} OR tbl_name COLLATE NOCASE IN ${sql.in(Object.keys(tables))})
+      (name COLLATE NOCASE IN ${sql.in(lookupNames)} OR tbl_name COLLATE NOCASE IN ${sql.in(tableLookupNames)})
     ORDER BY name`;
   const existing = new Map(objects.map((row) => [row.name, row.sql]));
+  const existingLower = new Map(objects.map((row) => [row.name.toLowerCase(), row.name]));
   const upstream = existing.has("effect_sql_migrations")
     ? yield* sql<Identity>`SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id`
     : [];
@@ -149,7 +197,7 @@ export const inspectForkSchema = Effect.fn("inspectForkSchema")(function* (manif
         .map((row) => `${row.id}_${row.name}`)
         .join(", ")}`,
     );
-  const upstreamError = divergence("effect_sql_migrations", reconciled, manifest, false);
+  const upstreamError = divergence("effect_sql_migrations", reconciled, manifest, 0);
   if (upstreamError) return yield* upstreamError;
   if (!upstream.length) {
     const [orphan] = yield* sql<{ name: string }>`SELECT name FROM sqlite_schema
@@ -158,23 +206,61 @@ export const inspectForkSchema = Effect.fn("inspectForkSchema")(function* (manif
   }
   const installed = existing.has("effect_sql_fork_migrations");
   existing.delete("effect_sql_migrations");
+  existingLower.delete("effect_sql_migrations");
   const firstForkObject = existing.keys().next().value;
   if (!installed && firstForkObject)
     return yield* invalid(`${firstForkObject} without a fork ledger`);
+
+  let pendingForkMigrations: ReadonlyArray<ForkIncrementalMigration> = incremental;
   if (installed) {
     for (const [name, expected] of normalizedCatalog) {
       const ddl = existing.get(name);
       if (ddl === undefined || normalize(ddl) !== expected)
         return yield* invalid(`unexpected or missing schema for ${name}`);
     }
-    for (const name of existing.keys()) {
-      if (!catalog.has(name) && !retired.includes(name))
-        return yield* invalid(`unexpected fork schema object ${name}`);
-    }
     const fork =
       yield* sql<Identity>`SELECT migration_id AS id, name FROM effect_sql_fork_migrations ORDER BY migration_id`;
-    const forkError = divergence("effect_sql_fork_migrations", fork, forkMigrationManifest, true);
+    const fullForkManifest = buildForkMigrationManifest(incremental);
+    const forkError = divergence(
+      "effect_sql_fork_migrations",
+      fork,
+      fullForkManifest,
+      forkBaselineManifest.length,
+    );
     if (forkError) return yield* forkError;
+
+    const appliedIds = new Set(fork.map((row) => row.id));
+    const allowedIncrementalObjects = new Set<string>();
+    for (const entry of incremental) {
+      const owned = entry.objects ?? [];
+      if (appliedIds.has(entry.id)) {
+        for (const objectName of owned) {
+          const lower = objectName.toLowerCase();
+          if (!existingLower.has(lower)) {
+            return yield* invalid(`unexpected or missing schema for ${objectName}`);
+          }
+          allowedIncrementalObjects.add(lower);
+        }
+      } else {
+        for (const objectName of owned) {
+          const existingName = existingLower.get(objectName.toLowerCase());
+          if (existingName !== undefined) {
+            return yield* invalid(`unexpected fork schema object ${existingName}`);
+          }
+        }
+      }
+    }
+
+    for (const name of existing.keys()) {
+      if (
+        !catalog.has(name) &&
+        !retired.includes(name) &&
+        !allowedIncrementalObjects.has(name.toLowerCase())
+      ) {
+        return yield* invalid(`unexpected fork schema object ${name}`);
+      }
+    }
+    pendingForkMigrations = incremental.filter((entry) => !appliedIds.has(entry.id));
   }
   const [column] = yield* sql<{
     type: string;
@@ -196,25 +282,77 @@ export const inspectForkSchema = Effect.fn("inspectForkSchema")(function* (manif
   ) {
     return yield* invalid("unexpected or missing projection_thread_messages.system_event_json");
   }
-  return { upstream, preview: reconciled !== upstream, installed, hasColumn: column !== undefined };
+  return {
+    upstream,
+    preview: reconciled !== upstream,
+    installed,
+    hasColumn: column !== undefined,
+    pendingForkMigrations,
+  };
 });
 
-export const bootstrapForkSchema = Effect.fn("bootstrapForkSchema")(function* (manifest: Manifest) {
+export const bootstrapForkSchema = Effect.fn("bootstrapForkSchema")(function* (
+  manifest: Manifest,
+  incremental: ReadonlyArray<ForkIncrementalMigration> = forkIncrementalMigrations,
+) {
   const sql = yield* SqlClient.SqlClient;
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       // Another startup may have completed the bootstrap since the read-only preflight.
-      const state = yield* inspectForkSchema(manifest);
+      const state = yield* inspectForkSchema(manifest, incremental);
       if (state.installed) return [];
       if (state.upstream.length !== manifest.length || state.preview)
         return yield* invalid("incomplete upstream migrations before fork bootstrap");
       for (const ddl of catalog.values()) yield* sql.unsafe(ddl);
       if (!state.hasColumn)
         yield* sql`ALTER TABLE projection_thread_messages ADD COLUMN system_event_json TEXT`;
-      for (const [id, name] of forkMigrationManifest) {
+      for (const [id, name] of forkBaselineManifest) {
         yield* sql`INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (${id}, ${name})`;
       }
-      return forkMigrationManifest;
+      return forkBaselineManifest;
+    }),
+  );
+});
+
+export const applyForkMigration = Effect.fn("applyForkMigration")(function* (
+  manifest: Manifest,
+  migration: ForkIncrementalMigration,
+  incremental: ReadonlyArray<ForkIncrementalMigration> = forkIncrementalMigrations,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  return yield* sql.withTransaction(
+    Effect.gen(function* () {
+      const state = yield* inspectForkSchema(manifest, incremental);
+      if (!state.installed) {
+        return yield* invalid("fork baseline missing before incremental migration");
+      }
+      if (state.upstream.length !== manifest.length || state.preview) {
+        return yield* invalid("incomplete upstream migrations before incremental fork migration");
+      }
+      if (!state.pendingForkMigrations.some((entry) => entry.id === migration.id)) {
+        return [];
+      }
+      const next = state.pendingForkMigrations[0];
+      if (next?.id !== migration.id || next.name !== migration.name) {
+        return yield* invalid(
+          `out-of-order incremental fork migration ${migration.id}_${migration.name}`,
+        );
+      }
+      yield* migration.up;
+      if (migration.objects && migration.objects.length > 0) {
+        const created = yield* sql<{ name: string }>`
+          SELECT name FROM sqlite_schema WHERE sql IS NOT NULL AND name COLLATE NOCASE IN ${sql.in(migration.objects)}`;
+        const createdLower = new Set(created.map((row) => row.name.toLowerCase()));
+        for (const objectName of migration.objects) {
+          if (!createdLower.has(objectName.toLowerCase())) {
+            return yield* invalid(
+              `incremental fork migration ${migration.id}_${migration.name} did not create ${objectName}`,
+            );
+          }
+        }
+      }
+      yield* sql`INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (${migration.id}, ${migration.name})`;
+      return [[migration.id, migration.name] as const];
     }),
   );
 });
