@@ -1064,6 +1064,34 @@ describe("Regressions: Steering & Stop Safety", () => {
     );
   });
 
+  it.effect.each(["user", "agent"] as const)(
+    "a repeating task made by the %s stops joining the turn once a message has waited too long",
+    (createdBy) => {
+      const target = Thread.ref(`scheduled-repeat-overdue-${createdBy}`);
+      const task = {
+        createdBy,
+        creationSource: createdBy === "user" ? "web" : "mcp",
+        scheduledTaskId: ScheduledTaskId.make("task:repeating-check"),
+        deliveryIntent: "auto",
+      } as const;
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "next task")),
+        Story.when(Thread.steer(target, "check one", task)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /check one$/ }),
+        Story.succeed(Provider.steerTurn),
+
+        Story.advance("5 minutes"),
+        Story.when(Thread.steer(target, "check two", task)),
+        Story.runs(target, ["running", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, "next task"),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /check two$/),
+      );
+    },
+  );
+
   it.effect("a parked auto send that cannot be delivered stops holding back later ones", () => {
     const target = Thread.ref("startup-gap-lost-message");
     return story(

@@ -9736,12 +9736,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (
       unattended &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
-      !unattendedSteerAllowed(
+      (!unattendedSteerAllowed(
         projection,
         dispatchMode.targetRunId,
         modelSelection,
         command.attachments.length > 0,
-      )
+      ) ||
+        // Whoever made the task, its repeats must not keep a run going past a message that has
+        // waited too long. Agent-made ones were already held above.
+        (yield* hasOverdueQueuedRun(projection, dispatchMode.targetRunId)))
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
