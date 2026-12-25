@@ -17,9 +17,13 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ForceStopThreadResult,
   type OrchestrationV2Run,
+  type OrchestrationV2RunQuotaHold,
   type OrchestrationV2Subagent,
+  isDelegatedAppThread,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -125,6 +129,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
+import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
@@ -327,7 +332,9 @@ export function threadManagementFailure(error: unknown): OrchestratorMcpFailure 
     case "ThreadManagementNoSteerableRunError":
       return failure(
         "thread_not_sendable",
-        `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
+        error.quotaHold !== undefined
+          ? `${error.message} Wait for quota to clear or cancel the task with task_cancel.`
+          : `${error.message} Send with mode: "auto" or "queue" to start a new turn there.`,
       );
     case "ThreadManagementRunOutputRejectedError":
       return failure("invalid_request", error.message);
@@ -790,12 +797,23 @@ function isTerminalTaskStatus(
   );
 }
 
+const REMOTE_PRE_START_RECHECK_INTERVAL = Duration.seconds(2);
+
+function isRemotePreStartRunStatus(status: OrchestrationV2Run["status"] | undefined): boolean {
+  return status === "queued" || status === "preparing" || status === "starting";
+}
+
 function endsTaskWait(result: OrchestratorMcpDelegateTaskResult): boolean {
   return (
     result.hasPendingQuestion ||
     result.pendingApproval !== null ||
+    result.quotaHold !== undefined ||
     isTerminalTaskStatus(result.status)
   );
+}
+
+function quotaHoldTaskNext(hold: OrchestrationV2RunQuotaHold): string {
+  return `Held for provider ${hold.scope} quota until ${hold.resetAt}. Completion wakes this thread once it runs, or call task_cancel to stop it. Do not poll.`;
 }
 
 const isApprovalRequestKind = Schema.is(ProviderRequestKind);
@@ -1365,6 +1383,7 @@ function threadDetail(
   shell: OrchestrationV2ThreadShell,
   nowMs: number,
   firstPage: boolean,
+  quotaHold?: OrchestrationV2RunQuotaHold,
 ): OrchestratorMcpThreadDetail {
   const pendingQuestionRequestIds = liveQuestionRequestIds(projection);
   const backgroundWork = threadBackgroundWork(shell);
@@ -1377,6 +1396,7 @@ function threadDetail(
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
     status: threadStatus(shell),
+    ...(quotaHold === undefined ? {} : { quotaHold }),
     latestRunId: shell.latestRunId,
     activeRunId: detailActiveRunId(shell, projection),
     providerInstanceId: projection.thread.modelSelection.instanceId,
@@ -1440,12 +1460,14 @@ function runExecutedModel(
 function threadRun(
   projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
   run: OrchestrationV2Run,
+  quotaHold?: OrchestrationV2RunQuotaHold,
 ): OrchestratorMcpThreadRun {
   const executedModel = runExecutedModel(projection, run);
   return {
     runId: run.id,
     ordinal: run.ordinal,
     status: run.status,
+    ...(quotaHold === undefined ? {} : { quotaHold }),
     providerInstanceId: run.modelSelection.instanceId,
     model: run.modelSelection.model,
     ...(executedModel === null ? {} : { executedModel }),
@@ -1791,6 +1813,61 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const delegateLaunches = Option.getOrUndefined(
+    yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches),
+  );
+
+  const startingAgentRunMessageIds = Effect.fn("OrchestratorMcpService.startingAgentRunMessageIds")(
+    function* (
+      thread: Pick<OrchestrationV2AppThread, "id" | "lineage" | "delegatedFrom">,
+      runs: ReadonlyArray<OrchestrationV2Run>,
+      loadedMessages?: ReadonlyArray<Pick<OrchestrationV2ConversationMessage, "id" | "createdBy">>,
+    ) {
+      if (delegateLaunches === undefined || !isDelegatedAppThread(thread)) {
+        return new Set<MessageId>();
+      }
+      const startingRuns = runs.filter((run) => run.status === "starting");
+      if (startingRuns.length === 0) return new Set<MessageId>();
+      const messages =
+        loadedMessages ??
+        (yield* threadManagement
+          .getThreadRecords(thread.id, ["messages"], {
+            messageIds: [...new Set(startingRuns.map((run) => run.userMessageId))],
+          })
+          .pipe(
+            Effect.map((records) => records.messages),
+            Effect.orElseSucceed(() => []),
+          ));
+      return new Set(
+        messages.filter((message) => message.createdBy === "agent").map((message) => message.id),
+      );
+    },
+  );
+
+  const resolveRunQuotaHold = Effect.fn("OrchestratorMcpService.resolveRunQuotaHold")(function* (
+    thread: Pick<OrchestrationV2AppThread, "lineage" | "delegatedFrom">,
+    run: OrchestrationV2Run | undefined,
+    agentMessageIds: ReadonlySet<MessageId>,
+    nowMs: number,
+  ): Effect.fn.Return<OrchestrationV2RunQuotaHold | undefined, never> {
+    if (run === undefined || run.status !== "starting") {
+      return undefined;
+    }
+    if (
+      delegateLaunches !== undefined &&
+      isDelegatedAppThread(thread) &&
+      agentMessageIds.has(run.userMessageId)
+    ) {
+      const liveHold = yield* delegateLaunches.quotaHoldFor(
+        run.providerInstanceId,
+        run.modelSelection.model,
+      );
+      if (liveHold !== undefined) return liveHold;
+    }
+    return run.quotaHold !== undefined && Date.parse(run.quotaHold.resetAt) > nowMs
+      ? run.quotaHold
+      : undefined;
+  });
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2393,13 +2470,16 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const readTask = Effect.fn("OrchestratorMcpService.readTask")(function* (
+  const readTaskState = Effect.fn("OrchestratorMcpService.readTask")(function* (
     scope: McpThreadInvocationScope,
     taskId: NodeId,
     waitTimedOut = false,
     acknowledgeTerminal = false,
     acknowledgementOperation = "task-status-acknowledge",
-  ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+  ): Effect.fn.Return<
+    { readonly result: OrchestratorMcpDelegateTaskResult; readonly remotePreStart: boolean },
+    OrchestratorMcpFailure
+  > {
     yield* requireCapability(scope);
     const task = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
       (candidate) =>
@@ -2411,7 +2491,7 @@ const make = Effect.gen(function* () {
       return yield* taskNotFound(scope, taskId);
     }
     if (task.childThreadId === null) {
-      return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
+      return yield* readRemoteTaskState(scope, task, waitTimedOut, acknowledgeTerminal);
     }
     const childControls = yield* threadManagement
       .getThreadRecords(
@@ -2544,6 +2624,20 @@ const make = Effect.gen(function* () {
         ? (taskResultRun ?? childRun)
         : (childControls.runs.find((run) => run.id === resultTransfer?.sourcePoint.runId) ??
           childRun);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const quotaHold =
+      task.result === null && status === "starting"
+        ? yield* resolveRunQuotaHold(
+            childControls.thread,
+            executionRun,
+            yield* startingAgentRunMessageIds(
+              childControls.thread,
+              executionRun === undefined ? [] : [executionRun],
+              childControls.messages,
+            ),
+            nowMs,
+          )
+        : undefined;
     const modelSelection = executionRun?.modelSelection ??
       childControls.thread.modelSelection ?? {
         instanceId: task.providerInstanceId,
@@ -2559,6 +2653,7 @@ const make = Effect.gen(function* () {
       childRunId: childRun?.id ?? null,
       childNodeId: task.id,
       status,
+      ...(quotaHold === undefined ? {} : { quotaHold }),
       workState,
       hasPendingChildRuns: hasPendingChildRuns(childControls, childRun),
       providerInstanceId: modelSelection.instanceId,
@@ -2591,9 +2686,18 @@ const make = Effect.gen(function* () {
       waitTimedOut,
     } satisfies OrchestratorMcpDelegateTaskResult;
     const response: OrchestratorMcpDelegateTaskResult =
-      endsTaskWait(result) || task.completionDelivery?.state === "disposed"
+      result.hasPendingQuestion ||
+      result.pendingApproval !== null ||
+      isTerminalTaskStatus(result.status) ||
+      task.completionDelivery?.state === "disposed"
         ? result
-        : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
+        : {
+            ...result,
+            next:
+              result.quotaHold !== undefined
+                ? quotaHoldTaskNext(result.quotaHold)
+                : ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+          };
     if (
       acknowledgeTerminal &&
       isTerminalTaskStatus(status) &&
@@ -2629,8 +2733,19 @@ const make = Effect.gen(function* () {
         );
     }
     if (resultRunIds.length > 0) observe?.("taskResultLookup", resultRecords.turnItems);
-    return response;
+    return { result: response, remotePreStart: false };
   });
+
+  const readTask = (
+    scope: McpThreadInvocationScope,
+    taskId: NodeId,
+    waitTimedOut = false,
+    acknowledgeTerminal = false,
+    acknowledgementOperation = "task-status-acknowledge",
+  ): Effect.Effect<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> =>
+    readTaskState(scope, taskId, waitTimedOut, acknowledgeTerminal, acknowledgementOperation).pipe(
+      Effect.map(({ result }) => result),
+    );
 
   /**
    * Blocks for `mode=wait`. A wait that ends without a terminal result, including an
@@ -2697,24 +2812,30 @@ const make = Effect.gen(function* () {
    * A task that runs in a linked environment, answered from its row here:
    * the follower records its result once its thread there ends.
    */
-  const readRemoteTask = Effect.fn("OrchestratorMcpService.readRemoteTask")(function* (
+  const readRemoteTaskState = Effect.fn("OrchestratorMcpService.readRemoteTask")(function* (
     scope: McpThreadInvocationScope,
     task: OrchestrationV2Subagent,
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
-  ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
+  ): Effect.fn.Return<
+    { readonly result: OrchestratorMcpDelegateTaskResult; readonly remotePreStart: boolean },
+    OrchestratorMcpFailure
+  > {
+    const remoteRun = task.result === null ? yield* remoteDelegation.runStatus(scope, task) : null;
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? workingTaskStatus(
-            (yield* remoteDelegation.runStatus(scope, task)) ??
-              (task.status === "pending" ? "queued" : "running"),
-          )
+        ? workingTaskStatus(remoteRun?.status ?? (task.status === "pending" ? "queued" : "running"))
         : task.status === "completed" ||
             task.status === "failed" ||
             task.status === "cancelled" ||
             task.status === "interrupted"
           ? task.status
           : "completed";
+    const quotaHold = status === "starting" ? remoteRun?.quotaHold : undefined;
+    const remotePreStart =
+      task.result === null &&
+      quotaHold === undefined &&
+      isRemotePreStartRunStatus(remoteRun?.status);
     const terminal = isTerminalTaskStatus(status);
     if (
       acknowledgeTerminal &&
@@ -2750,36 +2871,43 @@ const make = Effect.gen(function* () {
         );
     }
     return {
-      taskId: task.id,
-      childThreadId: null,
-      ...(task.remoteChild === undefined
-        ? {}
-        : {
-            remoteChild: task.remoteChild,
-            link: formatThreadLink(task.remoteChild, task.remoteChild.title),
-          }),
-      childRunId: null,
-      childNodeId: task.id,
-      status,
-      workState: terminal ? "result_available" : "working",
-      hasPendingChildRuns: false,
-      providerInstanceId: task.providerInstanceId,
-      model: task.model,
-      executedModel: task.executedModel ?? null,
-      options: task.modelSelection?.options ?? [],
-      summary: task.result,
-      resultContextTransferId: null,
-      latestTerminalRunId: null,
-      latestTerminalStatus: terminal
-        ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
-        : null,
-      latestTerminalSummary: null,
-      latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
-      hasPendingQuestion: false,
-      pendingApproval: null,
-      waitTimedOut,
-    } satisfies OrchestratorMcpDelegateTaskResult;
+      result: {
+        taskId: task.id,
+        childThreadId: null,
+        ...(task.remoteChild === undefined
+          ? {}
+          : {
+              remoteChild: task.remoteChild,
+              link: formatThreadLink(task.remoteChild, task.remoteChild.title),
+            }),
+        childRunId: null,
+        childNodeId: task.id,
+        status,
+        ...(quotaHold === undefined ? {} : { quotaHold }),
+        workState: terminal ? "result_available" : "working",
+        hasPendingChildRuns: false,
+        providerInstanceId: task.providerInstanceId,
+        model: task.model,
+        executedModel: task.executedModel ?? null,
+        options: task.modelSelection?.options ?? [],
+        summary: task.result,
+        resultContextTransferId: null,
+        latestTerminalRunId: null,
+        latestTerminalStatus: terminal
+          ? (status as OrchestratorMcpDelegateTaskResult["latestTerminalStatus"])
+          : null,
+        latestTerminalSummary: null,
+        latestTerminalResultContextTransferId: null,
+        // Its questions and approvals are answered in the environment it runs in.
+        hasPendingQuestion: false,
+        pendingApproval: null,
+        waitTimedOut,
+        ...(quotaHold === undefined || task.completionDelivery?.state === "disposed"
+          ? {}
+          : { next: quotaHoldTaskNext(quotaHold) }),
+      } satisfies OrchestratorMcpDelegateTaskResult,
+      remotePreStart,
+    };
   });
 
   const waitForTask = Effect.fn("OrchestratorMcpService.waitForTask")(
@@ -2793,19 +2921,20 @@ const make = Effect.gen(function* () {
       const afterSequence = yield* threadManagement
         .getThreadEventSequence(scope.thread.threadId)
         .pipe(Effect.mapError(streamError));
-      const initial = yield* readTask(scope, taskId, false, true);
-      if (endsTaskWait(initial)) {
-        return Option.some(initial);
+      const initial = yield* readTaskState(scope, taskId, false, true);
+      if (endsTaskWait(initial.result)) {
+        return Option.some(initial.result);
       }
       // One stream per event type, so transcript events never fill a buffer.
       // A remote task has no child here; its completion lands on the parent.
-      const childThreadId = initial.childThreadId;
+      const childThreadId = initial.result.childThreadId;
       const wakeEvents =
         childThreadId === null
           ? TASK_WAKE_EVENTS.filter(({ thread }) => thread === "parent")
           : TASK_WAKE_EVENTS;
-      return yield* Stream.mergeAll(
-        wakeEvents.map(({ thread, eventType }) =>
+      const remotePreStart = yield* Ref.make(initial.remotePreStart);
+      const wakeStreams: ReadonlyArray<Stream.Stream<unknown, OrchestratorMcpFailure>> = [
+        ...wakeEvents.map(({ thread, eventType }) =>
           threadManagement
             .streamStoredEventsFrom({
               threadId:
@@ -2822,12 +2951,27 @@ const make = Effect.gen(function* () {
                   event.type !== "subagent.updated" ||
                   event.payload.id === taskId,
               ),
+              Stream.mapError(streamError),
             ),
         ),
-        { concurrency: "unbounded" },
-      ).pipe(
-        Stream.mapError(streamError),
-        Stream.mapEffect(() => readTask(scope, taskId, false, true)),
+        ...(initial.remotePreStart
+          ? [
+              Stream.tick(REMOTE_PRE_START_RECHECK_INTERVAL).pipe(
+                Stream.drop(1),
+                Stream.takeWhileEffect(() => Ref.get(remotePreStart)),
+              ),
+            ]
+          : []),
+      ];
+      return yield* Stream.mergeAll(wakeStreams, { concurrency: "unbounded" }).pipe(
+        Stream.mapEffect(() =>
+          readTaskState(scope, taskId, false, true).pipe(
+            Effect.tap(({ remotePreStart: stillPreStart }) =>
+              stillPreStart ? Effect.void : Ref.set(remotePreStart, false),
+            ),
+            Effect.map(({ result }) => result),
+          ),
+        ),
         Stream.filter(endsTaskWait),
         Stream.runHead,
       );
@@ -4450,23 +4594,40 @@ const make = Effect.gen(function* () {
         input.afterPosition === undefined &&
         input.itemId === undefined &&
         (input.beforePosition === undefined || input.beforePosition >= timeline.totalItems);
+      const nowMs = yield* Clock.currentTimeMillis;
+      const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
+      const selectedRuns =
+        effectiveRunLimit === 0
+          ? []
+          : target.runs
+              .toSorted((left, right) => right.ordinal - left.ordinal)
+              .slice(0, effectiveRunLimit);
+      const activeRunId = detailActiveRunId(shell, target);
+      const activeRun =
+        activeRunId === null ? undefined : target.runs.find((run) => run.id === activeRunId);
+      const candidateRuns =
+        activeRun === undefined || selectedRuns.some((run) => run.id === activeRun.id)
+          ? selectedRuns
+          : [...selectedRuns, activeRun];
+      const agentMessageIds = yield* startingAgentRunMessageIds(target.thread, candidateRuns);
+      const runQuotaHolds = new Map<RunId, OrchestrationV2RunQuotaHold>();
+      for (const run of candidateRuns) {
+        const hold = yield* resolveRunQuotaHold(target.thread, run, agentMessageIds, nowMs);
+        if (hold !== undefined) runQuotaHolds.set(run.id, hold);
+      }
       const thread = threadDetail(
         scope,
         target,
         runCount,
         timeline.totalItems,
         shell,
-        yield* Clock.currentTimeMillis,
+        nowMs,
         firstPage,
+        activeRun === undefined ? undefined : runQuotaHolds.get(activeRun.id),
       );
-      const effectiveRunLimit = input.runLimit ?? (firstPage ? DEFAULT_THREAD_RUN_LIMIT : 0);
-      const recentRuns =
-        effectiveRunLimit === 0
-          ? []
-          : target.runs
-              .toSorted((left, right) => right.ordinal - left.ordinal)
-              .slice(0, effectiveRunLimit)
-              .map((run) => threadRun(target, run));
+      const recentRuns = selectedRuns.map((run) =>
+        threadRun(target, run, runQuotaHolds.get(run.id)),
+      );
       const pageFor = (read: OrchestratorMcpThreadReadResult) =>
         threadReadPageFor(scope, input, read);
       const { items, start } = timelineItemsWithinBudget(

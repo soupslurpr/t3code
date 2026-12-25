@@ -23,6 +23,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
+  OrchestrationV2RunQuotaHold,
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { OrchestratorMcpThreadReadInput } from "@t3tools/contracts/orchestratorMcp";
@@ -124,6 +125,14 @@ interface BoxThread {
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
+  /** The quota hold its starting run reports, until that run leaves `starting`. */
+  readonly quotaHold: Ref.Ref<OrchestrationV2RunQuotaHold | null>;
+  /** Extra later runs, enough to push the task's run past a read's recent-runs page. */
+  readonly fillerRuns: Ref.Ref<number>;
+  /** The run its thread shell names as active. */
+  readonly activeRunId: Ref.Ref<RunId>;
+  /** The pre-start status its thread shell reports for that active run. */
+  readonly activityStatus: Ref.Ref<"preparing" | "starting" | null>;
   readonly reply: Ref.Ref<string | null>;
   readonly error: Ref.Ref<string | null>;
   /** A later run's reply, after the task's own, as a follow-up message would leave. */
@@ -179,6 +188,10 @@ const makeBoxThread = Effect.gen(function* () {
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
+    quotaHold: yield* Ref.make<OrchestrationV2RunQuotaHold | null>(null),
+    fillerRuns: yield* Ref.make(0),
+    activeRunId: yield* Ref.make(RunId.make("run:mcp-test")),
+    activityStatus: yield* Ref.make<"preparing" | "starting" | null>(null),
     reply: yield* Ref.make<string | null>("Working…"),
     error: yield* Ref.make<string | null>(null),
     laterReply: yield* Ref.make<string | null>(null),
@@ -272,8 +285,13 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
     Effect.gen(function* () {
       if ((yield* Ref.get(thread.launched)) !== threadId) return null;
       const linkOrigin = yield* Ref.get(thread.linkOrigin);
+      const activityStatus = yield* Ref.get(thread.activityStatus);
       return {
-        ...liveThreadShell(threadId, { runtimeMode: "full-access" }),
+        ...liveThreadShell(threadId, {
+          runtimeMode: "full-access",
+          activeRunId: yield* Ref.get(thread.activeRunId),
+        }),
+        ...(activityStatus === null ? {} : { activityRunStatus: activityStatus }),
         projectId: boxProject,
         ...(linkOrigin === null ? {} : { linkOrigin }),
       };
@@ -317,6 +335,8 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
       const shell = yield* shellOf(threadId);
       if (shell === null) return null;
       const status = yield* Ref.get(thread.status);
+      const quotaHold = yield* Ref.get(thread.quotaHold);
+      const fillerRuns = yield* Ref.get(thread.fillerRuns);
       const runless = yield* Ref.get(thread.runless);
       const model = yield* Ref.get(thread.executedModel);
       const sent = yield* Ref.get(thread.sent);
@@ -326,7 +346,13 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         runs: runless
           ? []
           : [
-              runOf(status),
+              {
+                ...runOf(status),
+                ...(status === "starting" && quotaHold !== null ? { quotaHold } : {}),
+              },
+              ...Array.from({ length: fillerRuns }, (_, index) =>
+                runOf("completed", RunId.make(`run:box-filler-${index}`), index + 2),
+              ),
               ...(sent.length === 0
                 ? []
                 : [runOf(laterEnded ? "completed" : "running", boxLaterRunId, 2)]),
@@ -1244,12 +1270,54 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       expect((yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents).toHaveLength(1);
 
       // Its provider there has not started the turn yet.
+      yield* Ref.set(thread.quotaHold, {
+        scope: "account" as const,
+        resetAt: "2027-01-01T00:00:00.000Z",
+      });
       yield* Ref.set(thread.status, "starting");
       const starting = yield* a.call("task_status", { taskId: delegated.taskId });
       expect(starting.structuredContent).toMatchObject({
         status: "starting",
         workState: "working",
+        quotaHold: { scope: "account", resetAt: "2027-01-01T00:00:00.000Z" },
+        next: "Held for provider account quota until 2027-01-01T00:00:00.000Z. Completion wakes this thread once it runs, or call task_cancel to stop it. Do not poll.",
       });
+      // Past the read's recent-runs page, the thread detail alone still names the hold.
+      yield* Ref.set(thread.activeRunId, boxRunId);
+      yield* Ref.set(thread.activityStatus, "starting");
+      yield* Ref.set(thread.fillerRuns, 50);
+      const paged = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(paged.structuredContent).toMatchObject({
+        status: "starting",
+        quotaHold: { scope: "account", resetAt: "2027-01-01T00:00:00.000Z" },
+        next: "Held for provider account quota until 2027-01-01T00:00:00.000Z. Completion wakes this thread once it runs, or call task_cancel to stop it. Do not poll.",
+      });
+      // Before any hold lands, the paged active run reports its pre-start status,
+      // which is what arms a remote wait's rechecks.
+      const remoteScope = yield* McpInvocationContext.requireThreadScope(parentScope, "runStatus");
+      const remoteTask = (yield* a.orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
+      yield* Ref.set(thread.quotaHold, null);
+      yield* Ref.set(thread.status, "preparing");
+      yield* Ref.set(thread.activityStatus, "preparing");
+      expect(yield* a.remote.runStatus(remoteScope, remoteTask)).toEqual({
+        status: "preparing",
+      });
+      yield* Ref.set(thread.status, "starting");
+      yield* Ref.set(thread.activityStatus, "starting");
+      expect(yield* a.remote.runStatus(remoteScope, remoteTask)).toEqual({
+        status: "starting",
+      });
+      yield* Ref.set(thread.quotaHold, {
+        scope: "account" as const,
+        resetAt: "2027-01-01T00:00:00.000Z",
+      });
+      expect(yield* a.remote.runStatus(remoteScope, remoteTask)).toEqual({
+        status: "starting",
+        quotaHold: { scope: "account", resetAt: "2027-01-01T00:00:00.000Z" },
+      });
+      yield* Ref.set(thread.activityStatus, null);
+      yield* Ref.set(thread.fillerRuns, 0);
+      yield* Ref.set(thread.activeRunId, RunId.make("run:mcp-test"));
       yield* Ref.set(thread.status, "running");
 
       const historyReads: Array<string> = [];
@@ -1285,6 +1353,7 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         hasPendingQuestion: false,
         pendingApproval: null,
       });
+      expect(running.structuredContent).not.toHaveProperty("quotaHold");
       // A running task there needs its local row, not the parent's run or transfer history.
       expect(historyReads).toEqual([]);
 

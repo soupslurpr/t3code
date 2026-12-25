@@ -181,6 +181,11 @@ export interface EventSinkV2Shape {
      * added or dropped is applied to the stored roster; without it the stored roster stays.
      */
     readonly loadedFromBackgroundTasks?: OrchestrationV2ProviderThread["pendingBackgroundTasks"];
+    /**
+     * Rebuilds this run's run.updated from the stored row with only its quotaHold replaced,
+     * inside the write transaction. A batch whose hold already matches writes nothing.
+     */
+    readonly updateQuotaHoldOnly?: boolean;
     /** Like writeWithEffects' keepStoredContextUsage. */
     readonly keepStoredContextUsage?: boolean;
   }) => Effect.Effect<
@@ -717,6 +722,14 @@ const layerBase: Layer.Layer<
               yield* keepRecordedAnswer(input),
               keepStoredContextUsage,
             );
+            if (
+              (event.type === "run.created" || event.type === "run.updated") &&
+              event.payload.status !== "starting" &&
+              event.payload.quotaHold !== undefined
+            ) {
+              const { quotaHold: _staleQuotaHold, ...payload } = event.payload;
+              return { ...event, payload };
+            }
             if (event.type !== "turn-item.updated") return event;
             const payload = yield* turnItemPositions.normalize(
               event.payload,
@@ -768,6 +781,40 @@ const layerBase: Layer.Layer<
               };
         }),
       );
+    });
+
+    // Null when every held run already carries the incoming hold, so no event is stored.
+    const updateQuotaHoldOnly = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2DomainEvent>,
+      runId: RunId,
+    ) {
+      const merged: Array<OrchestrationV2DomainEvent> = [];
+      for (const event of events) {
+        if (event.type !== "run.updated" || event.payload.id !== runId) {
+          merged.push(event);
+          continue;
+        }
+        const { runs } = yield* projectionStore.getThreadRecords(event.threadId, ["runs"], {
+          runIds: [event.payload.id],
+        });
+        const current = runs[0];
+        if (current === undefined) {
+          merged.push(event);
+          continue;
+        }
+        const hold = event.payload.quotaHold;
+        if (
+          current.quotaHold?.scope === hold?.scope &&
+          current.quotaHold?.resetAt === hold?.resetAt
+        )
+          continue;
+        const { quotaHold: _staleQuotaHold, ...withoutHold } = current;
+        merged.push({
+          ...event,
+          payload: hold === undefined ? withoutHold : { ...current, quotaHold: hold },
+        });
+      }
+      return merged.length === 0 ? null : merged;
     });
 
     interface ProgressWrite {
@@ -1082,10 +1129,22 @@ const layerBase: Layer.Layer<
                     keepStoredBackgroundTasks(event, input.loadedFromBackgroundTasks),
                   )
                 : input.events;
-            const normalized = yield* normalizeEvents(
+            const guarded =
               input.guardPendingRequestCancellations === true
                 ? yield* guardRequestCancellations(events)
-                : events,
+                : events;
+            const merged =
+              input.updateQuotaHoldOnly === true
+                ? yield* updateQuotaHoldOnly(guarded, input.runId)
+                : guarded;
+            if (merged === null) {
+              return {
+                committed: false as const,
+                storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+              };
+            }
+            const normalized = yield* normalizeEvents(
+              merged,
               undefined,
               input.keepStoredContextUsage,
             );

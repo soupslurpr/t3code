@@ -1,6 +1,13 @@
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyUsageLimitsUpdate, resolveUsageLimitsAfterProbe } from "./usageLimits.ts";
+import {
+  applyUsageLimitsUpdate,
+  resolveUsageLimitsAfterProbe,
+  usageProbeTime,
+  usageReports,
+} from "./usageLimits.ts";
 
 const checkedAt = "2026-09-03T12:00:00.000Z";
 const session = {
@@ -19,6 +26,21 @@ const weekly = {
   windowDurationMins: 10_080,
 } as const;
 const published = { checkedAt, windows: [session, weekly] };
+
+const providerWithUsage = (usageLimits: ServerProvider["usageLimits"]): ServerProvider => ({
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt,
+  models: [],
+  slashCommands: [],
+  skills: [],
+  usageLimits,
+});
 
 describe("applyUsageLimitsUpdate", () => {
   it("preserves the login fingerprint when a live update supplies the first windows", () => {
@@ -83,11 +105,12 @@ describe("applyUsageLimitsUpdate", () => {
     ).toEqual(["opencode/b"]);
   });
 
-  it("refreshes unchanged windows without credits after a minute and preserves the fingerprint", () => {
-    const previous = {
+  it("refreshes unchanged windows after a minute without advancing the original probe", () => {
+    const probe = {
       ...published,
       credentialFingerprint: "login-home",
     };
+    let previous: ServerProvider["usageLimits"] = probe;
     for (const nextCheckedAt of ["2026-09-03T12:01:00.000Z", "2026-09-03T12:20:00.000Z"]) {
       const next = applyUsageLimitsUpdate({
         previous,
@@ -95,8 +118,11 @@ describe("applyUsageLimitsUpdate", () => {
         update: { windows: [{ ...session }, { ...weekly }] },
       });
       expect(next).not.toBe(previous);
-      expect(next).toEqual({ ...previous, checkedAt: nextCheckedAt });
-      expect(next?.windows).toBe(previous.windows);
+      expect(next).toEqual({ ...probe, checkedAt: nextCheckedAt });
+      const provider = providerWithUsage(next);
+      expect(usageProbeTime(provider)).toBe(checkedAt);
+      expect(usageReports(provider).map((report) => report.usageLimits)).toEqual([probe]);
+      previous = next;
     }
   });
 
@@ -189,29 +215,35 @@ describe("resolveUsageLimitsAfterProbe", () => {
 });
 
 describe("complete usage reports", () => {
-  it("clears all stale windows only for an empty complete report", () => {
-    const previous = { ...published, credentialFingerprint: "login-home" };
-    expect(applyUsageLimitsUpdate({ previous, checkedAt, update: { windows: [] } })).toBe(previous);
-    expect(
-      applyUsageLimitsUpdate({ previous, checkedAt, update: { complete: true, windows: [] } }),
-    ).toEqual({
-      checkedAt,
-      windows: [],
+  it("reports each complete empty reading as a fresh probe and ignores empty partial ticks", () => {
+    const metadata = {
       credentialFingerprint: "login-home",
-    });
-  });
-  it("clears a failed probe even when all reported windows are unchanged", () => {
-    const previous = { ...published, unavailable: { reason: "probeFailed" as const } };
-    expect(
-      applyUsageLimitsUpdate({ previous, checkedAt, update: { windows: [session, weekly] } }),
-    ).toBe(previous);
-    expect(
-      applyUsageLimitsUpdate({
+      resetCredits: { availableCount: 1 },
+      zeroSpendCap: true as const,
+    };
+    let previous: ServerProvider["usageLimits"] = { ...published, ...metadata };
+    expect(applyUsageLimitsUpdate({ previous, checkedAt, update: { windows: [] } })).toBe(previous);
+    for (const at of ["2026-09-03T12:00:05.000Z", "2026-09-03T12:00:06.000Z"]) {
+      previous = applyUsageLimitsUpdate({
         previous,
-        checkedAt,
-        update: { complete: true, windows: [session, weekly] },
-      }),
-    ).toEqual(published);
+        checkedAt: at,
+        update: { complete: true, windows: [] },
+      });
+      const reports = usageReports(providerWithUsage(previous));
+      expect(reports.map((report) => report.usageLimits)).toEqual([
+        { checkedAt: at, windows: [], ...metadata },
+      ]);
+    }
+  });
+  it("only a complete report supersedes a failed or unsupported probe with unchanged windows", () => {
+    for (const reason of ["probeFailed", "unsupported"] as const) {
+      const windows = reason === "unsupported" ? [] : [session, weekly];
+      const previous = { checkedAt, windows, unavailable: { reason } };
+      expect(applyUsageLimitsUpdate({ previous, checkedAt, update: { windows } })).toBe(previous);
+      expect(
+        applyUsageLimitsUpdate({ previous, checkedAt, update: { complete: true, windows } }),
+      ).toEqual({ checkedAt, windows });
+    }
   });
   it("replaces stale windows and fields only when the report is complete", () => {
     const { resetsAt: _reset, ...currentSession } = session;

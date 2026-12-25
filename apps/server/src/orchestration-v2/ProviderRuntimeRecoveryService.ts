@@ -584,6 +584,8 @@ export const make = Effect.gen(function* () {
         });
       }
       for (const run of resentRuns) {
+        // The pre-restart hold is recomputed by the resend's own acquire.
+        const { quotaHold: _staleQuotaHold, ...payload } = run;
         events.push({
           id: yield* allocateEventId(),
           type: "run.updated",
@@ -591,7 +593,7 @@ export const make = Effect.gen(function* () {
           runId: run.id,
           providerInstanceId: run.providerInstanceId,
           occurredAt: now,
-          payload: run,
+          payload,
         });
       }
       const retryableRuns = unstartedRuns.filter(

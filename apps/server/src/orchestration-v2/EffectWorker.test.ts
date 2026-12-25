@@ -1,3 +1,4 @@
+import type { SDKControlGetUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 import { assert, it } from "@effect/vitest";
 import {
   CheckpointId,
@@ -12,9 +13,15 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { OrchestrationV2RunQuotaHold } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { VcsProcessExitError } from "@t3tools/contracts/vcs";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { applyUsageLimitsUpdate } from "@t3tools/provider-core/server/usageLimits";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -23,13 +30,18 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlError from "effect/sql/SqlError";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
+import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -195,6 +207,421 @@ it.effect(
         DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
       ),
     ),
+);
+
+const quotaScheduler = Effect.fn("EffectWorker.test.quotaScheduler")(function* (
+  driverName: "claudeAgent" | "codex" | "opencode",
+) {
+  const now = yield* DateTime.now;
+  const at = (seconds: number) => DateTime.formatIso(DateTime.add(now, { seconds }));
+  const instanceId = ProviderInstanceId.make(driverName);
+  const driver = ProviderDriverKind.make(driverName);
+  const provider: ServerProvider = {
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: at(0),
+    models: [
+      {
+        slug: "claude-opus",
+        aliases: ["large"],
+        name: "Opus",
+        isCustom: false,
+        capabilities: null,
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  };
+  const instance: ProviderInstance = {
+    instanceId,
+    driverKind: driver,
+    continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+    displayName: undefined,
+    enabled: true,
+    snapshot: {
+      getSnapshot: Effect.succeed(provider),
+      refresh: Effect.succeed(provider),
+      isAwaitingFirstCheck: Effect.succeed(true),
+      streamChanges: Stream.empty,
+      applyUsageLimits: () => Effect.void,
+      resolveMaintenance: () => Effect.die("unexpected maintenance"),
+    },
+    get orchestrationAdapter(): never {
+      throw new Error("unexpected session");
+    },
+    get textGeneration(): never {
+      throw new Error("unexpected text generation");
+    },
+  };
+  const changes = yield* Queue.unbounded<[ServerProviderUsageLimits, Deferred.Deferred<void>]>();
+  const publish = Effect.fn(function* (limits: ServerProviderUsageLimits) {
+    const handled = yield* Deferred.make<void>();
+    yield* Queue.offer(changes, [limits, handled]);
+    yield* Deferred.await(handled);
+  });
+  const defaults = yield* Layer.build(
+    Layer.merge(ProviderInstanceRegistry.layerEmpty, ProviderRegistry.layerEmpty),
+  );
+  const context = yield* Layer.build(DelegateLaunches.layer).pipe(
+    Effect.provideService(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+      ...Context.get(defaults, ProviderInstanceRegistry.ProviderInstanceRegistry),
+      getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+      listInstances: Effect.succeed([instance]),
+    }),
+    Effect.provideService(ProviderRegistry.ProviderRegistry, {
+      ...Context.get(defaults, ProviderRegistry.ProviderRegistry),
+      streamChanges: Stream.fromQueue(changes).pipe(
+        Stream.flatMap(([usageLimits, handled]) =>
+          Stream.concat(
+            Stream.make([{ ...provider, usageLimits }]),
+            Stream.fromEffect(Deferred.succeed(handled, undefined)).pipe(Stream.drain),
+          ),
+        ),
+      ),
+    }),
+  );
+  const launches = Context.get(context, DelegateLaunches.DelegateLaunches);
+  const updates = yield* Queue.unbounded<OrchestrationV2RunQuotaHold | undefined>();
+  const slot: DelegateLaunches.LaunchSlot = {
+    capacity: 1,
+    release: Effect.void,
+    setQuotaHold: (hold) => Queue.offer(updates, hold).pipe(Effect.asVoid),
+  };
+  const limited = {
+    id: TurnItemId.make("quota"),
+    providerThreadId,
+    startedAt: now,
+    updatedAt: now,
+    status: "failed",
+    failure: {
+      class: "usage_limit",
+      code: null,
+      message: "quota",
+      retryable: false,
+      resetAt: at(60),
+    },
+  } as const;
+  return { instanceId, launches, publish, at, slot, updates, limited };
+});
+
+it.effect(
+  "a fresh empty probe clears account and named allowances without shortening a retry or gateway hold",
+  () =>
+    Effect.gen(function* () {
+      const { instanceId, launches, publish, at, slot, updates, limited } =
+        yield* quotaScheduler("claudeAgent");
+      const named = { model: "claude-opus", windowId: "seven_day_opus", resetAt: at(120) };
+      yield* launches.observe(
+        instanceId,
+        {
+          ...limited,
+          status: "running",
+          retry: { attempt: 1, maxAttempts: null, retryDelayMs: 10_000 },
+        },
+        {
+          timedRetries: new Map(),
+          model: named.model,
+          modelCooldown: { ...named, accountResetAt: at(60) },
+        },
+      );
+      yield* launches.observe(instanceId, limited, {
+        timedRetries: new Map(),
+        model: "gateway",
+        modelCooldown: { model: "gateway", resetAt: at(180) },
+      });
+      const pending = yield* launches
+        .acquire(instanceId, threadId, RunAttemptId.make("held"), slot, "large")
+        .pipe(Effect.forkScoped);
+      const scoped = { scope: "model", resetAt: at(120) };
+      assert.deepEqual(yield* Queue.take(updates), scoped);
+      const window = { id: named.windowId, kind: "weekly", usedPercent: 0, label: "Opus" } as const;
+      const partial = applyUsageLimitsUpdate({
+        previous: undefined,
+        checkedAt: at(3),
+        update: { windows: [window] },
+      });
+      assert.isDefined(partial);
+      for (const report of [
+        { checkedAt: at(0), windows: [] },
+        { checkedAt: at(1), windows: [], unavailable: { reason: "probeFailed" } },
+        { checkedAt: at(2), windows: [], unavailable: { reason: "unsupported" } },
+        { checkedAt: at(2), windows: [], needsUsageAccess: true },
+        partial,
+      ] as const) {
+        yield* publish(report);
+        assert.deepEqual(yield* launches.quotaHoldFor(instanceId, "large"), scoped);
+        assert.deepEqual(yield* launches.quotaHoldFor(instanceId), {
+          scope: "account",
+          resetAt: at(60),
+        });
+      }
+      const account = { ...window, id: "seven_day", usedPercent: 100, resetsAt: at(60) };
+      yield* publish({ checkedAt: at(4), windows: [account] });
+      assert.deepEqual(yield* Queue.take(updates), { scope: "account", resetAt: at(60) });
+      yield* publish({
+        checkedAt: at(5),
+        windows: [account, { ...window, usedPercent: 100, resetsAt: at(150) }],
+      });
+      assert.deepEqual(yield* Queue.take(updates), { scope: "model", resetAt: at(150) });
+      yield* publish({ checkedAt: at(6), windows: [] });
+      assert.isUndefined(yield* Queue.take(updates));
+      assert.isUndefined(yield* launches.quotaHoldFor(instanceId, "large"));
+      assert.deepEqual(yield* launches.quotaHoldFor(instanceId, "gateway"), {
+        scope: "model",
+        resetAt: at(180),
+      });
+      yield* TestClock.adjust(9_999);
+      assert.isUndefined(pending.pollUnsafe());
+      yield* TestClock.adjust(1);
+      assert.isTrue(yield* (yield* Fiber.join(pending)).valid);
+      assert.equal(yield* Queue.size(updates), 0);
+    }),
+);
+
+it.effect(
+  "a pending startup probe is hidden and a slow hold write leaves other accounts free",
+  () =>
+    Effect.gen(function* () {
+      const { instanceId, launches, publish, at, slot, updates, limited } =
+        yield* quotaScheduler("claudeAgent");
+      yield* launches.observe(instanceId, {
+        model: "claude-opus",
+        updatedAt: limited.updatedAt,
+        resetAt: at(60),
+      });
+      assert.deepEqual(yield* launches.quotaBlocks, [[instanceId, null]]);
+      assert.isUndefined(yield* launches.quotaHoldFor(instanceId));
+      yield* publish({ checkedAt: at(1), windows: [] });
+      assert.deepEqual(yield* launches.quotaBlocks, []);
+      const written = yield* Deferred.make<void>();
+      const grant = yield* launches.acquire(instanceId, threadId, RunAttemptId.make("retry"), {
+        ...slot,
+        setQuotaHold: (hold) =>
+          Queue.offer(updates, hold).pipe(
+            Effect.andThen(hold ? Deferred.await(written) : Effect.void),
+          ),
+      });
+      assert.equal(yield* Queue.size(updates), 0);
+      yield* launches.observe(instanceId, limited);
+      assert.isFalse(yield* grant.valid);
+      const retried = yield* grant.retry.pipe(Effect.forkScoped);
+      assert.deepEqual(yield* Queue.take(updates), { scope: "account", resetAt: at(60) });
+      yield* launches
+        .acquire(ProviderInstanceId.make("other"), threadId, RunAttemptId.make("other"), slot)
+        .pipe(Effect.scoped);
+      yield* TestClock.adjust("1 minute");
+      yield* Deferred.succeed(written, undefined);
+      yield* Fiber.join(retried);
+      assert.isUndefined(yield* Queue.take(updates));
+      assert.isUndefined(yield* launches.quotaHoldFor(instanceId));
+      assert.isTrue(yield* grant.valid);
+    }),
+);
+
+it.effect("an unchanged session tick cannot clear a newer Claude Opus hold", () =>
+  Effect.gen(function* () {
+    const { instanceId, launches, publish, at, limited } = yield* quotaScheduler("claudeAgent");
+    const session = {
+      id: "five_hour",
+      kind: "session",
+      label: "Session",
+      usedPercent: 20,
+    } as const;
+    const probe = { checkedAt: at(0), windows: [session] };
+    yield* publish(probe);
+    yield* TestClock.adjust("1 second");
+    const model = "claude-opus";
+    yield* launches.observe(
+      instanceId,
+      { ...limited, updatedAt: yield* DateTime.now },
+      {
+        model,
+        timedRetries: new Map(),
+        modelCooldown: { model, windowId: "seven_day_opus", resetAt: at(120) },
+      },
+    );
+    yield* TestClock.adjust("1 minute");
+    const tick = applyUsageLimitsUpdate({
+      previous: probe,
+      update: { windows: [session] },
+      checkedAt: at(61),
+    });
+    assert.isDefined(tick);
+    yield* publish(tick);
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, model), {
+      scope: "model",
+      resetAt: at(120),
+    });
+    yield* publish({ ...probe, checkedAt: at(62) });
+    assert.isUndefined(yield* launches.quotaHoldFor(instanceId, model));
+  }),
+);
+
+function claudeProbe(
+  checkedAt: string,
+  rate_limits: NonNullable<SDKControlGetUsageResponse["rate_limits"]>,
+) {
+  return claudeUsageResponseToLimits({
+    checkedAt,
+    response: { rate_limits_available: true, rate_limits },
+  }).limits;
+}
+
+it.effect(
+  "an incomplete Claude probe can extend an account hold but cannot release a parked start",
+  () =>
+    Effect.gen(function* () {
+      const { instanceId, launches, publish, at, limited, slot, updates } =
+        yield* quotaScheduler("claudeAgent");
+      const model = "claude-opus";
+      yield* launches.observe(instanceId, limited, {
+        model,
+        timedRetries: new Map(),
+        modelCooldown: {
+          model,
+          windowId: "seven_day_opus",
+          resetAt: at(180),
+          accountResetAt: at(60),
+        },
+      });
+      const pending = yield* launches
+        .acquire(instanceId, threadId, RunAttemptId.make("account"), slot)
+        .pipe(Effect.forkScoped);
+      const initial = { scope: "account", resetAt: at(60) };
+      assert.deepEqual(yield* Queue.take(updates), initial);
+      const unknown = { utilization: null, resets_at: at(180) };
+      yield* publish(claudeProbe(at(1), { five_hour: unknown, model_scoped: [] }));
+      assert.deepEqual(yield* launches.quotaHoldFor(instanceId), initial);
+      assert.deepEqual(yield* launches.quotaHoldFor(instanceId, model), initial);
+      yield* publish(
+        claudeProbe(at(2), {
+          five_hour: unknown,
+          seven_day: { utilization: 100, resets_at: at(120) },
+        }),
+      );
+      const extended = { scope: "account", resetAt: at(120) };
+      assert.deepEqual(yield* Queue.take(updates), extended);
+      yield* publish(
+        claudeProbe(at(3), {
+          five_hour: { utilization: 10, resets_at: at(90) },
+          seven_day: unknown,
+        }),
+      );
+      assert.deepEqual(yield* launches.quotaHoldFor(instanceId), extended);
+      assert.isUndefined(pending.pollUnsafe());
+      yield* publish(claudeProbe(at(4), { five_hour: null, seven_day: null }));
+      assert.isUndefined(yield* Queue.take(updates));
+      assert.isTrue(yield* (yield* Fiber.join(pending)).valid);
+    }),
+);
+
+it.effect("a Claude probe releases only the model allowances it can account for", () =>
+  Effect.gen(function* () {
+    const { instanceId, launches, publish, at, limited } = yield* quotaScheduler("claudeAgent");
+    const opus = "claude-opus";
+    const fable = "claude-fable";
+    for (const [model, windowId] of [
+      [opus, "seven_day_opus"],
+      [fable, "seven_day_overage_included"],
+      ["gateway", undefined],
+    ] as const) {
+      yield* launches.observe(instanceId, limited, {
+        model,
+        timedRetries: new Map(),
+        modelCooldown: { model, windowId, resetAt: at(120) },
+      });
+    }
+    const probe = (
+      seconds: number,
+      rateLimits: NonNullable<SDKControlGetUsageResponse["rate_limits"]>,
+    ) =>
+      claudeProbe(at(seconds), { five_hour: { utilization: 30, resets_at: null }, ...rateLimits });
+    const held = { scope: "model", resetAt: at(120) };
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, fable), held);
+    const tick = applyUsageLimitsUpdate({
+      previous: probe(1, { seven_day_opus: { utilization: 100, resets_at: at(180) } }),
+      update: {
+        windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 31 }],
+      },
+      checkedAt: at(2),
+    });
+    assert.isDefined(tick);
+    yield* publish(tick);
+    const extended = { scope: "model", resetAt: at(180) };
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, opus), extended);
+    yield* publish(probe(3, {}));
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, opus), extended);
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, fable), held);
+    yield* publish(
+      probe(4, {
+        model_scoped: [{ display_name: "Fable", utilization: null, resets_at: null }],
+      }),
+    );
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, opus), extended);
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, fable), held);
+    yield* publish(
+      probe(5, {
+        seven_day_opus: null,
+        model_scoped: [{ display_name: "Fable", utilization: 100, resets_at: at(180) }],
+      }),
+    );
+    assert.isUndefined(yield* launches.quotaHoldFor(instanceId, opus));
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, fable), extended);
+    yield* publish(probe(6, { model_scoped: [] }));
+    assert.isUndefined(yield* launches.quotaHoldFor(instanceId, fable));
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, "gateway"), held);
+  }),
+);
+
+it.effect("a Spark-only probe preserves a Codex account hold until a main allowance probe", () =>
+  Effect.gen(function* () {
+    const { instanceId, launches, publish, at, limited } = yield* quotaScheduler("codex");
+    yield* launches.observe(instanceId, limited);
+    const spark = { limitId: "codex_bengalfox", primary: { usedPercent: 10 } };
+    yield* publish(
+      codexRateLimitsToLimits({
+        checkedAt: at(1),
+        snapshot: spark,
+        rateLimitsByLimitId: { codex_bengalfox: spark },
+      }),
+    );
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId), {
+      scope: "account",
+      resetAt: at(60),
+    });
+    yield* publish(
+      codexRateLimitsToLimits({
+        checkedAt: at(2),
+        snapshot: { limitId: "codex", primary: null, secondary: null },
+      }),
+    );
+    assert.isUndefined(yield* launches.quotaHoldFor(instanceId));
+  }),
+);
+
+it.effect("an unrelated OpenCode upstream's filtered empty pool cannot clear a Go hold", () =>
+  Effect.gen(function* () {
+    const { instanceId, launches, publish, at, limited } = yield* quotaScheduler("opencode");
+    const model = "opencode-go/default";
+    yield* launches.observe(instanceId, limited, { model, timedRetries: new Map() });
+    yield* publish({
+      checkedAt: at(1),
+      windows: [
+        { id: "other", kind: "weekly", label: "Other", usedPercent: 0, providerIds: ["other"] },
+      ],
+    });
+    assert.deepEqual(yield* launches.quotaHoldFor(instanceId, model), {
+      scope: "account",
+      resetAt: at(60),
+    });
+    yield* publish({ checkedAt: at(2), credentialFingerprint: "workspace:current", windows: [] });
+    assert.isUndefined(yield* launches.quotaHoldFor(instanceId, model));
+  }),
 );
 
 const lockedIndexMessage =

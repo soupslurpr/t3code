@@ -972,6 +972,12 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+export const OrchestrationV2RunQuotaHold = Schema.Struct({
+  scope: Schema.Literals(["account", "model"]),
+  resetAt: IsoDateTime,
+});
+export type OrchestrationV2RunQuotaHold = typeof OrchestrationV2RunQuotaHold.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -985,6 +991,7 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  quotaHold: Schema.optional(OrchestrationV2RunQuotaHold),
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
@@ -2858,6 +2865,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   activityRunStatus: Schema.optional(
     Schema.NullOr(Schema.Literals(["preparing", "starting", "running", "waiting"])),
   ),
+  activityRunQuotaHold: Schema.optional(OrchestrationV2RunQuotaHold),
   blockedOnThreadWait: Schema.optional(Schema.Boolean),
   /** Set only while some run blocks a user-started move, a queued one held after Stop included. */
   handoffBlocked: Schema.optional(Schema.Literal(true)),
@@ -2954,6 +2962,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   activeRunId: Schema.optionalKey(OrchestrationV2ThreadShell.fields.activeRunId),
   activityRunStartedAt: OrchestrationV2ThreadShell.fields.activityRunStartedAt,
   activityRunStatus: OrchestrationV2ThreadShell.fields.activityRunStatus,
+  activityRunQuotaHold: OrchestrationV2ThreadShell.fields.activityRunQuotaHold,
   blockedOnThreadWait: OrchestrationV2ThreadShell.fields.blockedOnThreadWait,
   handoffBlocked: OrchestrationV2ThreadShell.fields.handoffBlocked,
   status: Schema.optionalKey(OrchestrationV2ThreadShell.fields.status),

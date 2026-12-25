@@ -16,6 +16,7 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
+  TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import { GitCommandError } from "@t3tools/contracts/git";
@@ -70,6 +71,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
 import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
@@ -91,6 +93,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
@@ -292,6 +295,29 @@ const makeProject = (
   ...overrides,
 });
 
+const providerSnapshot = (input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  readonly model?: string;
+  readonly enabled?: boolean;
+}): ServerProvider => ({
+  instanceId: input.instanceId,
+  driver: input.driver,
+  enabled: input.enabled ?? true,
+  installed: input.enabled !== false,
+  version: input.enabled === false ? null : "test",
+  status: input.enabled === false ? "disabled" : "ready",
+  auth: { status: input.enabled === false ? "unknown" : "authenticated" },
+  ...(input.enabled === false ? { message: "Provider is disabled in T3 Code settings." } : {}),
+  checkedAt: "2026-09-13T00:00:00.000Z",
+  models:
+    input.model === undefined
+      ? []
+      : [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+});
+
 const emptyDispatchResult: Orchestrator.OrchestratorV2DispatchResult = {
   sequence: 1,
   storedEvents: [],
@@ -408,6 +434,9 @@ interface McpServiceOverrides {
   readonly wrapScheduledTasks?: (
     real: ScheduledTaskService.ScheduledTaskService["Service"],
   ) => ScheduledTaskService.ScheduledTaskService["Service"];
+  readonly wrapRemoteDelegation?: (
+    real: RemoteDelegation.RemoteDelegation["Service"],
+  ) => RemoteDelegation.RemoteDelegation["Service"];
 }
 
 const layerOrchestratorMcp = (
@@ -488,6 +517,17 @@ const layerOrchestratorMcp = (
         Layer.effect(
           ScheduledTaskService.ScheduledTaskService,
           Effect.map(ScheduledTaskService.ScheduledTaskService, wrap),
+        ),
+      ),
+    );
+  }
+  if (overrides.wrapRemoteDelegation !== undefined) {
+    const wrap = overrides.wrapRemoteDelegation;
+    layer = layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          RemoteDelegation.RemoteDelegation,
+          Effect.map(RemoteDelegation.RemoteDelegation, wrap),
         ),
       ),
     );
@@ -906,6 +946,372 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         ),
       );
     }),
+  );
+
+  it.effect(
+    "surfaces live quota holds on delegated starting runs, ends wait mode early, and keeps foreground runs clear",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-quota-parent");
+        const childThreadId = ThreadId.make("thread:mcp-quota-child");
+        const foregroundThreadId = ThreadId.make("thread:mcp-quota-foreground");
+        const taskId = NodeId.make("node:mcp-quota-task");
+        const childRunId = RunId.make("run:mcp-quota-child");
+        const foregroundRunId = RunId.make("run:mcp-quota-foreground");
+        const instanceId = ProviderInstanceId.make("codex");
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+        const parentRun = makeRun({
+          id: RunId.make("run:mcp-quota-parent"),
+          threadId: parentThreadId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          rootNodeId: NodeId.make("node:mcp-quota-parent-root"),
+          status: "running",
+        });
+        const childMessage = makeMessage({
+          id: MessageId.make("message:mcp-quota-child-user"),
+          threadId: childThreadId,
+          runId: childRunId,
+          role: "user",
+          createdBy: "agent",
+          creationSource: "mcp",
+          text: "Check quota hold",
+        });
+        const childRun = makeRun({
+          id: childRunId,
+          threadId: childThreadId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          userMessageId: childMessage.id,
+          status: "starting",
+          startedAt: null,
+        });
+        let currentChildRun = childRun;
+        const foregroundMessage = makeMessage({
+          id: MessageId.make("message:mcp-quota-foreground-user"),
+          threadId: foregroundThreadId,
+          runId: foregroundRunId,
+          role: "user",
+          createdBy: "user",
+          creationSource: "web",
+          text: "Foreground prompt",
+        });
+        const foregroundRun = makeRun({
+          id: foregroundRunId,
+          threadId: foregroundThreadId,
+          ordinal: 1,
+          providerInstanceId: instanceId,
+          userMessageId: foregroundMessage.id,
+          status: "starting",
+          startedAt: null,
+        });
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRun.id,
+          childThreadId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+          status: "running",
+          completionDelivery: { state: "pending", observedByRunId: null },
+        });
+        const parentProjection = makeThreadProjection(parentThreadId, {
+          thread: { providerInstanceId: instanceId },
+          runs: [parentRun],
+          subagents: [task],
+        });
+        const childProjection = makeThreadProjection(childThreadId, {
+          thread: {
+            title: "Quota-held Child",
+            providerInstanceId: instanceId,
+            lineage: {
+              parentThreadId,
+              rootThreadId: parentThreadId,
+              relationshipToParent: "subagent",
+              sideChat: false,
+            },
+          },
+          runs: [childRun],
+          messages: [childMessage],
+        });
+        const foregroundProjection = makeThreadProjection(foregroundThreadId, {
+          thread: { title: "Foreground Thread", providerInstanceId: instanceId },
+          runs: [foregroundRun],
+          messages: [foregroundMessage],
+        });
+        const currentChildProjection = () => ({ ...childProjection, runs: [currentChildRun] });
+        const parentShell = ProjectionStore.threadShellFromProjection(parentProjection);
+        const foregroundShell = ProjectionStore.threadShellFromProjection(foregroundProjection);
+        const dispatchedCommands = yield* Ref.make<ReadonlyArray<string>>([]);
+        const scope: McpInvocationScope = {
+          environmentId: defaultEnvDescriptor.environmentId,
+          requestNamespace: "provider-session:mcp-quota",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-quota",
+            providerInstanceId: instanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+        };
+        const launchesLayer = DelegateLaunches.layer.pipe(
+          Layer.provide(ProviderInstanceRegistry.layerEmpty),
+        );
+        const serviceLayer = Layer.merge(
+          launchesLayer,
+          layerOrchestratorMcp({
+            providers: [
+              providerSnapshot({
+                instanceId,
+                driver: ProviderDriverKind.make("codex"),
+                model: "gpt-5.4",
+              }),
+            ],
+            adapterInstanceIds: [instanceId],
+            wrapThreads: (real) =>
+              ThreadManagementService.ThreadManagementService.of({
+                ...real,
+                getThreadShell: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentShell
+                      : threadId === childThreadId
+                        ? ProjectionStore.threadShellFromProjection(currentChildProjection())
+                        : threadId === foregroundThreadId
+                          ? foregroundShell
+                          : null,
+                  ),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection
+                      : threadId === childThreadId
+                        ? currentChildProjection()
+                        : foregroundProjection,
+                  ),
+                getProjectThreadRecords: ({ threadId }) =>
+                  Effect.succeed(
+                    threadId === parentThreadId
+                      ? parentProjection
+                      : threadId === childThreadId
+                        ? currentChildProjection()
+                        : foregroundProjection,
+                  ),
+                getRunCount: () => Effect.succeed(1),
+                getTimelinePage: () =>
+                  Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+                getThreadEventSequence: () => Effect.succeed(0),
+                delegatedTaskResultPending: () => Effect.succeed(false),
+                findAppOwnedTaskThreadId: () => Effect.succeed(null),
+                dispatch: (command) =>
+                  Ref.update(dispatchedCommands, (types) => [...types, command.type]).pipe(
+                    Effect.as(
+                      command.type === "delegated_task.request"
+                        ? {
+                            sequence: 1,
+                            storedEvents: [
+                              subagentUpdatedEvent(1, task),
+                              runCreatedEvent(2, childRun),
+                            ],
+                          }
+                        : emptyDispatchResult,
+                    ),
+                  ),
+              }),
+          }).pipe(Layer.provide(launchesLayer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const launches = yield* DelegateLaunches.DelegateLaunches;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          yield* launches.observe(instanceId, {
+            id: TurnItemId.make("quota-limit"),
+            providerThreadId: null,
+            startedAt: now,
+            status: "failed",
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              code: "usageLimitExceeded",
+              message: "Quota exhausted",
+              retryable: true,
+              resetAt,
+            },
+          });
+
+          const status = yield* service.taskStatus(scope, taskId);
+          assert.equal(status.status, "starting");
+          assert.deepEqual(status.quotaHold, { scope: "account", resetAt });
+          assert.include(status.next ?? "", resetAt);
+          assert.include(status.next ?? "", "task_cancel");
+
+          const childRead = yield* service.readThread(scope, { threadId: childThreadId });
+          assert.deepEqual(childRead.thread.quotaHold, { scope: "account", resetAt });
+          assert.deepEqual(childRead.recentRuns[0]?.quotaHold, { scope: "account", resetAt });
+
+          // A steering restart preserves the original run's startedAt while status returns to starting.
+          currentChildRun = { ...childRun, startedAt: now };
+          const restartedStatus = yield* service.taskStatus(scope, taskId);
+          assert.deepEqual(restartedStatus.quotaHold, { scope: "account", resetAt });
+          const restartedRead = yield* service.readThread(scope, { threadId: childThreadId });
+          assert.deepEqual(restartedRead.thread.quotaHold, { scope: "account", resetAt });
+          assert.deepEqual(restartedRead.recentRuns[0]?.quotaHold, { scope: "account", resetAt });
+          currentChildRun = childRun;
+
+          const foregroundRead = yield* service.readThread(scope, {
+            threadId: foregroundThreadId,
+          });
+          assert.isUndefined(foregroundRead.thread.quotaHold);
+          assert.isUndefined(foregroundRead.recentRuns[0]?.quotaHold);
+
+          const waited = yield* service.delegateTask(scope, {
+            task: "Check quota hold",
+            mode: "wait",
+            timeoutMs: 30_000,
+          });
+          assert.equal(waited.status, "starting");
+          assert.isFalse(waited.waitTimedOut);
+          assert.deepEqual(waited.quotaHold, { scope: "account", resetAt });
+          assert.include(waited.next ?? "", "task_cancel");
+          assert.include(yield* Ref.get(dispatchedCommands), "delegated_task.wake-policy");
+
+          const steerFailure = OrchestratorMcpService.threadManagementFailure(
+            new ThreadManagementService.ThreadManagementNoSteerableRunError({
+              threadId: childThreadId,
+              quotaHold: { scope: "account", resetAt },
+            }),
+          );
+          assert.equal(steerFailure.code, "thread_not_sendable");
+          assert.include(steerFailure.message, resetAt);
+          assert.include(steerFailure.message, "task_cancel");
+          assert.notInclude(steerFailure.message, 'mode: "auto"');
+        }).pipe(Effect.provide(serviceLayer));
+      }),
+  );
+
+  it.effect(
+    "rechecks a preparing remote delegate until quota-held or running during mode=wait",
+    () =>
+      Effect.gen(function* () {
+        const parentThreadId = ThreadId.make("thread:mcp-remote-quota-parent");
+        const taskId = NodeId.make("node:mcp-remote-quota-task");
+        const remoteEnv = EnvironmentId.make("env:mcp-remote-quota-peer");
+        const remoteThreadId = ThreadId.make("thread:mcp-remote-quota-child");
+        const remoteRunId = RunId.make("run:mcp-remote-quota-child");
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 2 }));
+        const remoteStatus = yield* Ref.make<{
+          readonly status: OrchestrationV2Run["status"];
+          readonly quotaHold?: { readonly scope: "account" | "model"; readonly resetAt: string };
+        } | null>({ status: "preparing" });
+        const statusReads = yield* Ref.make(0);
+        const parentRun = makeRun({
+          id: RunId.make("run:mcp-remote-quota-parent"),
+          threadId: parentThreadId,
+          status: "running",
+        });
+        const remoteSubagent = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          runId: parentRun.id,
+          childThreadId: null,
+          status: "running",
+          remoteChild: {
+            environmentId: remoteEnv,
+            label: "Peer Box",
+            threadId: remoteThreadId,
+            runId: remoteRunId,
+            title: "Remote quota task",
+          },
+        });
+        const parentProjection = makeThreadProjection(parentThreadId, {
+          runs: [parentRun],
+          subagents: [remoteSubagent],
+        });
+        const scope = {
+          environmentId: EnvironmentId.make("env:mcp-remote-quota-local"),
+          requestNamespace: "mcp:remote-quota-test",
+          thread: {
+            threadId: parentThreadId,
+            providerSessionId: "provider-session:mcp-remote-quota",
+            providerInstanceId: parentRun.providerInstanceId,
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"] as const),
+          issuedAt: 1,
+        };
+
+        const serviceLayer = layerOrchestratorMcp({
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              getThreadShell: (threadId) =>
+                threadId === parentThreadId
+                  ? Effect.succeed(ProjectionStore.threadShellFromProjection(parentProjection))
+                  : real.getThreadShell(threadId),
+              getThreadRecords: (threadId, kinds, options) =>
+                threadId === parentThreadId
+                  ? Effect.succeed(parentProjection)
+                  : real.getThreadRecords(threadId, kinds, options),
+              getThreadEventSequence: () => Effect.succeed(1),
+              streamStoredEventsFrom: () => Stream.never,
+              dispatch: () => Effect.succeed({ sequence: 2, storedEvents: [] }),
+            }),
+          wrapRemoteDelegation: (real) =>
+            RemoteDelegation.RemoteDelegation.of({
+              ...real,
+              delegate: () => Effect.succeed({ taskId }),
+              runStatus: () =>
+                Ref.update(statusReads, (count) => count + 1).pipe(
+                  Effect.andThen(Ref.get(remoteStatus)),
+                ),
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const heldWait = yield* service
+            .delegateTask(scope, {
+              task: "Run on linked peer",
+              target: { environmentId: remoteEnv },
+              mode: "wait",
+              timeoutMs: 30_000,
+            })
+            .pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* Ref.set(remoteStatus, {
+            status: "starting",
+            quotaHold: { scope: "account", resetAt },
+          });
+          yield* TestClock.adjust(Duration.seconds(2));
+          const held = yield* Fiber.join(heldWait);
+          assert.equal(held.status, "starting");
+          assert.isFalse(held.waitTimedOut);
+          assert.deepEqual(held.quotaHold, { scope: "account", resetAt });
+          assert.include(held.next ?? "", resetAt);
+
+          // Once a preparing remote delegate transitions to running, pre-start rechecks stop.
+          yield* Ref.set(remoteStatus, { status: "preparing" });
+          yield* Ref.set(statusReads, 0);
+          const runningWait = yield* service
+            .delegateTask(scope, {
+              task: "Run without quota hold",
+              target: { environmentId: remoteEnv },
+              mode: "wait",
+              timeoutMs: 30_000,
+            })
+            .pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          yield* Ref.set(remoteStatus, { status: "running" });
+          yield* TestClock.adjust(Duration.seconds(2));
+          const readsAfterRunning = yield* Ref.get(statusReads);
+          yield* TestClock.adjust(Duration.seconds(10));
+          assert.equal(yield* Ref.get(statusReads), readsAfterRunning);
+          yield* Fiber.interrupt(runningWait);
+        }).pipe(Effect.provide(serviceLayer));
+      }),
   );
 
   it.effect("takes a silent run's report only from the same task's earlier runs", () =>
@@ -1624,29 +2030,6 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     capabilities: new Set(["orchestration"]),
     issuedAt: 1,
   };
-
-  const providerSnapshot = (input: {
-    readonly instanceId: ProviderInstanceId;
-    readonly driver: ProviderDriverKind;
-    readonly model?: string;
-    readonly enabled?: boolean;
-  }): ServerProvider => ({
-    instanceId: input.instanceId,
-    driver: input.driver,
-    enabled: input.enabled ?? true,
-    installed: input.enabled !== false,
-    version: input.enabled === false ? null : "test",
-    status: input.enabled === false ? "disabled" : "ready",
-    auth: { status: input.enabled === false ? "unknown" : "authenticated" },
-    ...(input.enabled === false ? { message: "Provider is disabled in T3 Code settings." } : {}),
-    checkedAt: "2026-09-13T00:00:00.000Z",
-    models:
-      input.model === undefined
-        ? []
-        : [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
-    slashCommands: [],
-    skills: [],
-  });
 
   const parentProjection = (
     subagents: ReadonlyArray<OrchestrationV2Subagent>,

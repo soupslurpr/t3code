@@ -8,7 +8,11 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type * as CodexErrors from "effect-codex-app-server/errors";
 
-import { clampPercent, makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
+import {
+  clampPercent,
+  makeUsageLimits,
+  modelOnlyUsage,
+} from "@t3tools/provider-core/server/usageLimits";
 import { planUsageWindows } from "@t3tools/shared/usageLimits";
 
 interface CodexRateLimitWindow {
@@ -57,12 +61,16 @@ function labelForKind(kind: ServerProviderUsageWindow["kind"]): string {
   return kind === "session" ? "Session" : kind === "weekly" ? "Weekly" : "Monthly";
 }
 
+// Older CLIs omit the ID when returning the main allowance.
+function isMainAllowance({ limitId }: CodexRateLimitSnapshot) {
+  return !limitId || limitId === "codex";
+}
+
 /** primary/secondary are positions; without windowDurationMins, paid plans use 5-hour/weekly windows and Free/Go use monthly. */
 function codexRateLimitsToWindows(
   snapshot: CodexRateLimitSnapshot,
 ): ReadonlyArray<ServerProviderUsageWindow> {
-  // Keep model-specific limits out of main allowance rows; older CLIs omit limit IDs.
-  if (snapshot.limitId && snapshot.limitId !== "codex") return [];
+  if (!isMainAllowance(snapshot)) return [];
   const isMonthlyPlan = snapshot.planType === "free" || snapshot.planType === "go";
   const positions = [
     ["primary", snapshot.primary, isMonthlyPlan ? MONTH_MINS : SESSION_MINS],
@@ -124,12 +132,14 @@ export function codexRateLimitsToLimits(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
-  const windows = codexRateLimitsToWindows(input.rateLimitsByLimitId?.codex ?? input.snapshot);
+  const snapshot = input.rateLimitsByLimitId?.codex ?? input.snapshot;
+  const limits = makeUsageLimits({
+    checkedAt: input.checkedAt,
+    windows: codexRateLimitsToWindows(snapshot),
+  });
+  if (!isMainAllowance(snapshot)) modelOnlyUsage.add(limits.windows);
   return {
-    ...makeUsageLimits({
-      checkedAt: input.checkedAt,
-      windows,
-    }),
+    ...limits,
     ...(resetCredits ? { resetCredits } : {}),
   };
 }
@@ -172,7 +182,7 @@ export function mergeCodexRateLimits(
   update: CodexRateLimitSnapshot,
 ): CodexRateLimitSnapshot | undefined {
   // Model-specific snapshots must not overwrite the main allowance.
-  if (update.limitId && update.limitId !== "codex") return previous;
+  if (!isMainAllowance(update)) return previous;
   if (!previous) return update;
   return {
     ...previous,

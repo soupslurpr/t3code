@@ -1104,6 +1104,8 @@
   "40672ba298cf084b": [["provider"], "-Sitzung wird fortgesetzt"],
   "8d197b81c6f5e184": ["Verbindung zu ", ["provider"], " wird hergestellt"],
   "050c92d7ab3abe95": [["provider"], " wird gestartet"],
+  "0b1186a9a24b5f46": "Warten auf Kontingent",
+  "63e0dacbba153870": ["Warten auf ", ["provider"], "-Kontingent"],
   "f000b56920d8deae": "Wird gestartet",
   "552052a11ae4c14c": "Inaktiv",
   "522d9cf03359e241": "Wartet",

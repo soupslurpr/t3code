@@ -1088,6 +1088,8 @@
   "40672ba298cf084b": ["Reprise de la session de ", ["provider"]],
   "8d197b81c6f5e184": ["Connexion à ", ["provider"]],
   "050c92d7ab3abe95": ["Démarrage de ", ["provider"]],
+  "0b1186a9a24b5f46": "En attente du quota",
+  "63e0dacbba153870": ["En attente du quota ", ["provider"]],
   "f000b56920d8deae": "Démarrage",
   "552052a11ae4c14c": "Inactif",
   "522d9cf03359e241": "En attente",

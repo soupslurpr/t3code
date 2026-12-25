@@ -25,6 +25,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2RunAttempt,
+  type OrchestrationV2RunQuotaHold,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
@@ -831,6 +832,46 @@ export const layer: Layer.Layer<
         return "settled" as const;
       },
     );
+
+    // The sink merges onto the stored row inside its transaction, so this
+    // admission-time copy is only a payload basis. Never fails admission.
+    const writeQuotaHold =
+      (run: OrchestrationV2Run, attemptId: RunAttemptId) =>
+      (hold: OrchestrationV2RunQuotaHold | undefined): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const eventId = yield* idAllocator.allocate.event({ threadId: run.threadId });
+          const { quotaHold: _staleQuotaHold, ...withoutHold } = run;
+          yield* eventSink.writeIfRunCurrent({
+            threadId: run.threadId,
+            runId: run.id,
+            activeAttemptId: attemptId,
+            expectedStatus: "starting",
+            updateQuotaHoldOnly: true,
+            events: [
+              {
+                id: eventId,
+                type: "run.updated",
+                threadId: run.threadId,
+                runId: run.id,
+                ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+                providerInstanceId: run.providerInstanceId,
+                occurredAt: now,
+                payload: hold === undefined ? withoutHold : { ...run, quotaHold: hold },
+              },
+            ],
+          });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.interrupt
+              : Effect.logWarning(
+                  "Failed to record a run's quota hold",
+                  { threadId: run.threadId, runId: run.id },
+                  cause,
+                ),
+          ),
+        );
 
     /**
      * Moves the provider thread onto a compaction prepared while it worked. A compaction run then
@@ -3964,7 +4005,10 @@ export const layer: Layer.Layer<
                 run.providerInstanceId,
                 thread.delegatedFrom?.threadId ?? thread.lineage.parentThreadId ?? thread.id,
                 run.activeAttemptId,
-                input.launchSlot,
+                {
+                  ...input.launchSlot,
+                  setQuotaHold: writeQuotaHold(run, run.activeAttemptId),
+                },
                 run.modelSelection.model,
                 thread.worktreePath === null ? undefined : path.resolve(thread.worktreePath),
               );

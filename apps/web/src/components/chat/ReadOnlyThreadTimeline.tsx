@@ -10,6 +10,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
+import { useMessages } from "gt-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { useIncrementalTimelineEntries } from "~/hooks/useIncrementalTimelineEntries";
@@ -25,6 +26,7 @@ import {
 import { deriveActiveWorkStartedAt, derivePhase } from "~/session-logic";
 import type { ChatFileAttachment } from "~/types";
 
+import { deriveTimelineWorking } from "../ChatView.logic";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { MessagesTimeline, type MessagesTimelineHistoryControls } from "./MessagesTimeline";
 import { ScrollToEndButton } from "./TimelineOverlays";
@@ -63,6 +65,7 @@ export function ReadOnlyThreadTimeline(props: {
   readonly children: (controls: { readonly scrollToEnd: () => void }) => ReactNode;
 }) {
   const { threadKey, projection } = props;
+  const messages = useMessages();
   const listRef = useRef<LegendListRef | null>(null);
   const composerSlotRef = useRef<HTMLDivElement | null>(null);
   const ownerWindow = useOwnerWindow();
@@ -81,7 +84,12 @@ export function ReadOnlyThreadTimeline(props: {
   const activityRun = deriveThreadActivityRun(projection);
   const runtime = deriveThreadStructureRuntime(projection);
   const runlessWorkStartedAt = deriveRunlessWorkStartedAt(projection);
-  const isWorking = derivePhase(runtime) === "running" || runlessWorkStartedAt !== null;
+  const isWorking = deriveTimelineWorking({
+    phase: derivePhase(runtime),
+    isSendBusy: false,
+    isCompacting: false,
+    runlessWorkStartedAt,
+  });
   const workStartedAt =
     deriveActiveWorkStartedAt(activityRun, runtime, null) ?? runlessWorkStartedAt;
   const runningRunId = runtime?.activeRunId ?? null;
@@ -118,6 +126,14 @@ export function ReadOnlyThreadTimeline(props: {
             timelineEntries={entries}
             isWorking={isWorking}
             activeTurnStartedAt={workStartedAt}
+            providerStartingLabel={
+              activityRun?.providerStartingLabelMsg
+                ? messages(activityRun.providerStartingLabelMsg)
+                : null
+            }
+            providerStarting={
+              activityRun?.providerStartingLabelMsg ? (activityRun.providerStarting ?? null) : null
+            }
             latestRun={activityRun}
             runningRunId={runningRunId}
             turnDiffSummaries={NO_TURN_DIFFS}

@@ -32,6 +32,7 @@ import {
   type OrchestrationV2LinkedSender,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2Run,
+  OrchestrationV2RunQuotaHold,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
@@ -77,6 +78,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as CommandOutputHub from "./CommandOutputHub.ts";
+import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import { providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -339,10 +341,13 @@ export class ThreadManagementNoSteerableRunError extends Schema.TaggedError<Thre
   "ThreadManagementNoSteerableRunError",
   {
     threadId: ThreadId,
+    quotaHold: Schema.optional(OrchestrationV2RunQuotaHold),
   },
 ) {
   override get message(): string {
-    return `Thread ${this.threadId} has no running turn that can be restarted.`;
+    return this.quotaHold === undefined
+      ? `Thread ${this.threadId} has no running turn that can be restarted.`
+      : `Thread ${this.threadId} has not started yet; its turn is held for provider ${this.quotaHold.scope} quota until ${this.quotaHold.resetAt} and cannot be restarted.`;
   }
 }
 
@@ -765,6 +770,7 @@ const make = Effect.gen(function* () {
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+  const launches = yield* Effect.serviceOption(DelegateLaunches.DelegateLaunches);
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
@@ -1072,7 +1078,7 @@ const make = Effect.gen(function* () {
       mode === "queue"
         ? { ...(yield* getProjectThreadRecords(input, [])), runs: [], providerTurns: [] }
         : yield* getProjectThreadRecords(input, ["runs", "providerTurns"], {
-            runStatuses: ["running"],
+            runStatuses: ["running", "starting"],
             runningProviderTurnsOnly: true,
           });
     if (target.thread.archivedAt !== null) {
@@ -1094,7 +1100,37 @@ const make = Effect.gen(function* () {
     const replaysWithoutTarget =
       explicitSteer && steerableRun === undefined && (yield* hasReceipt(input.commandId));
     if (mode === "restart" && steerableRun === undefined && !replaysWithoutTarget) {
-      return yield* new ThreadManagementNoSteerableRunError({ threadId: input.threadId });
+      const startingRun = target.runs
+        .filter((run) => run.status === "starting")
+        .toSorted((left, right) => right.ordinal - left.ordinal)[0];
+      const now = yield* Clock.currentTimeMillis;
+      let quotaHold =
+        startingRun?.quotaHold !== undefined && Date.parse(startingRun.quotaHold.resetAt) > now
+          ? startingRun.quotaHold
+          : undefined;
+      const launchLookup = Option.getOrUndefined(launches);
+      if (
+        quotaHold === undefined &&
+        startingRun !== undefined &&
+        launchLookup !== undefined &&
+        isDelegatedAppThread(target.thread)
+      ) {
+        const isAgentMessage = yield* getProjectThreadRecords(input, ["messages"], {
+          messageIds: [startingRun.userMessageId],
+        }).pipe(
+          Effect.map(({ messages }) => messages.some((message) => message.createdBy === "agent")),
+          Effect.orElseSucceed(() => false),
+        );
+        if (isAgentMessage) {
+          quotaHold = yield* launchLookup
+            .quotaHoldFor(startingRun.providerInstanceId, startingRun.modelSelection.model)
+            .pipe(Effect.orElseSucceed(() => undefined));
+        }
+      }
+      return yield* new ThreadManagementNoSteerableRunError({
+        threadId: input.threadId,
+        ...(quotaHold === undefined ? {} : { quotaHold }),
+      });
     }
     // With nothing to steer, a steer starts or queues a turn as `auto` does. The intent lets
     // dispatch do the same under the thread lock when the turn ends after this check.

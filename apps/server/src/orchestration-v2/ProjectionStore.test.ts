@@ -2093,11 +2093,38 @@ it.effect("SQL queue readiness skips held runs without bypassing active work", (
     );
     for (const shell of [sqlShell, memoryShell]) assert.isTrue(shell.handoffBlocked);
 
+    const quotaHold = { scope: "account" as const, resetAt: "2026-08-01T12:00:00.000Z" };
     const wake = { ...run, id: RunId.make("held-queue:wake"), ordinal: 2 };
+    yield* store.apply({
+      id: EventId.make("held-queue:wake:starting"),
+      type: "run.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...wake, status: "starting", startedAt: null, quotaHold },
+    });
+    const startingSqlShell = (yield* store.getShellSnapshot()).threads.find(
+      (row) => row.id === threadId,
+    )!;
+    const startingMemoryShell = ProjectionStore.threadShellFromProjection(
+      yield* store.getThreadProjection(threadId),
+    );
+    for (const shell of [startingSqlShell, startingMemoryShell])
+      assert.deepEqual(shell.activityRunQuotaHold, quotaHold);
+
     for (const status of ["running", "queued", "completed"] as const) {
       yield* store.apply(
         runEvent(`held-queue:wake:${status}`, "run.updated", { ...wake, status }, now),
       );
+      if (status === "running") {
+        const runningSqlShell = (yield* store.getShellSnapshot()).threads.find(
+          (row) => row.id === threadId,
+        )!;
+        const runningMemoryShell = ProjectionStore.threadShellFromProjection(
+          yield* store.getThreadProjection(threadId),
+        );
+        for (const shell of [runningSqlShell, runningMemoryShell])
+          assert.isUndefined(shell.activityRunQuotaHold);
+      }
       assert.equal(yield* store.canStartQueuedRun(threadId), status === "queued");
     }
     assert.deepEqual((yield* store.getThreadProjection(threadId)).runs[0], held);

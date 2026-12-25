@@ -11,6 +11,7 @@ import {
   type ThreadSubagentOverviewRow,
   type ThreadTurnSubagents,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { quotaWaitLabelMsg } from "@t3tools/client-runtime/state/thread-execution";
 import type { SubagentWorkflowGroup } from "@t3tools/client-runtime/state/subagentRuntime";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -21,6 +22,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { formatDuration, formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
@@ -584,7 +586,7 @@ function AgentRow(props: {
   if (props.row.stopTarget !== null) {
     return <StoppableAgentRow key={props.row.key} {...props} />;
   }
-  return <AgentRowBody {...props} stop={null} />;
+  return <ResolvedAgentRow {...props} stop={null} />;
 }
 
 function StoppableAgentRow(props: {
@@ -604,7 +606,52 @@ function StoppableAgentRow(props: {
     active: row.active,
     stopTarget: row.stopTarget,
   });
-  return <AgentRowBody {...props} stop={stop} />;
+  return <ResolvedAgentRow {...props} stop={stop} />;
+}
+
+function ResolvedAgentRow(props: {
+  readonly row: ThreadSubagentOverviewRow;
+  readonly level: number;
+  readonly branch: TreeRowProps["branch"];
+  readonly stem: TreeRowProps["stem"];
+  readonly trunkLines?: ReadonlyArray<TrunkLine>;
+  readonly tree: AgentTreeContext;
+  readonly stop: TreeRowStop | null;
+}) {
+  const remoteChild = props.row.subagent?.remoteChild;
+  if (
+    props.row.active &&
+    props.row.childShell === null &&
+    remoteChild !== undefined &&
+    props.tree.reach.ownConnection(remoteChild.environmentId)?.connected === true
+  ) {
+    return <ConnectedRemoteAgentRow {...props} remoteChild={remoteChild} />;
+  }
+  return <AgentRowBody {...props} />;
+}
+
+function ConnectedRemoteAgentRow(props: {
+  readonly row: ThreadSubagentOverviewRow;
+  readonly level: number;
+  readonly branch: TreeRowProps["branch"];
+  readonly stem: TreeRowProps["stem"];
+  readonly trunkLines?: ReadonlyArray<TrunkLine>;
+  readonly tree: AgentTreeContext;
+  readonly stop: TreeRowStop | null;
+  readonly remoteChild: NonNullable<OrchestrationV2Subagent["remoteChild"]>;
+}) {
+  const remoteShell =
+    useQuietThreadShell({
+      environmentId: props.remoteChild.environmentId,
+      threadId: props.remoteChild.threadId,
+    })?.source ?? null;
+  const remoteServerConfig = useEnvironmentServerConfig(props.remoteChild.environmentId);
+  const remoteProvider = remoteServerConfig?.providers.find(
+    (provider) => provider.instanceId === props.row.subagent?.providerInstanceId,
+  );
+  return (
+    <AgentRowBody {...props} childShellOverride={remoteShell} remoteProvider={remoteProvider} />
+  );
 }
 
 function AgentRowBody(props: {
@@ -615,10 +662,13 @@ function AgentRowBody(props: {
   readonly trunkLines?: ReadonlyArray<TrunkLine>;
   readonly tree: AgentTreeContext;
   readonly stop: TreeRowStop | null;
+  readonly childShellOverride?: OrchestrationV2ThreadShell | null;
+  readonly remoteProvider?: ServerProvider | undefined;
 }) {
   const { row, tree } = props;
   const gt = useGT();
   const messages = useMessages();
+  const childShell = props.childShellOverride ?? row.childShell;
   const displaySubagent =
     row.subagent ??
     (row.childShell !== null
@@ -648,6 +698,18 @@ function AgentRowBody(props: {
         ? { environmentId: tree.environmentId, threadId: row.childThreadId }
         : null;
   const presentation = resolveSubagentRowPresentation(displaySubagent, target !== null, messages);
+  const quotaHeldProvider =
+    props.remoteProvider ??
+    tree.providerLookup.byInstanceId.get(displaySubagent.providerInstanceId)?.provider;
+  const statusLabel =
+    row.active && childShell?.activityRunQuotaHold !== undefined
+      ? messages(
+          quotaWaitLabelMsg({
+            driver: quotaHeldProvider?.driver ?? row.subagent?.driver,
+            displayName: quotaHeldProvider?.displayName,
+          }),
+        )
+      : presentation.statusLabel;
 
   return (
     <TreeRow
@@ -663,7 +725,7 @@ function AgentRowBody(props: {
             textRole="label"
             className={cn("shrink-0 font-t3-medium", SUBAGENT_TONE_TEXT_CLASS[presentation.tone])}
           >
-            {presentation.statusLabel}
+            {statusLabel}
           </Text>
           <AgentElapsed row={row} tickSeconds={tree.tickSeconds} />
           {presentation.runsOn !== null ? (

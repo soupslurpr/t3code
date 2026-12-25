@@ -1,5 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { usageProbeTime } from "@t3tools/provider-core/server/usageLimits";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -11,6 +13,20 @@ import {
 } from "./codexUsageLimits.ts";
 
 const checkedAt = "2026-07-18T10:00:00.000Z";
+
+const provider: ServerProvider = {
+  instanceId: ProviderInstanceId.make("codex"),
+  driver: ProviderDriverKind.make("codex"),
+  enabled: true,
+  installed: true,
+  version: null,
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt,
+  models: [],
+  slashCommands: [],
+  skills: [],
+};
 
 describe("codexRateLimitsToLimits", () => {
   it("keeps a seat-based workspace with a zero credit cap usable while its plan windows have room", () => {
@@ -26,24 +42,7 @@ describe("codexRateLimitsToLimits", () => {
       },
     });
     expect(
-      exhaustedUsageWindow(
-        {
-          instanceId: ProviderInstanceId.make("codex"),
-          driver: ProviderDriverKind.make("codex"),
-          enabled: true,
-          installed: true,
-          version: null,
-          status: "ready",
-          auth: { status: "authenticated" },
-          checkedAt,
-          models: [],
-          slashCommands: [],
-          skills: [],
-          usageLimits,
-        },
-        Date.parse(checkedAt),
-        "gpt-6.1-sol",
-      ),
+      exhaustedUsageWindow({ ...provider, usageLimits }, Date.parse(checkedAt), "gpt-6.1-sol"),
     ).toBeUndefined();
   });
 
@@ -87,6 +86,17 @@ describe("codexRateLimitsToLimits", () => {
       primary: { usedPercent: 0, windowDurationMins: 300 },
       secondary: { usedPercent: 90, windowDurationMins: 10080 },
     };
+    const sparkOnly = codexRateLimitsToLimits({ checkedAt, snapshot: spark });
+    expect(sparkOnly).toEqual({ checkedAt, windows: [] });
+    expect(usageProbeTime({ ...provider, usageLimits: sparkOnly })).toBeUndefined();
+    expect(usageProbeTime({ ...provider, usageLimits: sparkOnly }, "workspace")).toBe(checkedAt);
+    const emptyMain = codexRateLimitsToLimits({
+      checkedAt,
+      snapshot: spark,
+      rateLimitsByLimitId: { codex: { primary: null, secondary: null } },
+    });
+    expect(emptyMain).toEqual(sparkOnly);
+    expect(usageProbeTime({ ...provider, usageLimits: emptyMain })).toBe(checkedAt);
     expect(
       codexRateLimitsToLimits({
         checkedAt,

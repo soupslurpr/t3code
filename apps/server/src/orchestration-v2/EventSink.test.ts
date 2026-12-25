@@ -1772,6 +1772,65 @@ it.layer(layerTest)("EventSinkV2 streaming, guards, and atomicity", (it) => {
     }).pipe(Effect.provide(Layer.fresh(layerTest))),
   );
 
+  it.effect("merges a quota hold onto the stored run and skips an unchanged hold", () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread:foundation-quota-hold-merge");
+      const runId = RunId.make("run:foundation-quota-hold-merge");
+      const attemptId = RunAttemptId.make("attempt:foundation-quota-hold-merge");
+      const basis = makeRun(threadId, runId, now, {
+        activeAttemptId: attemptId,
+        status: "starting",
+      });
+      const delegatedCompletion = {
+        disposition: "open",
+        nextGeneration: 2,
+        delivery: null,
+      } as const;
+      const hold = { scope: "account", resetAt: "2027-01-01T00:00:00.000Z" } as const;
+      yield* eventSink.write({
+        events: [
+          threadCreatedEvent("event:foundation-quota-hold-merge:thread", makeThread(threadId, now)),
+          runEvent("event:foundation-quota-hold-merge:run", "run.created", basis),
+        ],
+      });
+      // Lands after the quota writer's payload basis was read, as a subdelegate settling would.
+      yield* eventSink.write({
+        events: [
+          runEvent("event:foundation-quota-hold-merge:completion", "run.updated", {
+            ...basis,
+            delegatedCompletion,
+          }),
+        ],
+      });
+      const writeHold = (suffix: string, payload: typeof basis) =>
+        eventSink.writeIfRunCurrent({
+          threadId,
+          runId,
+          activeAttemptId: attemptId,
+          expectedStatus: "starting",
+          updateQuotaHoldOnly: true,
+          events: [runEvent(`event:foundation-quota-hold-merge:${suffix}`, "run.updated", payload)],
+        });
+      const storedRun = () =>
+        projections.getThreadProjection(threadId).pipe(Effect.map(({ runs }) => runs[0]!));
+
+      assert.isTrue((yield* writeHold("set", { ...basis, quotaHold: hold })).committed);
+      assert.deepEqual((yield* storedRun()).quotaHold, hold);
+      assert.deepEqual((yield* storedRun()).delegatedCompletion, delegatedCompletion);
+
+      const repeated = yield* writeHold("repeat", { ...basis, quotaHold: hold });
+      assert.isFalse(repeated.committed);
+      assert.deepEqual(repeated.storedEvents, []);
+
+      assert.isTrue((yield* writeHold("clear", basis)).committed);
+      assert.isUndefined((yield* storedRun()).quotaHold);
+      assert.deepEqual((yield* storedRun()).delegatedCompletion, delegatedCompletion);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
+
   it.effect("refuses a run-current write once an unpaired interrupt request is stored", () =>
     Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;

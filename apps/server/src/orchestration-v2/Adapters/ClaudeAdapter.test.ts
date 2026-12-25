@@ -6918,6 +6918,27 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect("keeps the subscription window identity on an overage-included model rejection", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("Continue.");
+      yield* h.claude.emitAll([
+        F.rateLimit({
+          status: "rejected",
+          rateLimitType: "seven_day_overage_included",
+          resetsAt: 1790298600,
+        }),
+        F.assistantError("rate_limit"),
+        F.result({ result: "API Error", isError: true, terminalReason: "api_error" }),
+      ]);
+      const terminal = yield* h.awaitTerminal(1);
+      assert.equal(terminal.status, "failed");
+      if (terminal.status !== "failed") return;
+      assert.equal(terminal.modelCooldown?.windowId, "seven_day_overage_included");
+      assert.equal(terminal.modelCooldown?.resetAt, "2026-09-25T01:10:00.000Z");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect.each([
     { name: "parent limit", parentErrors: ["rate_limit"], expectedLimit: true },
     {
@@ -7100,6 +7121,7 @@ describe("ClaudeAdapter streaming, thinking, tool outputs, errors, usage & compa
         if ("modelScoped" in row && !row.modelScoped) {
           assert.equal(terminal.modelCooldown, undefined);
         } else if (row.proxy) {
+          assert.isUndefined(terminal.modelCooldown?.windowId);
           assert.equal(terminal.modelCooldown?.resetAt, modelReset);
           assert.equal(
             terminal.modelCooldown?.accountResetAt,

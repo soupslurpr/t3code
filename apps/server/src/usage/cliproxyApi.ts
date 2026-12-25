@@ -80,6 +80,8 @@ const ClaudeWindow = Schema.Struct({
 const ClaudeUsage = Schema.Struct({
   five_hour: Schema.optional(Schema.NullOr(ClaudeWindow)),
   seven_day: Schema.optional(Schema.NullOr(ClaudeWindow)),
+  seven_day_opus: Schema.optional(Schema.NullOr(ClaudeWindow)),
+  seven_day_sonnet: Schema.optional(Schema.NullOr(ClaudeWindow)),
   spend: Schema.optional(Schema.Unknown),
   extra_usage: Schema.optional(
     Schema.NullOr(
@@ -370,12 +372,13 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         const usage = yield* decodeClaudeUsage(
           yield* call("https://api.anthropic.com/api/oauth/usage"),
         );
-        const model_scoped = (usage.limits ?? []).flatMap((limit) =>
-          limit.kind === "weekly_scoped" && limit.scope?.model && typeof limit.percent === "number"
+        const scoped = usage.limits?.filter((limit) => limit.kind === "weekly_scoped");
+        const model_scoped = scoped?.flatMap((limit) =>
+          limit.scope?.model
             ? [
                 {
                   display_name: limit.scope.model.display_name,
-                  utilization: limit.percent,
+                  utilization: limit.percent ?? null,
                   resets_at: limit.resets_at ?? null,
                 },
               ]
@@ -384,7 +387,10 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
         const rateLimits = {
           five_hour: usage.five_hour ?? null,
           seven_day: usage.seven_day ?? null,
-          model_scoped,
+          ...(usage.seven_day_opus !== undefined && { seven_day_opus: usage.seven_day_opus }),
+          ...(usage.seven_day_sonnet !== undefined && { seven_day_sonnet: usage.seven_day_sonnet }),
+          ...(model_scoped &&
+            (model_scoped.length > 0 || scoped?.length === 0) && { model_scoped }),
           spend: usage.spend,
           extra_usage: usage.extra_usage ?? null,
         };

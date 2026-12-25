@@ -38,6 +38,7 @@ import {
   OrchestrationV2ExecutionNodeJson as OrchestrationV2ExecutionNodeJsonSchema,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2PlanArtifact as OrchestrationV2PlanArtifactSchema,
+  OrchestrationV2RunQuotaHold,
   OrchestrationV2ProviderSessionJson as OrchestrationV2ProviderSessionJsonSchema,
   OrchestrationV2ProviderThreadJson as OrchestrationV2ProviderThreadJsonSchema,
   OrchestrationV2ProviderTurnJson as OrchestrationV2ProviderTurnJsonSchema,
@@ -1898,6 +1899,7 @@ type ShellThreadRow = {
   readonly active_run_status: string | null;
   readonly handoff_blocked: number;
   readonly activity_run_status: string | null;
+  readonly activity_run_quota_hold_json: string | null;
   readonly activity_run_started_at: string | null;
   readonly runless_work_status: string | null;
   readonly runless_work_started_at: string | null;
@@ -2019,6 +2021,9 @@ const encodeRestartCancelledBackgroundWork = Schema.encodeEffect(
 );
 const encodeRunOutput = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema.fields.output),
+);
+const decodeRunQuotaHold = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OrchestrationV2RunQuotaHold),
 );
 const encodeRunAttemptPayload = Schema.encodeEffect(
   Schema.fromJsonString(OrchestrationV2RunAttemptJsonSchema),
@@ -2742,6 +2747,9 @@ export function threadShellFromProjection(
       ? { handoffBlocked: true as const }
       : {}),
     activityRunStatus: activityRun?.status ?? runlessWorkStatus,
+    ...(activityRun?.status === "starting" && activityRun.quotaHold !== undefined
+      ? { activityRunQuotaHold: activityRun.quotaHold }
+      : {}),
     activityRunStartedAt:
       activityRun !== null
         ? orchestrationV2RunWorkStartedAt(activityRun)
@@ -2946,6 +2954,7 @@ type ShellThreadState = {
   readonly blockedOnThreadWait: boolean;
   readonly handoffBlocked: boolean;
   readonly activityRunStatus: ShellActivityRunStatus | null;
+  readonly activityRunQuotaHold?: OrchestrationV2RunQuotaHold | undefined;
   readonly activityRunStartedAt: DateTime.Utc | null;
   readonly lastError: string | null;
   readonly lastErrorClass: OrchestrationV2ThreadShell["lastErrorClass"];
@@ -3040,6 +3049,9 @@ function shellFromState(input: {
     blockedOnThreadWait: input.state.blockedOnThreadWait,
     ...(input.state.handoffBlocked ? { handoffBlocked: true as const } : {}),
     activityRunStatus: input.state.activityRunStatus,
+    ...(input.state.activityRunQuotaHold === undefined
+      ? {}
+      : { activityRunQuotaHold: input.state.activityRunQuotaHold }),
     activityRunStartedAt: input.state.activityRunStartedAt,
     status: input.state.latestRunStatus,
     lastError: input.state.lastError,
@@ -13370,6 +13382,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
               ) AS handoff_blocked,
               activity.status AS activity_run_status,
+              CASE WHEN activity.status = 'starting' THEN json_extract(activity.payload_json, '$.quotaHold') END AS activity_run_quota_hold_json,
               -- Mirrors orchestrationV2RunWorkStartedAt.
               COALESCE(
                 json_extract(activity.payload_json, '$.workStartedAt'),
@@ -14324,8 +14337,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         runStatus === null ? runlessWorkActivityStatus(row.runless_work_status) : null;
       const startedAt =
         runlessStatus === null ? row.activity_run_started_at : row.runless_work_started_at;
+      const quotaHold =
+        runStatus === "starting" && row.activity_run_quota_hold_json !== null
+          ? Option.getOrUndefined(decodeRunQuotaHold(row.activity_run_quota_hold_json))
+          : undefined;
       return {
         activityRunStatus: runStatus ?? runlessStatus,
+        ...(quotaHold === undefined ? {} : { activityRunQuotaHold: quotaHold }),
         activityRunStartedAt: startedAt === null ? null : DateTime.makeUnsafe(startedAt),
       };
     };

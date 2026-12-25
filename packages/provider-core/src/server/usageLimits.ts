@@ -58,32 +58,55 @@ const probes = new WeakMap<
   ServerProviderUsageLimits | null
 >();
 const updateTimes = new WeakMap<ServerProviderUsageWindow, string>();
+// A model-only result can identify the login without reporting any account allowance.
+export const modelOnlyUsage = new WeakSet<ServerProviderUsageLimits["windows"]>();
 // A usage or health check can omit the workspace id. Its windows are fresh, but
 // the retained id still dates from the last probe that supplied it.
 const retainedWorkspaceTime = new WeakMap<ServerProviderUsageLimits["windows"], string>();
 // A fallback credential can report its own limits after a workspace confirmed no budgets.
 export const workspaceUsage = new WeakMap<ServerProviderUsageLimits, ServerProviderUsageLimits>();
 
-export type UsageReport = ServerProvider & { readonly partial?: boolean };
+interface ModelWindowProbe {
+  readonly accountComplete: boolean;
+  readonly windows: readonly ServerProviderUsageWindow[];
+  readonly confirmsMissing: (id: string) => boolean;
+}
+
+// Some providers omit model allowances from their display rows or only report selected models.
+export const modelWindowProbes = new WeakMap<
+  ServerProviderUsageLimits["windows"],
+  ModelWindowProbe
+>();
+export type UsageReport = ServerProvider & {
+  readonly partial?: boolean;
+  readonly modelProbe?: ModelWindowProbe;
+};
+
+function probeReport(provider: ServerProvider): UsageReport {
+  const modelProbe = provider.usageLimits && modelWindowProbes.get(provider.usageLimits.windows);
+  return modelProbe ? { ...provider, modelProbe } : provider;
+}
+
+function originalProbe(limits: ServerProviderUsageLimits | undefined) {
+  if (!limits) return null;
+  const original = probes.get(limits.windows);
+  return original === undefined ? limits : original;
+}
 
 // A probe can confirm a streamed refill without changing any displayed field.
 export function usageProbeTime(provider: ServerProvider, field: "usage" | "workspace" = "usage") {
-  const limits = provider.usageLimits;
-  if (!limits) return;
-  const original = probes.get(limits.windows);
-  const probe = original === undefined ? limits : original;
+  const probe = originalProbe(provider.usageLimits);
   if (!probe) return;
-  return field === "workspace"
-    ? (retainedWorkspaceTime.get(probe.windows) ?? probe.checkedAt)
-    : probe.checkedAt;
+  if (field === "workspace") return retainedWorkspaceTime.get(probe.windows) ?? probe.checkedAt;
+  if (!modelOnlyUsage.has(probe.windows)) return probe.checkedAt;
 }
 
 export function usageReports(provider: ServerProvider): UsageReport[] {
   const limits = provider.usageLimits;
   if (!limits) return [provider];
   const probe = probes.get(limits.windows);
-  if (probe === undefined) return [provider];
-  const reports: UsageReport[] = probe ? [{ ...provider, usageLimits: probe }] : [];
+  if (probe === undefined) return [probeReport(provider)];
+  const reports: UsageReport[] = probe ? [probeReport({ ...provider, usageLimits: probe })] : [];
   for (const [checkedAt, windows] of Map.groupBy(
     planUsageWindows(provider.driver, limits.windows),
     (w) => updateTimes.get(w),
@@ -101,23 +124,16 @@ export function applyUsageLimitsUpdate(input: {
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
   if (
-    (update.windows.length === 0 && update.complete !== true) ||
-    previous?.unavailable?.reason === "unsupported"
+    !update.complete &&
+    (!update.windows.length || previous?.unavailable?.reason === "unsupported")
   ) {
     return previous;
   }
-  const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
+  const merged = new Map(
+    update.complete ? [] : previous?.windows.map((window) => [window.id, window] as const),
+  );
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
   let changed = false;
-  if (update.complete === true) {
-    const currentIds = new Set(update.windows.map((window) => window.id));
-    for (const id of merged.keys()) {
-      if (!currentIds.has(id)) {
-        merged.delete(id);
-        changed = true;
-      }
-    }
-  }
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const next: ServerProviderUsageWindow = {
@@ -135,16 +151,12 @@ export function applyUsageLimitsUpdate(input: {
         : {}),
     };
     if (existing === undefined || !usageWindowEquals(existing, next)) {
-      updateTimes.set(next, input.checkedAt);
+      if (!update.complete) updateTimes.set(next, input.checkedAt);
       merged.set(window.id, next);
       changed = true;
     }
   }
-  if (
-    !changed &&
-    previous !== undefined &&
-    (update.complete !== true || previous.unavailable === undefined)
-  ) {
+  if (!changed && previous !== undefined && !update.complete) {
     // A window-only tick does not refresh credits, whose freshness is compared
     // by checkedAt across sources. Credit-bearing providers refresh via probes.
     if (previous.unavailable !== undefined || previous.resetCredits !== undefined) return previous;
@@ -157,7 +169,9 @@ export function applyUsageLimitsUpdate(input: {
       Number.isFinite(checkedAtMs) &&
       checkedAtMs - previousCheckedAtMs >= 60_000
     ) {
-      return { ...previous, checkedAt: input.checkedAt };
+      const windows = [...previous.windows];
+      probes.set(windows, originalProbe(previous));
+      return { ...previous, checkedAt: input.checkedAt, windows };
     }
     return previous;
   }
@@ -168,12 +182,12 @@ export function applyUsageLimitsUpdate(input: {
         ? { reason: "probeFailed" as const }
         : previous.unavailable;
   const limits = makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() });
-  const probe = previous && probes.get(previous.windows);
-  probes.set(limits.windows, probe === undefined ? (previous ?? null) : probe);
+  // A complete reading is itself the probe, even before the first usage window opens.
+  if (!update.complete) probes.set(limits.windows, originalProbe(previous));
   return {
     ...limits,
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
-    ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
+    ...(previous?.zeroSpendCap !== undefined ? { zeroSpendCap: previous.zeroSpendCap } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
     ...(previous?.credentialFingerprint !== undefined
       ? { credentialFingerprint: previous.credentialFingerprint }

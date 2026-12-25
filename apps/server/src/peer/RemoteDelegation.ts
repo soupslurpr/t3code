@@ -11,6 +11,7 @@ import {
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
   OrchestrationV2RemoteTaskChild,
+  OrchestrationV2RunQuotaHold,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -144,7 +145,10 @@ export class RemoteDelegation extends Context.Service<
     readonly runStatus: (
       scope: ThreadScope,
       task: OrchestrationV2Subagent,
-    ) => Effect.Effect<OrchestratorMcpThreadRun["status"] | null>;
+    ) => Effect.Effect<{
+      readonly status: OrchestratorMcpThreadRun["status"];
+      readonly quotaHold?: OrchestrationV2RunQuotaHold;
+    } | null>;
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
@@ -1267,7 +1271,23 @@ const make = Effect.gen(function* () {
         remote.environmentId,
         { threadId: remote.threadId, limit: 1, runLimit: 50 },
       );
-      return read.recentRuns.find((run) => run.runId === remote.runId)?.status ?? null;
+      const run = read.recentRuns.find((candidate) => candidate.runId === remote.runId);
+      if (run === undefined) {
+        // Past the recent-runs page, the thread detail still names the active
+        // run and its status, so a waiter can keep rechecking its pre-start
+        // states. A detail hold alone proves starting even when it says idle.
+        if (read.thread.activeRunId !== remote.runId) return null;
+        const { status, quotaHold } = read.thread;
+        return status !== "idle"
+          ? { status, ...(quotaHold === undefined ? {} : { quotaHold }) }
+          : quotaHold !== undefined
+            ? { status: "starting" as const, quotaHold }
+            : null;
+      }
+      const quotaHold =
+        run.quotaHold ??
+        (read.thread.activeRunId === remote.runId ? read.thread.quotaHold : undefined);
+      return { status: run.status, ...(quotaHold === undefined ? {} : { quotaHold }) };
     },
     Effect.orElseSucceed(() => null),
   );

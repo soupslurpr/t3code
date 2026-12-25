@@ -15,6 +15,7 @@ import {
   clampPercent,
   makeUnavailableUsageLimits,
   makeUsageLimits,
+  modelWindowProbes,
 } from "@t3tools/provider-core/server/usageLimits";
 
 const SESSION_MINS = 5 * 60;
@@ -101,27 +102,6 @@ function readSpendPercent(rateLimits: NonNullable<SDKControlGetUsageResponse["ra
     : undefined;
 }
 
-/**
- * `model_scoped` shipped in the CLI after the SDK typings we pin, so it is
- * read structurally until the `.d.ts` catches up.
- */
-interface ModelScopedWindow {
-  readonly display_name: string;
-  readonly utilization: number | null;
-  readonly resets_at: string | null;
-}
-
-function readModelScoped(rateLimits: object): ReadonlyArray<ModelScopedWindow> {
-  const raw = (rateLimits as { readonly model_scoped?: unknown }).model_scoped;
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (entry): entry is ModelScopedWindow =>
-      typeof entry === "object" &&
-      entry !== null &&
-      typeof (entry as ModelScopedWindow).display_name === "string",
-  );
-}
-
 function isoFromEpochSeconds(value: number | undefined): string | undefined {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return undefined;
   const dt = DateTime.make(value * 1000);
@@ -184,15 +164,25 @@ export function claudeUsageResponseToLimits(input: {
     };
   }
   const windows: ServerProviderUsageWindow[] = [];
+  let accountComplete = true;
   for (const id of Object.keys(WINDOWS)) {
     const window = response.rate_limits[id as "five_hour" | "seven_day"];
-    if (!window || typeof window.utilization !== "number") continue;
+    if (!window) continue;
+    if (typeof window.utilization !== "number" || !Number.isFinite(window.utilization)) {
+      accountComplete = false;
+      continue;
+    }
     windows.push(makeWindow(id, window.utilization, isoFromString(window.resets_at)));
   }
   // The CLI's overage allowlist currently has one model; events refer to its first entry.
   let overageIncluded: string | undefined;
-  for (const entry of readModelScoped(response.rate_limits)) {
-    if (typeof entry.utilization !== "number") continue;
+  const removed = new Map<string, boolean>();
+  const { model_scoped } = response.rate_limits;
+  for (const entry of model_scoped ?? []) {
+    if (typeof entry.utilization !== "number") {
+      removed.set(claudeScopedWindowId(entry.display_name), false);
+      continue;
+    }
     windows.push(
       scopedWindow(entry.display_name, entry.utilization, isoFromString(entry.resets_at)),
     );
@@ -208,13 +198,30 @@ export function claudeUsageResponseToLimits(input: {
       usedPercent: spendPercent,
     });
   }
-  return {
-    limits: {
-      ...makeUsageLimits({ checkedAt, windows }),
-      ...(extra?.is_enabled && extra.monthly_limit === 0 ? { zeroSpendCap: true } : {}),
-    },
-    names: { overageIncluded },
+  const limits = {
+    ...makeUsageLimits({ checkedAt, windows }),
+    ...(extra?.is_enabled && extra.monthly_limit === 0 ? { zeroSpendCap: true } : {}),
   };
+  const legacy: ServerProviderUsageWindow[] = [];
+  for (const [id, label] of [
+    ["seven_day_opus", "Opus"],
+    ["seven_day_sonnet", "Sonnet"],
+  ] as const) {
+    const window = response.rate_limits[id];
+    if (window === undefined) continue;
+    if (window && typeof window.utilization === "number")
+      legacy.push(scopedWindow(label, window.utilization, isoFromString(window.resets_at)));
+    else if (!removed.has(id)) removed.set(id, window === null);
+  }
+  // Only an explicitly empty list rules out every model. Cached or allowlist-filtered
+  // replies may omit a live window, and null utilization gives no reading.
+  const noModelWindows = model_scoped?.length === 0;
+  modelWindowProbes.set(limits.windows, {
+    accountComplete,
+    windows: legacy.length ? [...legacy, ...limits.windows] : limits.windows,
+    confirmsMissing: (id) => removed.get(id) ?? noModelWindows,
+  });
+  return { limits, names: { overageIncluded } };
 }
 
 export const recordClaudeUsageResponse = (

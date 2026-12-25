@@ -411,6 +411,42 @@ describe("thread execution presentation", () => {
         ?.providerStartingLabel,
     ).toBe("Starting ACP Registry");
   });
+
+  it("shows a quota-wait label for a starting run held behind a quota hold even with a live session", () => {
+    const heldRun = {
+      ...run("run-quota-held", 1, "starting"),
+      quotaHold: { scope: "account" as const, resetAt: "2026-04-04T02:00:00.000Z" },
+    };
+    const instanceId = heldRun.providerInstanceId;
+    const driver = ProviderDriverKind.make("claudeAgent");
+    const projection = {
+      ...v2Projection,
+      runs: [heldRun],
+      providerSessions: [
+        {
+          id: ProviderSessionId.make("provider-session:live"),
+          driver,
+          providerInstanceId: instanceId,
+          status: "ready" as const,
+          cwd: "/repo",
+          model: null,
+          capabilities: {} as never,
+          lastError: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      updatedAt: now,
+    };
+
+    expect(
+      deriveThreadActivityRun(projection, [{ instanceId, driver, displayName: "Claude" }])
+        ?.providerStartingLabel,
+    ).toBe("Waiting for Claude quota");
+    expect(
+      deriveThreadActivityRun({ ...projection, providerSessions: [] })?.providerStartingLabel,
+    ).toBe("Waiting for quota");
+  });
 });
 
 describe("formatSelectedEffort", () => {

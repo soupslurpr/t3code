@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
+import { modelWindowProbes } from "@t3tools/provider-core/server/usageLimits";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
@@ -319,6 +320,24 @@ describe("CLIProxyAPI built-in management API", () => {
         ["seven_day", 50],
         ["seven_day_fable", 80],
       ]);
+    }),
+  );
+
+  it.effect("distinguishes missing Claude limits from a confirmed empty list", () =>
+    Effect.gen(function* () {
+      const api = yield* fixture({
+        accounts: accounts.map((account) => ({ ...account, provider: "claude" })),
+        upstream: (request) => ({
+          status: 200,
+          body: request.auth_index === "a" ? {} : { limits: [] },
+        }),
+      }).api;
+      const { accounts: result } = yield* api.readAccounts(config);
+      expect(
+        result.map(({ usageLimits }) =>
+          modelWindowProbes.get(usageLimits.windows)?.confirmsMissing("seven_day_overage_included"),
+        ),
+      ).toEqual([false, true]);
     }),
   );
 

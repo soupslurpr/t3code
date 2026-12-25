@@ -15351,8 +15351,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               if (type === "model" || type.startsWith("seven_day_")) {
                 if (time && (!modelResetAt || time > modelResetAt)) {
                   modelResetAt = time;
-                  windowId =
-                    type === "seven_day_opus" || type === "seven_day_sonnet" ? type : undefined;
+                  windowId = type === "model" ? undefined : type;
                 }
               } else if (!accountResetAt || (time && time > accountResetAt)) accountResetAt = time;
             }

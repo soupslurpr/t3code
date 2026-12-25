@@ -160,12 +160,26 @@ export type ProviderDrivers = ReadonlyArray<
   Pick<ServerProvider, "instanceId" | "driver" | "displayName">
 >;
 
+/** Translatable quota-wait label shared by child thread timelines and parent subagent panels. */
+export function quotaWaitLabelMsg(input?: {
+  readonly driver?: ProviderDriverKind | undefined;
+  readonly displayName?: string | undefined;
+}) {
+  const name =
+    input?.displayName?.trim() ||
+    (input?.driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[input.driver]);
+  return name === undefined
+    ? msg({ context: "a provider turn is waiting for quota" })`Waiting for quota`
+    : msg`Waiting for ${{ provider: name }} quota`;
+}
+
 /** A provider that has not produced output yet: its logo, and the step it reports. */
 export function presentProviderStarting(input: {
   readonly instanceId: ProviderInstanceId;
   readonly driver: ProviderDriverKind | undefined;
   readonly displayName?: string | undefined;
   readonly phase?: string | undefined;
+  readonly quotaHeld?: boolean | undefined;
 }): Pick<
   ThreadRunSummary,
   "providerStartingLabel" | "providerStartingLabelMsg" | "providerStarting"
@@ -174,9 +188,11 @@ export function presentProviderStarting(input: {
     input.displayName?.trim() ||
     (input.driver === undefined ? undefined : PROVIDER_DISPLAY_NAMES[input.driver]);
   const label =
-    name === undefined
-      ? msg({ context: "a provider is launching" })`Starting`
-      : providerStartingPhase(input.phase, name);
+    input.quotaHeld === true
+      ? quotaWaitLabelMsg({ driver: input.driver, displayName: input.displayName })
+      : name === undefined
+        ? msg({ context: "a provider is launching" })`Starting`
+        : providerStartingPhase(input.phase, name);
   return {
     providerStartingLabel: markedTextEnglish([label]),
     providerStartingLabelMsg: label,
@@ -202,6 +218,7 @@ function providerStarting(
   session: OrchestrationV2ProviderSession | undefined,
   phase: string | undefined,
   providers: ProviderDrivers | undefined,
+  quotaHeld?: boolean,
 ) {
   const provider = providers?.find((candidate) => candidate.instanceId === run.providerInstanceId);
   return presentProviderStarting({
@@ -209,6 +226,7 @@ function providerStarting(
     driver: session?.driver ?? provider?.driver,
     displayName: provider?.displayName,
     phase,
+    quotaHeld,
   });
 }
 
@@ -244,16 +262,18 @@ function summarizeThreadRun(
     // A run counts as running before its provider opens, which can take minutes. A live
     // session reaches its turn at once unless it reports a slow step, and some providers
     // keep reporting that step after their turn opens, until the first output.
-    ...(turnStatus === undefined
-      ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
-        (phase !== undefined || sessionNeedsLaunch(session))
-        ? providerStarting(run, session, phase, providers)
-        : {}
-      : turnStatus === "pending" || turnStatus === "running"
-        ? phase === undefined || runHasProviderOutput(projection, run.id)
-          ? {}
-          : providerStarting(run, session, phase, providers)
-        : { turnEnded: true }),
+    ...(run.status === "starting" && run.quotaHold !== undefined
+      ? providerStarting(run, session, phase, providers, true)
+      : turnStatus === undefined
+        ? PROVIDER_STARTING_RUN_STATUSES.has(run.status) &&
+          (phase !== undefined || sessionNeedsLaunch(session))
+          ? providerStarting(run, session, phase, providers)
+          : {}
+        : turnStatus === "pending" || turnStatus === "running"
+          ? phase === undefined || runHasProviderOutput(projection, run.id)
+            ? {}
+            : providerStarting(run, session, phase, providers)
+          : { turnEnded: true }),
     ...(run.sourcePlanRef === undefined ? {} : { sourcePlanRef: run.sourcePlanRef }),
   };
 }

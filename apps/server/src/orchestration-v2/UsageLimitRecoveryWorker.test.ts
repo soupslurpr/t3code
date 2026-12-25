@@ -409,6 +409,14 @@ describe("limitRecoveryCommand arming", () => {
             const sibling = { ...delegation, commandId: CommandId.make("waiting-sibling") };
             yield* orchestrator.dispatch(sibling);
             const siblings = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
+            const waiting = siblings.find((item) => item.id !== task.id)!;
+            const waitingThreadId = waiting.childThreadId!;
+            const held = yield* watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === waitingThreadId &&
+                event.payload.quotaHold !== undefined,
+            );
             const parked = yield* Deferred.make<void>();
             const start = yield* worker
               .runOnce({
@@ -416,6 +424,42 @@ describe("limitRecoveryCommand arming", () => {
               })
               .pipe(Effect.forkScoped);
             yield* Deferred.await(parked);
+            yield* Fiber.join(held);
+            const waitingRun = (yield* orchestrator.getThreadProjection(waitingThreadId)).runs[0]!;
+            assert.equal(waitingRun.status, "starting");
+            assert.isNull(waitingRun.startedAt);
+            assert.deepEqual(waitingRun.quotaHold, {
+              scope: "account",
+              resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+            });
+            const steered = yield* service.sendToThread(scope, {
+              threadId: waitingThreadId,
+              message: "Also check the logs",
+              mode: "steer",
+              clientRequestId: "steer-parked",
+            });
+            assert.equal(steered.delivery, "queued");
+            // A restarted attempt keeps its first start time; it reports the hold too.
+            yield* eventSink.write({
+              events: [
+                runEvent(
+                  "event:parked-restarted-attempt",
+                  "run.updated",
+                  { ...waitingRun, startedAt: now },
+                  now,
+                ),
+              ],
+            });
+            const restartError = yield* service
+              .sendToThread(scope, {
+                threadId: waitingThreadId,
+                message: "Restart and check the logs",
+                mode: "restart",
+                clientRequestId: "restart-parked",
+              })
+              .pipe(Effect.flip);
+            assert.equal(restartError.code, "thread_not_sendable");
+            assert.include(restartError.message, "held for provider account quota until");
             yield* TestClock.adjust("59 seconds");
             yield* orchestrator.dispatch(sibling);
             assert.deepEqual(
@@ -426,10 +470,17 @@ describe("limitRecoveryCommand arming", () => {
             );
             assert.lengthOf(turns, 2);
             yield* service.cancelTask(scope, {
-              taskId: siblings.find((item) => item.id !== task.id)!.id,
+              taskId: waiting.id,
               clientRequestId: "cancel-waiting",
             });
             yield* Fiber.join(start);
+            const [waitingAfter, steeredAfter] = (yield* orchestrator.getThreadProjection(
+              waitingThreadId,
+            )).runs;
+            assert.equal(waitingAfter!.status, "interrupted");
+            assert.isUndefined(waitingAfter!.quotaHold);
+            assert.equal(steeredAfter!.id, steered.runId);
+            assert.equal(steeredAfter!.status, "cancelled");
             yield* TestClock.adjust("1 second");
             assert.lengthOf(turns, 2);
           }

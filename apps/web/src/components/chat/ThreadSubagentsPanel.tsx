@@ -24,6 +24,7 @@ import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { quotaWaitLabelMsg } from "@t3tools/client-runtime/state/thread-execution";
 import { subagentRequest, threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -361,6 +362,7 @@ function RemoteSubagentRow(props: {
 }) {
   const ctx = use(PanelCtx)!;
   const gt = useGT();
+  const m = useMessages();
   const trigger = useSideThreadTrigger();
   const { row, subagent } = props;
   const { remoteChild } = subagent;
@@ -385,6 +387,15 @@ function RemoteSubagentRow(props: {
   const provider = ctx.providersByEnvironment
     .get(remoteChild.environmentId)
     ?.find((entry) => entry.instanceId === subagent.providerInstanceId);
+  const attention =
+    row.active && childShell?.source.activityRunQuotaHold !== undefined
+      ? m(
+          quotaWaitLabelMsg({
+            driver: provider?.driver ?? subagent.driver,
+            displayName: provider?.displayName,
+          }),
+        )
+      : null;
   const preview = formatCompactPreview(subagentDetailPreview(subagent));
 
   return (
@@ -413,6 +424,7 @@ function RemoteSubagentRow(props: {
           <SubagentRowTrailing
             status={row.status}
             active={row.active}
+            attention={attention}
             timing={toSubagentElapsedInput(row)}
           />
         }
@@ -504,12 +516,15 @@ function SubagentRowItem(props: {
       : null;
   const failed = status === "failed";
   const attentionKind = childShell === null ? null : subagentRequest(childShell);
+  const quotaHeld = active && childShell?.activityRunQuotaHold !== undefined;
   const attention =
     attentionKind === "approval"
       ? gt`Needs approval`
       : attentionKind === "user_input"
         ? gt`Needs input`
-        : null;
+        : quotaHeld
+          ? m(quotaWaitLabelMsg({ driver, displayName: provider?.displayName }))
+          : null;
   const preview = formatCompactPreview(
     (subagent ? subagentDetailPreview(subagent) : null) ??
       (childShell?.latestVisibleMessage?.role === "assistant"
