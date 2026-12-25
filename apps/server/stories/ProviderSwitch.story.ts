@@ -937,6 +937,16 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
       const parent = Thread.ref("side-chat-switch-parent");
       const side = Thread.ref("side-chat-switch-child");
       const promoted = Thread.ref("side-chat-switch-promoted");
+      const onlyCodexReceivedFraming = Story.projection(side, (p) => {
+        const delivered = p.contextHandoffs.filter(
+          (h) =>
+            h.strategy === "manual_context" && h.status === "ready" && h.delivery !== undefined,
+        );
+        assert.deepEqual(
+          delivered.map((h) => h.toProviderThreadId),
+          [p.runs.find((run) => run.ordinal === 1)!.providerThreadId],
+        );
+      });
       return story(
         Story.runningTurn(parent, "gather constraints"),
         Story.emit(Provider.assistantMessage(parent, "PARENT_DECISION_ALPHA")),
@@ -989,11 +999,7 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         Story.succeed(codex.unloadThread),
         Story.turnStarts(side, "/status", { provider: claude }),
         Story.emit(Provider.turnCompleted(side)),
-        Story.projection(side, (p) => {
-          const manual = p.contextHandoffs.find((h) => h.strategy === "manual_context");
-          assert.isDefined(manual);
-          assert.isUndefined(manual!.delivery);
-        }),
+        onlyCodexReceivedFraming,
 
         Story.when(Thread.send(side, "follow up on claude")),
         Story.turnStarts(
@@ -1003,11 +1009,7 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         ),
         // Dropping the switched prompt restores the side-chat context as pending for the next turn.
         Story.emit(Provider.turnInterrupted(side, { promptDropped: true })),
-        Story.projection(side, (p) => {
-          const manual = p.contextHandoffs.find((h) => h.strategy === "manual_context");
-          assert.isDefined(manual);
-          assert.isUndefined(manual!.delivery);
-        }),
+        onlyCodexReceivedFraming,
 
         Story.when(Thread.send(side, "retry on claude")),
         Story.turnStarts(
@@ -1033,8 +1035,9 @@ describe("Regressions: Provider Switch & Fork Recovery", () => {
         Story.turnStarts(side, "fresh start", { provider: claude }),
         Story.emit(Provider.turnCompleted(side)),
         Story.projection(side, (p) => {
-          const manual = p.contextHandoffs.find((h) => h.strategy === "manual_context");
-          assert.equal(manual?.status, "superseded");
+          const manual = p.contextHandoffs.filter((h) => h.strategy === "manual_context");
+          assert.isNotEmpty(manual);
+          assert.isTrue(manual.every((h) => h.status === "superseded"));
         }),
       );
     },

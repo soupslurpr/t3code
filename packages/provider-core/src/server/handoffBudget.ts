@@ -283,6 +283,18 @@ const CONVERSATION_KINDS = new Set(["user_message", "assistant_message", "propos
 // These carry only a name and an item ID, so they never stand in for the newest outcome.
 const REFERENCE_KINDS = new Set(["dynamic_tool", "web_search"]);
 
+export const isHandoffConversationMessage = (message: OrchestrationV2HistoricalMessage) =>
+  CONVERSATION_KINDS.has(message.kind);
+
+/** Bounded reads identify older tool rows by run, without enumerating individual IDs. */
+export function historyOmissions(history: OrchestrationV2ContextHandoff["history"]) {
+  const ids = new Set(history?.omittedItemIds);
+  const unlisted = Math.max(0, (history?.omittedItems ?? 0) - ids.size);
+  const upperBound =
+    history?.omittedItemsUpperBound === true || (unlisted > 0 && !history?.omittedRuns?.length);
+  return { ids, unlisted, upperBound };
+}
+
 export function selectHistory(input: {
   readonly messages: ReadonlyArray<OrchestrationV2HistoricalMessage>;
   readonly coverage: string;
@@ -335,8 +347,6 @@ export function selectHistory(input: {
   };
   // Tool items also carry role "assistant", so priority goes by kind. Conversation fills before
   // tool activity, except the latest activity item (the newest outcome) and the latest file change.
-  const isTurn = (message: OrchestrationV2HistoricalMessage) =>
-    CONVERSATION_KINDS.has(message.kind);
   // A usage-limit resume or a bare /compact is still history, but it carries no new user instruction.
   const isInstruction = (message: OrchestrationV2HistoricalMessage) =>
     message.kind === "user_message" && !message.usageLimitResume && !isCompactionCommand(message);
@@ -344,11 +354,13 @@ export function selectHistory(input: {
   tryAdd(messages.findLastIndex((message) => message.kind === "assistant_message"));
   tryAdd(messages.findIndex(isInstruction));
   tryAdd(
-    messages.findLastIndex((message) => !isTurn(message) && !REFERENCE_KINDS.has(message.kind)),
+    messages.findLastIndex(
+      (message) => !isHandoffConversationMessage(message) && !REFERENCE_KINDS.has(message.kind),
+    ),
   );
   tryAdd(messages.findLastIndex((message) => message.kind === "file_change"));
   for (let index = messages.length - 1; index >= 0; index--) {
-    if (isTurn(messages[index]!)) tryAdd(index);
+    if (isHandoffConversationMessage(messages[index]!)) tryAdd(index);
   }
   for (let index = messages.length - 1; index >= 0; index--) tryAdd(index);
   const omittedItemIds = messages

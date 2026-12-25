@@ -7,9 +7,12 @@ import {
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { ContextHandoffBudgetError } from "@t3tools/provider-core/server/failure";
 import * as Effect from "effect/Effect";
+import * as MutableHashSet from "effect/MutableHashSet";
 import * as Schema from "effect/Schema";
 import {
   historyCost,
+  historyOmissions,
+  isHandoffConversationMessage,
   renderHistory,
   selectHistory,
 } from "@t3tools/provider-core/server/handoffBudget";
@@ -85,10 +88,6 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           }`,
       )
       .join("\n");
-    if (historyCost([], coverage) > Math.min(4_000, budget / 2)) {
-      const strategies = Array.from(new Set(pending.map((handoff) => handoff.strategy)));
-      coverage = `Context handoff (${strategies.join(", ")}). ${pending.length} handoff records; detailed coverage references omitted. Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"${input.providerThread.appThreadId ?? pending[0]!.threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`;
-    }
     const seen = new Set(input.alreadyDeliveredItemIds);
     const messages = pending
       .flatMap((handoff) => handoff.history?.messages ?? [])
@@ -106,6 +105,64 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
           : {}),
         text: quoteSlashCommands(message.text),
       }));
+    const retainedOmissions = new Set<string>();
+    const countedBatches = MutableHashSet.empty<{
+      readonly unlisted: number;
+      readonly runs: NonNullable<OrchestrationV2ContextHandoff["history"]>["omittedRuns"];
+    }>();
+    const countedRuns = new Map<RunId, OrchestrationV2ContextHandoff>();
+    const withListedIds = pending.filter((handoff) => handoff.history?.omittedItemIds?.length);
+    let unlistedOmissions = 0;
+    let omissionsMayOverlap = false;
+    for (const handoff of pending) {
+      const { ids, unlisted, upperBound } = historyOmissions(handoff.history);
+      for (const id of ids) {
+        if (!seen.has(id)) retainedOmissions.add(id);
+      }
+      const runs = handoff.history?.omittedRuns;
+      if (pending.length > 1 && !upperBound && unlisted > 0 && runs?.length) {
+        // Omitted IDs carry no run or ordinal. A newer bounded read may include them.
+        if (withListedIds.some((other) => other !== handoff)) omissionsMayOverlap = true;
+        // A pending handoff can repeat a fresh summary's bounded rows. We only have a
+        // count for the whole batch, so a partial overlap cannot be subtracted safely.
+        const coverageKey = {
+          unlisted,
+          runs: runs.toSorted((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0)),
+        };
+        if (MutableHashSet.has(countedBatches, coverageKey)) continue;
+        MutableHashSet.add(countedBatches, coverageKey);
+        for (const { runId } of runs) {
+          if (countedRuns.has(runId)) omissionsMayOverlap = true;
+          countedRuns.set(runId, handoff);
+        }
+      }
+      unlistedOmissions += unlisted;
+      omissionsMayOverlap ||= upperBound;
+    }
+    // A tool row supplied by an earlier handoff may have aged out of a later read.
+    // Historical messages retain their run ID, but not the ordinal needed to subtract them.
+    if (countedRuns.size > 0) {
+      omissionsMayOverlap ||= pending.some((handoff) =>
+        handoff.history?.messages.some(
+          (message) =>
+            !isHandoffConversationMessage(message) &&
+            message.runId !== null &&
+            countedRuns.has(message.runId) &&
+            countedRuns.get(message.runId) !== handoff,
+        ),
+      );
+    }
+    if (historyCost([], coverage) > Math.min(4_000, budget / 2)) {
+      const strategies = Array.from(new Set(pending.map((handoff) => handoff.strategy)));
+      const threadId = input.providerThread.appThreadId ?? pending[0]!.threadId;
+      const recovery = omissionsMayOverlap
+        ? `Read omitted items with t3_thread_read on thread ${threadId}, view=activity, itemId and textOffset.`
+        : `Recover an omitted item only when the request needs it, with t3_thread_read({threadId:"${threadId}",view:"activity",itemId:"<omitted item ID>",maxCharsPerItem:4000}); continue long text with textOffset=nextTextOffset until null. Follow fork/handoff source references in activity. Items included below need no read.`;
+      coverage = `Context handoff (${strategies.join(", ")}). ${pending.length} handoff records; detailed coverage references omitted. ${recovery}`;
+    }
+    if (omissionsMayOverlap) {
+      coverage += "\nSome earlier omissions may overlap. The omitted count is an upper bound.";
+    }
     const oldContext = quoteSlashCommands(
       pending
         .filter((handoff) => handoff.history === undefined)
@@ -119,8 +176,8 @@ export const deliverContextHandoffs = Effect.fn("orchestrationV2.deliverContextH
     const selected = selectHistory({
       messages,
       coverage: fullCoverage,
-      omittedItems: pending.reduce((sum, handoff) => sum + (handoff.history?.omittedItems ?? 0), 0),
-      omittedItemIds: pending.flatMap((handoff) => handoff.history?.omittedItemIds ?? []),
+      omittedItems: retainedOmissions.size + unlistedOmissions,
+      omittedItemIds: [...retainedOmissions],
       budget,
     });
     if (historyCost(selected.messages, selected.context) > budget) {

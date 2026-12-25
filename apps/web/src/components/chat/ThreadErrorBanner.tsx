@@ -1,10 +1,11 @@
 import type { OrchestrationV2ProviderFailureClass } from "@t3tools/contracts/orchestrationV2";
+import { localizeSideChatHistoryError } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_ADMIN_REQUEST,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
-import { getMessages, msg, T, useGT } from "gt-react";
+import { getMessages, msg, T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
 import { Alert, AlertAction, AlertDescription } from "../ui/alert";
@@ -96,7 +97,9 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
   onDismiss?: () => void;
 }) {
   const gt = useGT();
+  const m = useMessages();
   if (!error) return null;
+  const displayError = localizeSideChatHistoryError(error, m);
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
   const variant = errorClass === "usage_limit" || chatGptLimit ? "warning" : "error";
@@ -121,7 +124,10 @@ export const ThreadErrorBanner = memo(function ThreadErrorBanner({
               ) : null}
             </div>
           ) : (
-            <ExpandableText text={error} collapsedText={getThreadErrorBannerMessage(error)} />
+            <ExpandableText
+              text={displayError}
+              collapsedText={getThreadErrorBannerMessage(displayError)}
+            />
           )}
         </AlertDescription>
         {(chatGptLimit || onDismiss) && (

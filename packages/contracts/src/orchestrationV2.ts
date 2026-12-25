@@ -1541,6 +1541,8 @@ export const OrchestrationV2ContextHandoff = Schema.Struct({
       messages: Schema.Array(OrchestrationV2HistoricalMessage),
       coverage: Schema.String,
       omittedItems: NonNegativeInt,
+      /** A merged history can contain both bounded runs and unidentified legacy omissions. */
+      omittedItemsUpperBound: Schema.optional(Schema.Literal(true)),
       omittedItemIds: Schema.optional(Schema.Array(TurnItemId)),
       /**
        * Tool items too old to fit, counted in `omittedItems` but not listed by ID: every item of
