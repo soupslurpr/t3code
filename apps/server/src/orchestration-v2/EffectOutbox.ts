@@ -82,6 +82,10 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     messageId: MessageId,
     modelSelection: Schema.optional(ModelSelection),
     steerFollowUpAfterRunOrdinal: Schema.optional(NonNegativeInt),
+    /** A deferred automatic steer keeps its queued run until the provider accepts it. */
+    deferredAuto: Schema.optional(Schema.Literal(true)),
+    /** The session confirms reads itself, so an accepted deferred steer stays unread until then. */
+    awaitsReceipt: Schema.optional(Schema.Literal(true)),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-turn.restart"),
@@ -367,6 +371,7 @@ export interface EffectOutboxV2Shape {
     readonly effectId: string;
     readonly workerId: string;
     readonly error: string;
+    readonly cancelled?: true;
   }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly pruneSettled: Effect.Effect<number, EffectOutboxError>;
 }
@@ -1008,12 +1013,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       fail: Effect.fn("EffectOutbox.fail")(
-        function* ({ effectId, workerId, error }) {
+        function* ({ effectId, workerId, error, cancelled }) {
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
-              status = 'failed',
+              status = ${cancelled ? "cancelled" : "failed"},
               lease_owner = NULL,
               completed_at = ${now},
               updated_at = ${now},

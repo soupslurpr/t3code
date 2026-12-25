@@ -80,7 +80,7 @@ import * as Stream from "effect/Stream";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as DelegateLaunches from "./DelegateLaunches.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
-import { providerTurnCapabilities } from "./CommandPolicy.ts";
+import { isUnsubmittedQueuedRun, providerTurnCapabilities } from "./CommandPolicy.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as HistoryReads from "../diagnostics/HistoryReads.ts";
@@ -1240,7 +1240,9 @@ const make = Effect.gen(function* () {
       );
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
-      : turnItem === null || turnItem.inputIntent === "queued_turn"
+      : run.steerEffectId !== undefined ||
+          turnItem === null ||
+          turnItem.inputIntent === "queued_turn"
         ? "queued"
         : turnItem.inputIntent === "turn_start"
           ? "started"
@@ -1422,10 +1424,15 @@ const make = Effect.gen(function* () {
     // Stop discards an unread steer after its run ended, and a delivery effect settles without an
     // event. Watched only while a steer blocks the wait, as turn items stream constantly.
     const steerDeliveries = yield* Queue.sliding<{
+      readonly messageId: MessageId;
       readonly runId: RunId;
       readonly afterSequence: number;
     }>(1);
     let watchedSteerRunId: RunId | undefined;
+    // A wait that names no run follows a queued latest run's message like a named wait does,
+    // so a send that joins the live turn or is queued again still answers it.
+    let tracked =
+      input.runId !== undefined || selectedRun.status === "queued" ? selectedRun : undefined;
     // A restart cuts a run and continues it as a new run. Follow that chain,
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
@@ -1434,7 +1441,7 @@ const make = Effect.gen(function* () {
     let anchorRun = selectedRun;
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
-      const requestedId = input.runId ?? targetRunId;
+      const requestedId = tracked?.id ?? targetRunId;
       const found = runs.find((candidate) => candidate.id === requestedId);
       if (found === undefined) {
         return yield* new ThreadManagementRunNotFoundError({
@@ -1444,27 +1451,31 @@ const make = Effect.gen(function* () {
       }
       let current = found;
       let chain = runs;
-      if (input.runId === undefined && found.status === "cancelled") {
-        current = latestUnheldRun(runs.filter((run) => run.ordinal <= found.ordinal)) ?? found;
-      } else if (found.status === "cancelled") {
+      if (found.status === "cancelled") {
         // Send now cancels the queued run. Its message can move again if the turn
         // declines it or ends without reading it, so follow the message on each read.
-        const movedTo = yield* messageRunId(found.userMessageId);
+        const movedTo =
+          tracked === undefined ? undefined : yield* messageRunId(found.userMessageId);
         if (movedTo != null && movedTo !== found.id) {
-          chain = yield* readRunsWith([movedTo]);
+          // The message can move to a run created after `runs` was read.
+          if (input.runId !== undefined || !chain.some((run) => run.id === movedTo))
+            chain = yield* readRunsWith([movedTo]);
           current = chain.find((run) => run.id === movedTo) ?? found;
+        } else if (input.runId === undefined) {
+          current = latestUnheldRun(runs.filter((run) => run.ordinal <= found.ordinal)) ?? found;
+          tracked = current.status === "queued" ? current : undefined;
         }
-        anchorRun = current;
       }
       targetRunId = current.id;
+      // Starting after a reordered peer renumbers a queued run, so anchor on its current ordinal.
+      anchorRun = current;
       // A named wait follows only the continuations that carry on that run's own work.
       const followed = new Set([current.id]);
       const follows = (source: OrchestrationV2Run) =>
-        input.runId === undefined ||
+        tracked === undefined ||
         restartContinuedRunIds(source).some((runId) => followed.has(runId));
-      let latest =
-        input.runId === undefined ? answeringRestartContinuation(chain, current) : current;
-      while (input.runId !== undefined && follows(latest)) {
+      let latest = tracked === undefined ? answeringRestartContinuation(chain, current) : current;
+      while (tracked !== undefined && follows(latest)) {
         const next = chain.find((candidate) => candidate.restartContinuationOfRunId === latest.id);
         if (next === undefined || followed.has(next.id)) break;
         followed.add(next.id);
@@ -1474,19 +1485,17 @@ const make = Effect.gen(function* () {
       const pending =
         terminal && follows(latest) && (yield* orchestrator.restartContinuationPending(latest));
       const run =
-        input.runId === undefined
-          ? latest
-          : withOwnLostWork(latest, (runId) => followed.has(runId));
+        tracked === undefined ? latest : withOwnLostWork(latest, (runId) => followed.has(runId));
       if (pending) watchContinuation(run);
-      // The turn can end before an unread steer is requeued. Check ownership last so
-      // a requeue committed during the delivery check cannot pass for a read steer.
+      // The turn can end before an unread steer is requeued, and a requeued run can be cancelled
+      // by the next move. Check ownership last so neither passes for the message's answer.
       if (
         terminal &&
         (input.untilStarted !== true || untilDelegatedWorkSettled) &&
-        input.runId !== undefined &&
-        anchorRun.userMessageId !== selectedRun.userMessageId
+        tracked !== undefined &&
+        anchorRun.id !== tracked.id
       ) {
-        const messageId = selectedRun.userMessageId;
+        const messageId = tracked.userMessageId;
         const afterSequence = yield* orchestrator
           .getThreadEventSequence(input.threadId)
           .pipe(Effect.mapError(loadError));
@@ -1495,7 +1504,7 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(loadError));
         if (unread && watchedSteerRunId !== anchorRun.id) {
           watchedSteerRunId = anchorRun.id;
-          Queue.offerUnsafe(steerDeliveries, { runId: anchorRun.id, afterSequence });
+          Queue.offerUnsafe(steerDeliveries, { messageId, runId: anchorRun.id, afterSequence });
         }
         if (unread || (yield* messageRunId(messageId)) !== anchorRun.id) {
           return { run, held: true, settled: false };
@@ -1516,7 +1525,7 @@ const make = Effect.gen(function* () {
     });
     const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
-      if (input.runId !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
+      if (tracked !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
       const all = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads", "runtimeRequests"],
@@ -1531,7 +1540,7 @@ const make = Effect.gen(function* () {
       // counts when it continues a counted run or wakes for one. Notifications without a source
       // run still count when they start a run on their own.
       const laterRuns = all.runs
-        .filter((run) => input.runId !== undefined && run.ordinal > anchorRun.ordinal)
+        .filter((run) => tracked !== undefined && run.ordinal > anchorRun.ordinal)
         .toSorted((a, b) => a.ordinal - b.ordinal);
       const laterMessages =
         laterRuns.length === 0
@@ -1581,7 +1590,7 @@ const make = Effect.gen(function* () {
       const continuesKeptWork = (source: OrchestrationV2Run) =>
         restartContinuedRunIds(source).some((runId) => !dropped.has(runId));
       // Work an earlier run left open is that run's, unless the answering run continues it.
-      if (input.runId !== undefined) {
+      if (tracked !== undefined) {
         const continued = new Set([anchorRun.id]);
         for (const runId of continued) {
           const sourceId = runsById.get(runId)?.restartContinuationOfRunId;
@@ -1640,9 +1649,9 @@ const make = Effect.gen(function* () {
         })),
       };
       const isWake = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
-        // A named wait already read the messages of every run that can be a wake.
+        // A wait on one run already read the messages of every run that can be a wake.
         const own =
-          input.runId === undefined
+          tracked === undefined
             ? (yield* getProjectThreadRecords(input, ["messages"], {
                 messageRoles: ["user"],
                 messageRunIds: [run.id],
@@ -1788,9 +1797,8 @@ const make = Effect.gen(function* () {
     if (initial.settled) return settledResult(initial);
 
     const steerDeliverySettled = Stream.fromQueue(steerDeliveries).pipe(
-      Stream.switchMap(({ runId, afterSequence }) => {
-        const messageId = selectedRun.userMessageId;
-        return Stream.merge(
+      Stream.switchMap(({ messageId, runId, afterSequence }) =>
+        Stream.merge(
           Stream.fromEffect(
             orchestrator.awaitActiveSteerDelivery(input.threadId, { messageId, runId }),
           ),
@@ -1809,8 +1817,8 @@ const make = Effect.gen(function* () {
                   event.payload.messageId === messageId,
               ),
             ),
-        );
-      }),
+        ),
+      ),
     );
     const wait = Stream.merge(
       Stream.mergeAll(
@@ -1843,8 +1851,7 @@ const make = Effect.gen(function* () {
             untilDelegatedWorkSettled ||
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === targetRunId ||
-            (input.runId !== undefined &&
-              stored.event.payload.userMessageId === selectedRun.userMessageId) ||
+            stored.event.payload.userMessageId === tracked?.userMessageId ||
             (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||
             stored.event.payload.restartContinuationOfRunId !== undefined,
         ),
@@ -2106,7 +2113,7 @@ const make = Effect.gen(function* () {
           }),
         }),
       );
-    if (explicitRun?.status === "queued") {
+    if (explicitRun !== undefined && isUnsubmittedQueuedRun(explicitRun)) {
       return yield* requestStop(explicitRun, {
         type: "queued-run.cancel",
         commandId: input.commandId,

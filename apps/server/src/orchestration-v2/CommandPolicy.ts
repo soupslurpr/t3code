@@ -2,6 +2,7 @@ import { CommandId, ThreadId, type RunId } from "@t3tools/contracts/baseSchemas"
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
+  latestProviderTurnForAttempt,
   type OrchestrationV2Command,
   type OrchestrationV2GoalCommand,
   type OrchestrationV2ProviderGoalStatus,
@@ -114,13 +115,14 @@ export function resolveMessageDispatch(
   projection: OrchestrationV2ThreadProjection,
   message: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    "dispatchMode" | "deliveryIntent" | "text" | "attachments"
+    "dispatchMode" | "deliveryIntent" | "text" | "attachments" | "createdBy"
   >,
 ): MessageDispatchMode {
   const mode = resolveMessageDispatchIntent(
     projection,
     message.dispatchMode,
     message.deliveryIntent,
+    { allowDeferredAutoSteer: message.createdBy === "agent" },
   );
   // A provider runs a steered command in place of the turn's task, so commands wait.
   return mode.type === "steer_active" && isSlashCommand(message)
@@ -133,8 +135,14 @@ export function resolveMessageDispatchIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
+  options?: { readonly allowDeferredAutoSteer?: boolean },
 ): MessageDispatchMode {
-  const mode = resolveDeliveryIntent(projection, requestedMode, deliveryIntent);
+  const mode = resolveDeliveryIntent(
+    projection,
+    requestedMode,
+    deliveryIntent,
+    options?.allowDeferredAutoSteer === true,
+  );
   if (mode.type !== "steer_active") return mode;
   // Compaction and sign-out cannot accept steers; queue follow-ups.
   const target = projection.runs.find((run) => run.id === mode.targetRunId);
@@ -160,6 +168,22 @@ export function isActiveRun(run: OrchestrationV2Run): boolean {
     run.status === "running" ||
     run.status === "waiting"
   );
+}
+
+/** A steer awaiting the provider's reply keeps its slot but cannot be withdrawn or sent again. */
+export function isUnsubmittedQueuedRun(run: OrchestrationV2Run): boolean {
+  return run.status === "queued" && run.steerEffectId === undefined;
+}
+
+/** A run whose current attempt has not reached a running provider turn yet. */
+export function isAwaitingProviderTurn(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
+  run: OrchestrationV2Run,
+): boolean {
+  if (run.status === "preparing" || run.status === "starting") return true;
+  if (run.status !== "running" || run.activeAttemptId === null) return false;
+  const latest = latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId);
+  return latest === undefined || latest.status === "pending";
 }
 
 /**
@@ -254,6 +278,7 @@ function resolveDeliveryIntent(
   projection: OrchestrationV2ThreadProjection,
   requestedMode: MessageDispatchMode,
   deliveryIntent?: "auto" | "steer" | "restart",
+  allowDeferredAutoSteer = false,
 ): MessageDispatchMode {
   if (deliveryIntent === undefined) return requestedMode;
 
@@ -265,19 +290,24 @@ function resolveDeliveryIntent(
   if (deliveryIntent === "restart") {
     return { type: "restart_active", targetRunId: activeRun.id };
   }
-  // A run can be active before its provider turn starts or after it finishes.
-  // Queue automatic input in those gaps so steering cannot reject the message.
-  if (
-    activeRun.status === "preparing" ||
-    activeRun.status === "starting" ||
-    !projection.providerTurns.some(
+  const capabilities = providerTurnCapabilities(projection, activeRun);
+  const hasRunningTurn =
+    activeRun.status === "running" &&
+    projection.providerTurns.some(
       (turn) => turn.runAttemptId === activeRun.activeAttemptId && turn.status === "running",
-    )
-  ) {
+    );
+  if (!hasRunningTurn) {
+    // Agent auto can wait for a turn that has not started yet; it queues after one that ended.
+    // Unknown session capabilities are tentative until the session starts.
+    if (
+      allowDeferredAutoSteer &&
+      isAwaitingProviderTurn(projection, activeRun) &&
+      (capabilities === undefined || capabilities.supportsActiveSteering === true)
+    ) {
+      return { type: "steer_active", targetRunId: activeRun.id };
+    }
     return { type: "queue_after_active" };
   }
-
-  const capabilities = providerTurnCapabilities(projection, activeRun);
   if (capabilities?.supportsActiveSteering === true) {
     return { type: "steer_active", targetRunId: activeRun.id };
   }

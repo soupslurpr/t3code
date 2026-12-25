@@ -52,6 +52,63 @@ describe("Spec: Delegated Completion Delivery", () => {
   });
 
   it.effect(
+    "keeps a delegated follow-up task open when a startup-gap auto send steers into it",
+    () => {
+      const parent = Thread.ref("startup-followup-parent");
+      const child = Thread.ref("startup-followup-child");
+      return story(
+        Story.runningTurn(parent, "delegate a review"),
+        Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+        Story.turnStarts(child),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "DIFF_REVIEWED")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /DIFF_REVIEWED/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.when(Thread.send(child, "review the follow-up")),
+        Story.call(Provider.startTurn, { threadId: child, text: "review the follow-up" }),
+        Story.when(
+          Thread.send(child, "check the tests too", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            deliveryIntent: "auto",
+            senderThreadId: parent,
+          }),
+        ),
+        Story.projection(child, (p) => {
+          assert.isDefined(p.runs[1]?.delegatedTaskId);
+          assert.equal(p.runs[2]?.delegatedTaskId, p.runs[1]?.delegatedTaskId);
+          assert.isTrue(p.runs[2]?.steerWhenReadyAuto);
+        }),
+        Story.projection(parent, (p) => {
+          assert.lengthOf(p.subagents, 2);
+        }),
+
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(child)),
+        Story.call(Provider.steerTurn, { threadId: child, text: /check the tests too$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.projection(parent, (p) => {
+          assert.lengthOf(p.subagents, 2);
+          assert.isNull(p.subagents[1]?.result);
+          assert.notEqual(p.subagents[1]?.status, "cancelled");
+        }),
+        Story.runs(parent, ["completed", "completed"]),
+
+        Story.emit(Provider.assistantMessage(child, "FOLLOWUP_REVIEWED")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /FOLLOWUP_REVIEWED/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[1]?.status, "completed");
+          assert.equal(p.subagents[1]?.result, "FOLLOWUP_REVIEWED");
+        }),
+      );
+    },
+  );
+
+  it.effect(
     "wakes an idle parent when an async delegated child finishes and marks delivery delivered",
     () => {
       const parent = Thread.ref("wake-parent");

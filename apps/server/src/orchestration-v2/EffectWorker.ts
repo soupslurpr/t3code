@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -393,9 +394,35 @@ export const layerExecutor: Layer.Layer<
                   : { modelSelection: effect.request.modelSelection }),
               })
               .pipe(
+                (submit) => {
+                  const request = effect.request;
+                  if (
+                    request.type !== "provider-turn.steer" ||
+                    !request.deferredAuto ||
+                    effect.attemptCount === 1
+                  )
+                    return submit;
+                  // The agent may have read a steer whose request lost its reply.
+                  return projectionStore
+                    .getTurnItem({
+                      threadId: effect.threadId,
+                      itemId: IdAllocator.derive.userTurnItem({ messageId: request.messageId }),
+                    })
+                    .pipe(
+                      Effect.flatMap((item) =>
+                        item?.type === "user_message" && item.steerSubmission === "read"
+                          ? Effect.void
+                          : submit,
+                      ),
+                    );
+                },
                 Effect.tap(() =>
                   Effect.gen(function* () {
-                    if (effect.request.type !== "provider-turn.steer") return;
+                    if (
+                      effect.request.type !== "provider-turn.steer" ||
+                      effect.request.deferredAuto
+                    )
+                      return;
                     const messageId = effect.request.messageId;
                     const projection = yield* threads.getThreadRecords(
                       effect.threadId,
@@ -420,7 +447,8 @@ export const layerExecutor: Layer.Layer<
                   Effect.gen(function* () {
                     if (
                       !isProviderTurnControlError(error) ||
-                      effect.request.type !== "provider-turn.steer"
+                      effect.request.type !== "provider-turn.steer" ||
+                      effect.request.deferredAuto
                     ) {
                       return yield* error;
                     }
@@ -1073,6 +1101,18 @@ export const layerWithOptions = (
 
           const error = Cause.pretty(exit.cause);
           const nonRetryable = isNonRetryableProviderTurnControlFailure(effect.request.type, error);
+          // Declining a deferred steer abandons only the promotion. Its original queued
+          // message still owns the work, including after the last transient failure.
+          const abandonPromotion =
+            effect.request.type === "provider-turn.steer" &&
+            effect.request.deferredAuto === true &&
+            (effect.attemptCount >= maxAttempts ||
+              Option.exists(
+                Cause.findErrorOption(exit.cause),
+                (failure) =>
+                  isProviderTurnControlError(failure.cause) &&
+                  (failure.cause.turnCompleted === true || failure.cause.steerDeclined === true),
+              ));
           if (effect.request.type !== "provider-runtime.continue") {
             yield* Effect.logWarning("Orchestration effect execution failed", {
               effectId: effect.id,
@@ -1097,12 +1137,18 @@ export const layerWithOptions = (
             ? yield* outbox
                 .succeed({ effectId: effect.id, workerId })
                 .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
-            : (effect.request.type === "provider-turn.steer" &&
+            : abandonPromotion ||
+                (effect.request.type === "provider-turn.steer" &&
                   effect.request.monitorWake === true) ||
                 (effect.attemptCount >= maxAttempts &&
                   (!ownsStartingRun(effect.request) || cannotSettleRun(exit.cause)))
               ? yield* outbox
-                  .fail({ effectId: effect.id, workerId, error })
+                  .fail({
+                    effectId: effect.id,
+                    workerId,
+                    error,
+                    ...(abandonPromotion ? { cancelled: true } : {}),
+                  })
                   .pipe(Effect.onError((cause) => terminalizeClaim(effect, cause)))
               : yield* outbox
                   .retry({

@@ -10,6 +10,8 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderCapabilities,
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -34,8 +36,30 @@ function capabilities(
   return override(baseCapabilities);
 }
 
+type AttemptTurn = Pick<OrchestrationV2ProviderTurn, "runAttemptId" | "status" | "ordinal">;
+
+const attemptTurn = (
+  status: AttemptTurn["status"],
+  ordinal = 1,
+  runAttemptId: AttemptTurn["runAttemptId"] = activeAttemptId,
+): AttemptTurn => ({ runAttemptId, status, ordinal });
+
+const queuedOnlyCapabilities = capabilities((current) => ({
+  ...current,
+  turns: {
+    ...current.turns,
+    supportsActiveSteering: false,
+    supportsQueuedMessages: true,
+    supportsSteeringByInterruptRestart: true,
+  },
+}));
+
 function dispatchProjection(
   sessionCapabilities?: OrchestrationV2ProviderCapabilities,
+  options: {
+    readonly status?: OrchestrationV2Run["status"];
+    readonly providerTurns?: ReadonlyArray<AttemptTurn>;
+  } = {},
 ): OrchestrationV2ThreadProjection {
   const providerThreadId = ProviderThreadId.make("command-policy-provider-thread");
   const providerSessionId = ProviderSessionId.make("command-policy-provider-session");
@@ -46,7 +70,7 @@ function dispatchProjection(
         : [
             {
               id: activeRunId,
-              status: "running",
+              status: options.status ?? "running",
               providerThreadId,
               activeAttemptId,
               userMessageId,
@@ -60,11 +84,18 @@ function dispatchProjection(
         ? []
         : [{ id: providerSessionId, capabilities: sessionCapabilities }],
     providerTurns:
-      sessionCapabilities === undefined
-        ? []
-        : [{ runAttemptId: activeAttemptId, status: "running" }],
+      options.providerTurns ?? (sessionCapabilities === undefined ? [] : [attemptTurn("running")]),
   } as unknown as OrchestrationV2ThreadProjection;
 }
+
+const autoDispatch = (createdBy: "agent" | "user") =>
+  ({
+    dispatchMode: { type: "start_immediately" },
+    deliveryIntent: "auto",
+    text: "follow-up",
+    attachments: [],
+    createdBy,
+  }) as const;
 
 it("resolves automatic message delivery from authoritative provider capabilities", () => {
   assert.deepEqual(
@@ -85,17 +116,7 @@ it("resolves automatic message delivery from authoritative provider capabilities
   );
   assert.deepEqual(
     CommandPolicy.resolveMessageDispatchIntent(
-      dispatchProjection(
-        capabilities((current) => ({
-          ...current,
-          turns: {
-            ...current.turns,
-            supportsActiveSteering: false,
-            supportsQueuedMessages: true,
-            supportsSteeringByInterruptRestart: true,
-          },
-        })),
-      ),
+      dispatchProjection(queuedOnlyCapabilities),
       { type: "start_immediately" },
       "auto",
     ),
@@ -121,47 +142,49 @@ it("resolves automatic message delivery from authoritative provider capabilities
   );
 });
 
-it.each(["preparing"] as const)(
-  "queues an automatic message while the handoff run is %s",
-  (status) => {
-    const projection = dispatchProjection(baseCapabilities);
-    assert.deepEqual(
+const previousAttempt = RunAttemptId.make("previous-attempt");
+const steerActive = { type: "steer_active", targetRunId: activeRunId } as const;
+const queueAfterActive = { type: "queue_after_active" } as const;
+
+it.each([
+  ["preparing", [], steerActive],
+  ["starting", [], steerActive],
+  ["running", [attemptTurn("running", 1, previousAttempt)], steerActive],
+  ["running", [attemptTurn("completed"), attemptTurn("pending", 2)], steerActive],
+  ["running", [attemptTurn("completed")], queueAfterActive],
+  ["running", [attemptTurn("pending"), attemptTurn("failed", 2)], queueAfterActive],
+  ["waiting", [], queueAfterActive],
+] as const)(
+  "resolves delivery for a %s run with provider turns %j",
+  (status, providerTurns, expected) => {
+    const projection = dispatchProjection(baseCapabilities, { status, providerTurns });
+    const intent = (delivery: "steer" | "restart") =>
       CommandPolicy.resolveMessageDispatchIntent(
-        { ...projection, runs: projection.runs.map((run) => ({ ...run, status })) },
+        projection,
         { type: "start_immediately" },
-        "auto",
-      ),
-      { type: "queue_after_active" },
+        delivery,
+      );
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatch(projection, autoDispatch("agent")),
+      expected,
     );
+    assert.deepEqual(
+      CommandPolicy.resolveMessageDispatch(projection, autoDispatch("user")),
+      queueAfterActive,
+    );
+    assert.deepEqual(intent("steer"), steerActive);
+    assert.deepEqual(intent("restart"), { type: "restart_active", targetRunId: activeRunId });
   },
 );
 
-it.each([
-  ["has completed", [{ runAttemptId: activeAttemptId, status: "completed" }]],
-  [
-    "belongs to a previous attempt",
-    [{ runAttemptId: RunAttemptId.make("previous-attempt"), status: "running" }],
-  ],
-])("queues only automatic delivery when the active run's provider turn %s", (_, providerTurns) => {
-  const projection = {
-    ...dispatchProjection(baseCapabilities),
-    providerTurns,
-  } as unknown as OrchestrationV2ThreadProjection;
+it("queues agent auto during startup when the session only supports restarting", () => {
+  const projection = dispatchProjection(queuedOnlyCapabilities, {
+    status: "starting",
+    providerTurns: [],
+  });
   assert.deepEqual(
-    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "auto"),
-    { type: "queue_after_active" },
-  );
-  assert.deepEqual(
-    CommandPolicy.resolveMessageDispatchIntent(projection, { type: "start_immediately" }, "steer"),
-    { type: "steer_active", targetRunId: activeRunId },
-  );
-  assert.deepEqual(
-    CommandPolicy.resolveMessageDispatchIntent(
-      projection,
-      { type: "start_immediately" },
-      "restart",
-    ),
-    { type: "restart_active", targetRunId: activeRunId },
+    CommandPolicy.resolveMessageDispatch(projection, autoDispatch("agent")),
+    queueAfterActive,
   );
 });
 
@@ -225,6 +248,7 @@ it.each([
         deliveryIntent,
         text,
         attachments: [],
+        createdBy: "user",
       }),
       expected,
     );

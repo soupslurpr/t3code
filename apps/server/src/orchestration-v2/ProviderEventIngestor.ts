@@ -909,7 +909,14 @@ export const layer: Layer.Layer<
                 itemId: idAllocator.derive.userTurnItem({ messageId: input.event.messageId }),
               });
               // A steered delegated completion or notification is shown as a notification item.
-              if (!item || item.runId !== input.event.runId) return [];
+              if (
+                (item?.type !== "user_message" && item?.type !== "notification") ||
+                item.runId !== input.event.runId ||
+                // A launch notice the provider dropped unread stays pending so it is requeued.
+                (input.event.status === "cancelled" && isLaunchNoticeItem(item))
+              ) {
+                return [];
+              }
               if (item.type === "notification" && item.source.kind === "monitor") {
                 if (
                   item.systemEvent?.type !== "monitor.continuation" ||
@@ -947,12 +954,37 @@ export const layer: Layer.Layer<
                 });
                 return [{ ...read, id: EventId.make(`${read.id}:monitor-steer-read`) }];
               }
+              const submission = item.type === "user_message" ? item.steerSubmission : undefined;
+              // Pi drops its input queue on process exit as well as Stop. Only
+              // an interrupt request authorizes discarding the unread message.
+              const status =
+                input.event.status === "cancelled" &&
+                item.type === "user_message" &&
+                (submission !== undefined || item.steerQueuePosition !== undefined) &&
+                !(yield* projections.hasRunInterruptRequest(item.threadId, input.event.runId))
+                  ? "pending"
+                  : input.event.status;
+              // Codex also emits "completed" to clear a failed request. Without
+              // an ACK we need a prompt start or a read from the replacement attempt.
+              const confirmedRead =
+                input.event.atPromptStart ||
+                (input.nodeId !== undefined && item.nodeId !== input.nodeId);
+              const receipt =
+                submission === undefined
+                  ? undefined
+                  : status === "pending"
+                    ? "buffered"
+                    : status === "completed" && confirmedRead
+                      ? "read"
+                      : "sending";
               if (
-                (item.type !== "user_message" && item.type !== "notification") ||
-                item.status === input.event.status ||
-                (item.status !== "pending" && item.status !== "completed") ||
-                // A launch notice the provider dropped unread stays pending so it is requeued.
-                (input.event.status === "cancelled" && isLaunchNoticeItem(item))
+                submission === "read" ||
+                (item.type === "user_message" &&
+                  item.steerQueuePosition !== undefined &&
+                  status === "completed" &&
+                  receipt === "sending") ||
+                (item.status === status && submission === receipt) ||
+                (item.status !== "pending" && item.status !== "completed")
               ) {
                 return [];
               }
@@ -963,8 +995,9 @@ export const layer: Layer.Layer<
                   threadId: item.threadId,
                   payload: {
                     ...item,
-                    status: input.event.status,
-                    completedAt: input.event.status === "pending" ? null : occurredAt,
+                    status,
+                    ...(receipt === undefined ? {} : { steerSubmission: receipt }),
+                    completedAt: status === "pending" ? null : occurredAt,
                     updatedAt: occurredAt,
                   },
                   runId: item.runId,

@@ -7861,6 +7861,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               `;
             case "unread-steers":
               return sql`
+                SELECT thread_id FROM (${recoveryRuns})
+                WHERE status = 'queued' AND CASE WHEN json_valid(payload_json)
+                  THEN json_type(payload_json, '$.steerEffectId') = 'text' ELSE 0 END
+                UNION ALL
                 SELECT item.thread_id
                 FROM orchestration_v2_projection_turn_items AS item
                   INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx

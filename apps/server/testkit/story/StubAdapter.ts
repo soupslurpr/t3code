@@ -32,6 +32,7 @@ export interface StoryProviderConfig {
     readonly threads?: Partial<OrchestrationV2ProviderCapabilities["threads"]>;
     readonly sessions?: Partial<OrchestrationV2ProviderCapabilities["sessions"]>;
   };
+  readonly sessionTurnCapabilities?: Partial<OrchestrationV2ProviderCapabilities["turns"]>;
   readonly scriptOpenSession?: boolean;
   readonly scriptEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
@@ -92,6 +93,13 @@ export const make = (input: {
   const instanceId = ProviderInstanceId.make(input.key);
   const driver = ProviderDriverKind.make(input.config.driver ?? input.key);
   const capabilities = capabilitiesOf(input.config);
+  const sessionCapabilities =
+    input.config.sessionTurnCapabilities === undefined
+      ? capabilities
+      : {
+          ...capabilities,
+          turns: { ...capabilities.turns, ...input.config.sessionTurnCapabilities },
+        };
   const providerThreadIdOf = (threadId: ThreadId) =>
     ProviderThreadId.make(`provider-thread:${instanceId}:${threadId}`);
 
@@ -180,7 +188,7 @@ export const make = (input: {
           providerInstanceId: instanceId,
           cwd: session.runtimePolicy.cwd ?? "/story",
           model: session.modelSelection.model,
-          capabilities,
+          capabilities: sessionCapabilities,
         }),
         prefersMessageReferences: input.config.prefersMessageReferences === true,
         supportsRestartSteerReceipts: () => driver === "codex",

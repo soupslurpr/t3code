@@ -131,6 +131,7 @@ import * as Stream from "effect/Stream";
 import * as ServerConfig from "../config.ts";
 import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
+import { isUnsubmittedQueuedRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -3992,6 +3993,23 @@ const make = Effect.gen(function* () {
           run.userMessageId.startsWith("async-answer:") &&
           child.thread.forkedFrom?.type === "node" &&
           child.thread.forkedFrom.nodeId === input.taskId);
+      const queuedTaskRuns = Effect.fnUntraced(function* (
+        child: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+      ) {
+        const queued = child.runs.filter((run) => run.status === "queued");
+        if (queued.length === 0) return [];
+        const messages = yield* threadManagement
+          .getMessagesById(
+            childThreadId,
+            queued.map((run) => run.userMessageId),
+          )
+          .pipe(Effect.mapError(threadManagementFailure));
+        return queued.filter(
+          (run) =>
+            isTaskRun(child, run) ||
+            messages.get(run.userMessageId)?.senderThreadId === scope.thread.threadId,
+        );
+      });
       const stopChild = Effect.gen(function* () {
         const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
         const reason = agentStopReason(input.reason);
@@ -4025,22 +4043,13 @@ const make = Effect.gen(function* () {
               ),
             ),
           );
-        const stopped = yield* threadManagement
-          .getThreadRecords(childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
-          .pipe(Effect.mapError(threadManagementFailure));
-        const parentMessageIds = new Set(
-          stopped.messages
-            .filter((message) => message.senderThreadId === scope.thread.threadId)
-            .map((message) => message.id),
-        );
-        for (const run of stopped.runs) {
-          if (
-            run.status !== "queued" ||
-            (!isTaskRun(stopped, run) && !parentMessageIds.has(run.userMessageId))
-          )
-            continue;
-          // Stop preserves the queue for Resume. Cancelling a task must also
-          // remove its queued turns, including the parent's follow-ups and held ones.
+        const stopped = yield* loadThreadRecords(childThreadId, ["runs"], {
+          runStatuses: ["queued"],
+        });
+        // Stop settles a submitted steer when the provider replies. Cancel the remaining
+        // task messages here, including the parent's follow-ups that Stop held for Resume.
+        for (const run of yield* queuedTaskRuns(stopped)) {
+          if (!isUnsubmittedQueuedRun(run)) continue;
           yield* threadManagement
             .dispatch({
               type: "queued-run.cancel",
@@ -4112,12 +4121,14 @@ const make = Effect.gen(function* () {
           status: cancelled ? "cancelled" : current.status,
         } satisfies OrchestratorMcpTaskCancelResult;
       }
-      const child = yield* loadThreadRecords(childThreadId, ["runs"]);
+      const child = yield* loadThreadRecords(childThreadId, ["runs"], {
+        runStatuses: [...ThreadManagementService.ACTIVE_RUN_STATUSES, "queued"],
+      });
       if (
         !current.hasPendingQuestion &&
         current.workState !== "waiting_for_children" &&
-        ThreadManagementService.latestActiveRun(child) === undefined &&
-        !child.runs.some((run) => run.status === "queued" && isTaskRun(child, run))
+        !child.runs.some(ThreadManagementService.isActiveRun) &&
+        (yield* queuedTaskRuns(child)).length === 0
       ) {
         if (yield* cancelOrphan) return { taskId: input.taskId, status: "cancelled" };
         return yield* failure(

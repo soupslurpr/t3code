@@ -30,6 +30,7 @@ import * as OpenCode2Adapter from "@t3tools/provider-opencode/server/v2/adapter"
 import * as OpenCode2Client from "@t3tools/provider-opencode/server/v2/OpenCode2Client";
 import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import { derive as deriveId } from "@t3tools/provider-core/server/IdAllocator";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -53,6 +54,7 @@ import {
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -97,6 +99,7 @@ const makeLayer = (options?: {
   readonly worktreeRestore?: Layer.Layer<ThreadWorktreeRestore>;
   readonly agentScope?: Layer.Layer<never>;
   readonly runEffectWorker?: boolean;
+  readonly onPendingSteer?: Effect.Effect<void>;
 }) => {
   const layerDb = SqlitePersistence.layerMemory;
   const layerSettings = ServerSettings.layerTest(options?.settings);
@@ -112,7 +115,19 @@ const makeLayer = (options?: {
     },
   );
   const layerReceipts = CommandReceiptStore.layer.pipe(Layer.provide(layerDb));
+  const onPendingSteer = options?.onPendingSteer;
   const layerMgmt = Layer.fresh(ThreadManagementService.layerWithLegacyImporter).pipe(
+    Layer.updateService(Orchestrator.OrchestratorV2, (orchestrator) =>
+      onPendingSteer === undefined
+        ? orchestrator
+        : {
+            ...orchestrator,
+            hasUnreadSteer: (...args) =>
+              orchestrator
+                .hasUnreadSteer(...args)
+                .pipe(Effect.tap((unread) => (unread ? onPendingSteer : Effect.void))),
+          },
+    ),
     Layer.provide(
       options?.worktreeRestore === undefined
         ? Layer.mergeAll(layerCore, layerReceipts, layerSettings)
@@ -130,6 +145,201 @@ const makeLayer = (options?: {
   );
   return options?.agentScope === undefined ? base : base.pipe(Layer.provide(options.agentScope));
 };
+
+const deferredSendFixture = (suffix: string) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const now = yield* DateTime.now;
+    const projectId = ProjectId.make(`project:thread-management:${suffix}`);
+    const threadId = ThreadId.make(`thread:thread-management:${suffix}`);
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${suffix}:create`),
+      threadId,
+      projectId,
+      title: "Promoted wait",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`${suffix}:first`),
+      threadId,
+      messageId: MessageId.make(`${suffix}:first`),
+      text: "First turn",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const send = threads.sendToThread({
+      projectId,
+      commandId: CommandId.make(`${suffix}:queued`),
+      threadId,
+      messageId: MessageId.make(`${suffix}:queued`),
+      text: "Queued follow-up",
+      attachments: [],
+      mode: "auto",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const { run: queued, message } = yield* send;
+    const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const runningFirst = { ...first, status: "running" as const, startedAt: now };
+    const unreadItem: OrchestrationV2TurnItem = {
+      id: deriveId.userTurnItem({ messageId: message.id }),
+      threadId,
+      runId: first.id,
+      nodeId: first.rootNodeId,
+      providerThreadId: first.providerThreadId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 200,
+      status: "pending",
+      title: null,
+      startedAt: now,
+      completedAt: null,
+      updatedAt: now,
+      type: "user_message",
+      inputIntent: "promoted_queued_to_steer",
+      createdBy: "agent",
+      creationSource: "mcp",
+      messageId: message.id,
+      text: message.text,
+      attachments: [],
+    };
+    return {
+      threads,
+      eventSink,
+      now,
+      orchestrator,
+      projectId,
+      threadId,
+      first: runningFirst,
+      queued,
+      message,
+      unreadItem,
+      send,
+    };
+  });
+
+const queuedWaitFixture = (
+  suffix: string,
+  options?: {
+    readonly omitRunId?: boolean;
+    readonly untilDelegatedWorkSettled?: boolean;
+    readonly cancelledPredecessor?: boolean;
+  },
+) =>
+  Effect.gen(function* () {
+    const fixture = yield* deferredSendFixture(suffix);
+    const { threads, eventSink, now, orchestrator, projectId, threadId, first, queued } = fixture;
+    let predecessor: typeof queued | undefined;
+    if (options?.cancelledPredecessor) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${suffix}:second`),
+        threadId,
+        messageId: MessageId.make(`${suffix}:second`),
+        text: "Queued second",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      predecessor = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make(`${suffix}:second`),
+      )!;
+    }
+    const completeRun = (runId: typeof first.id, at: DateTime.Utc = now, ordinal?: number) =>
+      Effect.gen(function* () {
+        const run = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+          (candidate) => candidate.id === runId,
+        )!;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make(`${suffix}:${runId}:complete`),
+              type: "run.updated",
+              threadId,
+              runId,
+              occurredAt: at,
+              payload: {
+                ...run,
+                ...(ordinal === undefined ? {} : { ordinal }),
+                status: "completed",
+                queuePosition: null,
+                startedAt: run.startedAt ?? at,
+                completedAt: at,
+              },
+            },
+          ],
+        });
+      });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${suffix}:first-running`),
+          type: "run.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: first,
+        },
+      ],
+    });
+    const waiter = yield* threads
+      .waitForThread({
+        projectId,
+        threadId,
+        ...(options?.omitRunId ? {} : { runId: queued.id }),
+        ...(options?.untilDelegatedWorkSettled ? { untilDelegatedWorkSettled: true } : {}),
+        timeoutMs: 60_000,
+      })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("50 millis");
+    return { ...fixture, completeRun, waiter, predecessor };
+  });
+
+const promotedWaitFixture = (
+  suffix: string,
+  options?: { readonly omitRunId?: boolean; readonly untilDelegatedWorkSettled?: boolean },
+) =>
+  Effect.gen(function* () {
+    const fixture = yield* queuedWaitFixture(suffix, options);
+    const { eventSink, now, threadId, first, queued, message } = fixture;
+    // Send now: the queued run is cancelled and its message moves into the running turn.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`${suffix}:queued-cancelled`),
+          type: "run.updated",
+          threadId,
+          runId: queued.id,
+          occurredAt: now,
+          payload: { ...queued, status: "cancelled", queuePosition: null, completedAt: now },
+        },
+        {
+          id: EventId.make(`${suffix}:message-moved`),
+          type: "message.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: { ...message, runId: first.id, nodeId: first.rootNodeId },
+        },
+      ],
+    });
+    yield* TestClock.adjust("50 millis");
+    return fixture;
+  });
 
 it("stamps authoritative provenance on commands that create threads or messages", () => {
   const command: OrchestrationV2Command = {
@@ -605,6 +815,28 @@ it.effect(
   },
 );
 
+/** Commits `write` just before the next record read that matches, to land between two reads. */
+const beforeNextRead = Effect.fnUntraced(function* <E>(
+  matches: (read: {
+    readonly fields: Parameters<Orchestrator.OrchestratorV2["Service"]["getThreadRecords"]>[1];
+    readonly filter: Parameters<Orchestrator.OrchestratorV2["Service"]["getThreadRecords"]>[2];
+  }) => boolean,
+  write: Effect.Effect<unknown, E>,
+) {
+  const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const getThreadRecords = orchestrator.getThreadRecords;
+  const written = yield* Deferred.make<void>();
+  let pending = true;
+  vi.spyOn(orchestrator, "getThreadRecords").mockImplementation((threadId, fields, filter) =>
+    Effect.suspend(() => {
+      if (!pending || !matches({ fields, filter })) return Effect.void;
+      pending = false;
+      return write.pipe(Effect.andThen(Deferred.succeed(written, undefined)), Effect.orDie);
+    }).pipe(Effect.andThen(getThreadRecords(threadId, fields, filter))),
+  );
+  return written;
+});
+
 /** A queued message that Send now moved into the running turn, and named waits on it. */
 const promotedMessage = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -785,6 +1017,42 @@ it.effect(
       expect(waited.run?.id).toBe(retry.id);
       expect(waited.resultRun?.id).toBe(retry.id);
     }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("waitForThread follows a message that moves again while its new run is read", () =>
+  Effect.gen(function* () {
+    const { sink, now, active, steer, wait, retry, requeue, endHost } = yield* promotedMessage;
+    yield* requeue;
+    // Send now cancels the requeued run after the wait saw the message there.
+    yield* beforeNextRead(
+      ({ fields, filter }) => fields.includes("runs") && filter?.runIds?.[0] === retry.id,
+      sink.write({
+        events: [
+          runEvent("retry-cancelled", "run.updated", {
+            ...retry,
+            status: "cancelled",
+            completedAt: now,
+          }),
+          messageUpdatedEvent(
+            "promoted-again",
+            makeMessage(retry.threadId, retry.userMessageId, now, {
+              role: "user",
+              runId: active.id,
+            }),
+          ),
+          turnItemUpdatedEvent("steer-read", { ...steer, status: "completed", completedAt: now }),
+        ],
+      }),
+    );
+    const waiter = yield* wait();
+    yield* TestClock.adjust("50 millis");
+    expect(waiter.pollUnsafe()).toBeUndefined();
+    yield* endHost;
+    expect(yield* Fiber.join(waiter)).toMatchObject({
+      timedOut: false,
+      run: { id: active.id, status: "completed" },
+    });
+  }).pipe(Effect.provide(makeLayer())),
 );
 
 it.effect("waitForThread settles once Stop discards the promoted message's unread steer", () =>
@@ -1488,6 +1756,437 @@ it.effect("interruptThread reports a named run that finishes before the interrup
     });
   }).pipe(Effect.provide(makeLayer())),
 );
+
+it.effect("replaying an auto send stays queued while its steer submission is unconfirmed", () =>
+  Effect.gen(function* () {
+    const { send, eventSink, now, threadId, first, queued, unreadItem } =
+      yield* deferredSendFixture("in-flight-replay");
+    const later = DateTime.addDuration(now, "100 millis");
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("replay:submitting"),
+          type: "run.updated",
+          threadId,
+          runId: queued.id,
+          occurredAt: now,
+          payload: { ...queued, steerEffectId: "effect:submitting" },
+        },
+        {
+          id: EventId.make("replay:clear-pending"),
+          type: "turn-item.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: later,
+          payload: {
+            ...unreadItem,
+            steerSubmission: "sending",
+            status: "completed",
+            completedAt: later,
+          },
+        },
+      ],
+    });
+    const result = yield* send;
+    expect(result.run.id).toBe(queued.id);
+    expect(result.delivery).toBe("queued");
+    expect(result.read).toBeUndefined();
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect.each([
+  {
+    label: "for a named run",
+    omitRunId: false,
+    untilDelegatedWorkSettled: false,
+    suffix: "wait-unread-requeue",
+  },
+  {
+    label: "for the default latest run",
+    omitRunId: true,
+    untilDelegatedWorkSettled: false,
+    suffix: "wait-unread-requeue-default",
+  },
+  {
+    label: "for the default latest run with delegated work",
+    omitRunId: true,
+    untilDelegatedWorkSettled: true,
+    suffix: "wait-unread-requeue-delegated",
+  },
+])(
+  "waitForThread follows an accepted steer that requeues after its turn ends unread $label",
+  ({ omitRunId, untilDelegatedWorkSettled, suffix }) => {
+    const layer = makeLayer();
+    return Effect.gen(function* () {
+      const {
+        eventSink,
+        now,
+        orchestrator,
+        threadId,
+        first,
+        message,
+        unreadItem,
+        completeRun,
+        waiter,
+      } = yield* promotedWaitFixture(suffix, { omitRunId, untilDelegatedWorkSettled });
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make("wait-unread-requeue:item-pending"),
+            type: "turn-item.updated",
+            threadId,
+            runId: first.id,
+            occurredAt: now,
+            payload: unreadItem,
+          },
+        ],
+      });
+      yield* completeRun(first.id);
+      yield* TestClock.adjust("50 millis");
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      // The unread steer requeues after the completed source was first observed.
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("wait-unread-requeue:follow-up"),
+        threadId,
+        messageId: message.id,
+        text: message.text,
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        steerFollowUpOfRunId: first.id,
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const replacement = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) =>
+          run.userMessageId === message.id && run.id !== first.id && run.status !== "cancelled",
+      )!;
+      if (omitRunId) {
+        // A later unrelated send must not become the default wait's answer.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${suffix}:unrelated`),
+          threadId,
+          messageId: MessageId.make(`${suffix}:unrelated`),
+          text: "Unrelated later send",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        if (untilDelegatedWorkSettled) {
+          const unrelated = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+            (run) => run.userMessageId === MessageId.make(`${suffix}:unrelated`),
+          )!;
+          yield* completeRun(unrelated.id);
+        }
+      }
+      yield* TestClock.adjust("50 millis");
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      yield* completeRun(replacement.id);
+      const waited = yield* Fiber.join(waiter);
+      expect(waited.run?.id).toBe(replacement.id);
+      expect(waited.run?.status).toBe("completed");
+      expect(waited.timedOut).toBe(false);
+      if (untilDelegatedWorkSettled) expect(waited.resultRun?.id).toBe(replacement.id);
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect.each([
+  { label: "", untilDelegatedWorkSettled: false, suffix: "wait-requeue-between-reads" },
+  {
+    label: " with delegated work",
+    untilDelegatedWorkSettled: true,
+    suffix: "wait-requeue-between-reads-delegated",
+  },
+])(
+  "waitForThread follows a default latest run requeued between its run and message reads$label",
+  ({ untilDelegatedWorkSettled, suffix }) =>
+    Effect.gen(function* () {
+      const { eventSink, now, threadId, first, queued, message, unreadItem, completeRun, waiter } =
+        yield* queuedWaitFixture(suffix, { omitRunId: true, untilDelegatedWorkSettled });
+      const retry = makeRun(threadId, RunId.make(`${suffix}:retry`), now, {
+        ordinal: 3,
+        userMessageId: message.id,
+        status: "queued",
+      });
+      const requeued = yield* beforeNextRead(
+        ({ fields, filter }) =>
+          fields.includes("messages") && filter?.messageIds?.[0] === message.id,
+        eventSink.write({
+          events: [
+            runEvent("retry", "run.created", retry),
+            messageUpdatedEvent("requeued", { ...message, runId: retry.id }),
+            turnItemUpdatedEvent("steer-requeued", {
+              ...unreadItem,
+              runId: retry.id,
+              inputIntent: "queued_turn",
+            }),
+          ],
+        }),
+      );
+      // Send now cancels the queued run and moves its message into the running turn.
+      yield* eventSink.write({
+        events: [
+          runEvent("queued-cancelled", "run.updated", {
+            ...queued,
+            status: "cancelled",
+            queuePosition: null,
+            completedAt: now,
+          }),
+          messageUpdatedEvent("promoted", { ...message, runId: first.id }),
+          turnItemUpdatedEvent("steer", unreadItem),
+        ],
+      });
+      yield* Deferred.await(requeued);
+      yield* TestClock.adjust("50 millis");
+      expect(waiter.pollUnsafe()).toBeUndefined();
+      yield* completeRun(first.id);
+      yield* TestClock.adjust("50 millis");
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      yield* completeRun(retry.id);
+      const waited = yield* Fiber.join(waiter);
+      expect(waited).toMatchObject({ timedOut: false, run: { id: retry.id, status: "completed" } });
+      if (untilDelegatedWorkSettled) expect(waited.resultRun?.id).toBe(retry.id);
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect.each([
+  {
+    label: "already pending at the start of a wait",
+    beforeWait: true,
+    suffix: "wait-steer-ack-initial",
+  },
+  { label: "first pending during a wait", beforeWait: false, suffix: "wait-steer-ack-midwait" },
+])(
+  "waitForThread wakes on acknowledgement of a promoted steer $label",
+  ({ beforeWait, suffix }) => {
+    const pendingSteerSeen = Deferred.makeUnsafe<void>();
+    const layer = makeLayer({
+      onPendingSteer: Deferred.succeed(pendingSteerSeen, undefined).pipe(Effect.asVoid),
+    });
+    return Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const { threads, projectId, threadId, first, queued, message, completeRun, waiter } =
+        yield* promotedWaitFixture(suffix);
+      yield* outbox.cancelUnsettled({
+        threadId,
+        effectTypes: ["provider-turn.start"],
+        reason: "wait steer acknowledgement test",
+      });
+      const effectId = `effect:${suffix}:provider-turn.steer`;
+      yield* outbox.enqueue([
+        {
+          id: effectId,
+          commandId: CommandId.make(`${suffix}:steer`),
+          threadId,
+          request: {
+            type: "provider-turn.steer",
+            providerSessionId: ProviderSessionId.make(`${suffix}:session`),
+            providerThreadId: ProviderThreadId.make(`${suffix}:thread`),
+            providerTurnId: ProviderTurnId.make(`${suffix}:turn`),
+            messageId: message.id,
+          },
+        },
+      ]);
+      const claimed = yield* outbox.claimNext({ workerId: "wait-steer-ack", lane: "turns" });
+      expect(Option.isSome(claimed) && claimed.value.id).toBe(effectId);
+
+      if (beforeWait) yield* Fiber.interrupt(waiter);
+      yield* completeRun(first.id);
+      const activeWaiter = beforeWait
+        ? yield* threads
+            .waitForThread({ projectId, threadId, runId: queued.id, timeoutMs: 60_000 })
+            .pipe(Effect.forkChild)
+        : waiter;
+      yield* Deferred.await(pendingSteerSeen);
+      expect(activeWaiter.pollUnsafe()).toBeUndefined();
+
+      // Provider acknowledgement changes only the outbox, with no domain event to wake on.
+      expect(yield* outbox.succeed({ effectId, workerId: "wait-steer-ack" })).toBe(true);
+      const waited = yield* Fiber.join(activeWaiter);
+      expect(waited).toMatchObject({
+        run: { id: first.id, status: "completed" },
+        timedOut: false,
+      });
+    }).pipe(Effect.provide(layer));
+  },
+);
+
+it.effect.each([
+  { label: "directly", cancelledPredecessor: false, suffix: "wait-reordered-anchor" },
+  {
+    label: "after a cancelled predecessor",
+    cancelledPredecessor: true,
+    suffix: "wait-cancelled-fallback-reorder",
+  },
+])(
+  "waitForThread follows a tracked queued run renumbered by a reordered peer $label",
+  ({ cancelledPredecessor, suffix }) =>
+    Effect.gen(function* () {
+      const { now, orchestrator, threadId, first, queued, completeRun, waiter, predecessor } =
+        yield* queuedWaitFixture(suffix, {
+          omitRunId: true,
+          untilDelegatedWorkSettled: true,
+          cancelledPredecessor,
+        });
+      if (predecessor !== undefined) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make(`${suffix}:cancel-second`),
+          threadId,
+          runId: predecessor.id,
+        });
+        yield* TestClock.adjust("50 millis");
+        expect(waiter.pollUnsafe()).toBeUndefined();
+      }
+
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${suffix}:peer`),
+        threadId,
+        messageId: MessageId.make(`${suffix}:peer`),
+        text: "Peer queued send",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const peer = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.userMessageId === MessageId.make(`${suffix}:peer`),
+      )!;
+      yield* orchestrator.dispatch({
+        type: "queued-run.reorder",
+        commandId: CommandId.make(`${suffix}:reorder`),
+        threadId,
+        runId: peer.id,
+        beforeRunId: queued.id,
+      });
+
+      yield* completeRun(first.id, DateTime.addDuration(now, "100 millis"));
+      yield* completeRun(peer.id, DateTime.addDuration(now, "200 millis"));
+      // Starting after the peer renumbers the tracked run past it.
+      yield* completeRun(queued.id, DateTime.addDuration(now, "300 millis"), peer.ordinal + 1);
+      const waited = yield* Fiber.join(waiter);
+      expect(waited.run?.id).toBe(queued.id);
+      expect(waited.resultRun?.id).toBe(queued.id);
+      expect(waited.timedOut).toBe(false);
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "waitForThread falls back to the earlier run when the default queued run is cancelled",
+  () =>
+    Effect.gen(function* () {
+      const { now, orchestrator, threadId, first, queued, completeRun, waiter } =
+        yield* queuedWaitFixture("wait-queued-cancel-default", {
+          omitRunId: true,
+          untilDelegatedWorkSettled: true,
+        });
+
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("wait-queued-cancel-default:cancel"),
+        threadId,
+        runId: queued.id,
+      });
+      yield* TestClock.adjust("50 millis");
+      expect(waiter.pollUnsafe()).toBeUndefined();
+
+      yield* completeRun(first.id, DateTime.addDuration(now, "200 millis"));
+      const waited = yield* Fiber.join(waiter);
+      expect(waited.run?.id).toBe(first.id);
+      expect(waited.resultRun?.id).toBe(first.id);
+      expect(waited.timedOut).toBe(false);
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("waitForThread stays open for an unread steer until Stop cancels it", () => {
+  const layer = makeLayer();
+  return Effect.gen(function* () {
+    const { eventSink, now, orchestrator, threadId, first, message, unreadItem, waiter } =
+      yield* promotedWaitFixture("wait-unread-stop");
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("wait-unread-stop:item-pending"),
+          type: "turn-item.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: unreadItem,
+        },
+        {
+          id: EventId.make("wait-unread-stop:interrupt-request"),
+          type: "turn-item.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("wait-unread-stop:interrupt-request-item"),
+            threadId,
+            runId: first.id,
+            nodeId: first.rootNodeId,
+            providerThreadId: first.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 201,
+            status: "completed",
+            title: "Interrupt requested",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "run_interrupt_request",
+            message: "Stopped by user",
+          },
+        },
+      ],
+    });
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("wait-unread-stop:first-interrupted"),
+          type: "run.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: { ...first, status: "interrupted", completedAt: now },
+        },
+      ],
+    });
+    yield* TestClock.adjust("50 millis");
+    expect(waiter.pollUnsafe()).toBeUndefined();
+
+    // Stop drops the unread steer without a message or run update.
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make("wait-unread-stop:item-cancelled"),
+          type: "turn-item.updated",
+          threadId,
+          runId: first.id,
+          occurredAt: now,
+          payload: { ...unreadItem, status: "cancelled", completedAt: now, updatedAt: now },
+        },
+      ],
+    });
+    expect(yield* orchestrator.hasUnreadSteer(threadId, message.id)).toBe(false);
+    const waited = yield* Fiber.join(waiter);
+    expect(waited.run?.id).toBe(first.id);
+    expect(waited.run?.status).toBe("interrupted");
+    expect(waited.timedOut).toBe(false);
+    // Stop drops the steer instead of requeueing it as a replacement run.
+    const runsForMessage = (yield* orchestrator.getThreadProjection(threadId)).runs.filter(
+      (run) => run.userMessageId === message.id,
+    );
+    expect(runsForMessage).toHaveLength(1);
+  }).pipe(Effect.provide(layer));
+});
 
 it.effect("forceStopThread refuses once a newer run has started without killing anything", () => {
   const projectId = ProjectId.make("project:thread-management:force-stop");

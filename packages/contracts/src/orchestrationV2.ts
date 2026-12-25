@@ -995,6 +995,10 @@ export const OrchestrationV2Run = Schema.Struct({
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
+  /** An automatic steer waits in its original queue position if the live turn cannot accept it. */
+  steerWhenReadyAuto: Schema.optional(Schema.Literal(true)),
+  /** The queue owns this message until this submission succeeds. */
+  steerEffectId: Schema.optional(Schema.String),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -2303,6 +2307,10 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       workflowScript: OrchestrationV2ConversationMessage.fields.workflowScript,
       freshContext: OrchestrationV2Run.fields.freshContext,
       inputIntent: OrchestrationV2UserMessageInputIntent,
+      /** Receipts can precede submission. A prompt start proves a read even if the caller loses the reply. */
+      steerSubmission: Schema.optional(Schema.Literals(["sending", "buffered", "read"])),
+      /** A deferred steer reserves its queue position in case the turn ends before a read. */
+      steerQueuePosition: Schema.optional(PositiveInt),
       text: Schema.String,
       /** Same as the text of message `messageId`. */
       textOmitted: DedupedBodyMarker,

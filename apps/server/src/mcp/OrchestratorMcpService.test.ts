@@ -105,7 +105,7 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
-import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 
@@ -5747,9 +5747,13 @@ describe("OrchestratorMcpService thread stop", () => {
     }),
   );
 
-  it.effect(
-    "task_cancel cancels a parent-queued follow-up and task_status accepts the listed id only from the owner",
-    () =>
+  it.effect.each([
+    { label: "accepted", outcome: "accepted", completeBeforeCancel: false },
+    { label: "declined", outcome: "declined", completeBeforeCancel: false },
+    { label: "declined after completion", outcome: "declined", completeBeforeCancel: true },
+  ] as const)(
+    "task_cancel cancels a parent-queued follow-up, leaves an in-flight deferred steer to Stop settlement, and task_status accepts the listed id only from the owner ($label)",
+    ({ outcome, completeBeforeCancel }) =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
@@ -5757,6 +5761,8 @@ describe("OrchestratorMcpService thread stop", () => {
         const cwd = yield* checkpointWorkspace("task-cancel-and-list");
         const turns: Array<McpToolkitSupport.ScriptedStartedTurn> = [];
         let onInterrupt: Effect.Effect<void> = Effect.void;
+        const steerStarted = Deferred.makeUnsafe<void>();
+        const releaseSteer = Deferred.makeUnsafe<void>();
         const adapter = McpToolkitSupport.makeScriptedProviderAdapter({
           instanceId,
           driver,
@@ -5765,6 +5771,21 @@ describe("OrchestratorMcpService thread stop", () => {
           capabilities: CodexProviderCapabilities,
           turns,
           onInterrupt: () => Effect.suspend(() => onInterrupt),
+          onSteer: (steer) =>
+            Deferred.succeed(steerStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseSteer)),
+              Effect.andThen(
+                outcome === "accepted"
+                  ? Effect.void
+                  : Effect.fail(
+                      new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                        driver,
+                        providerThreadId: steer.providerThread.id,
+                        providerTurnId: steer.providerTurnId,
+                      }),
+                    ),
+              ),
+            ),
         });
         const layerTest = OrchestratorMcpService.layer.pipe(
           Layer.provideMerge(
@@ -5830,6 +5851,19 @@ describe("OrchestratorMcpService thread stop", () => {
           yield* worker.drain();
           yield* Fiber.join(parentRunning);
           const parentRun = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
+          const scopeOf = (threadId: ThreadId): McpInvocationScope => ({
+            environmentId: defaultEnvDescriptor.environmentId,
+            requestNamespace: `provider-session:${threadId}`,
+            thread: {
+              threadId,
+              providerSessionId: `provider-session:${threadId}`,
+              providerInstanceId: instanceId,
+            },
+            client: undefined,
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+          });
+          const owner = scopeOf(parentThreadId);
           const childRunning = yield* turnRunning();
           yield* orchestrator.dispatch({
             type: "delegated_task.request",
@@ -5845,10 +5879,28 @@ describe("OrchestratorMcpService thread stop", () => {
             createdBy: "agent",
             creationSource: "mcp",
           });
-          yield* worker.drain();
-          yield* Fiber.join(childRunning);
           const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents[0]!;
           const childThreadId = task.childThreadId!;
+          // The child's start effect is still queued, so this auto follow-up parks for its turn.
+          const provisional = yield* service.sendToThread(owner, {
+            threadId: childThreadId,
+            message: "Provisional follow-up",
+            mode: "auto",
+            clientRequestId: "auto-follow-up",
+          });
+          assert.equal(provisional.status, "queued");
+          const steerQueued = yield* watch(
+            (event) =>
+              event.type === "run.updated" &&
+              event.threadId === childThreadId &&
+              event.payload.id === provisional.runId &&
+              event.payload.steerEffectId !== undefined,
+          );
+          const draining = yield* worker.drain().pipe(Effect.forkScoped);
+          yield* Fiber.join(childRunning);
+          yield* Fiber.join(steerQueued);
+          const steering = yield* worker.drain().pipe(Effect.forkScoped);
+          yield* Deferred.await(steerStarted);
           const child = turns.find((entry) => entry.turn.threadId === childThreadId)!;
           const childTurn = (yield* orchestrator.getThreadProjection(childThreadId))
             .providerTurns[0]!;
@@ -5888,19 +5940,6 @@ describe("OrchestratorMcpService thread stop", () => {
           yield* Fiber.join(parentSettled);
           yield* worker.drain();
 
-          const scopeOf = (threadId: ThreadId): McpInvocationScope => ({
-            environmentId: defaultEnvDescriptor.environmentId,
-            requestNamespace: `provider-session:${threadId}`,
-            thread: {
-              threadId,
-              providerSessionId: `provider-session:${threadId}`,
-              providerInstanceId: instanceId,
-            },
-            client: undefined,
-            capabilities: new Set(["orchestration"]),
-            issuedAt: 1,
-          });
-          const owner = scopeOf(parentThreadId);
           const listed = yield* service.listThreads(owner, { allProjects: true });
           const row = (
             listed.threads.find((thread) => thread.threadId === parentThreadId)!
@@ -5919,27 +5958,29 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.include(wrongOwner.message, parentThreadId);
 
           // Queue a follow-up in the child via sendToThread, then cancel the delegated task.
-          onInterrupt = Effect.forEach(
-            [
-              {
-                type: "provider_turn.updated",
-                driver,
-                providerTurn: { ...childTurn, status: "interrupted", completedAt: now },
-              },
-              {
-                type: "turn.terminal",
-                driver,
-                providerThreadId: childTurn.providerThreadId,
-                providerTurnId: childTurn.id,
-                runOrdinal: child.turn.runOrdinal,
-                status: "interrupted",
-                failure: null,
-                threadDisposition: "reusable",
-              },
-            ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
-            (event) => Queue.offer(child.events, event),
-            { discard: true },
-          );
+          const finishChild = (status: "completed" | "interrupted") =>
+            Effect.forEach(
+              [
+                {
+                  type: "provider_turn.updated",
+                  driver,
+                  providerTurn: { ...childTurn, status, completedAt: now },
+                },
+                {
+                  type: "turn.terminal",
+                  driver,
+                  providerThreadId: childTurn.providerThreadId,
+                  providerTurnId: childTurn.id,
+                  runOrdinal: child.turn.runOrdinal,
+                  status,
+                  failure: null,
+                  threadDisposition: "reusable",
+                },
+              ] satisfies ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>,
+              (event) => Queue.offer(child.events, event),
+              { discard: true },
+            );
+          onInterrupt = finishChild("interrupted");
           const sent = yield* service.sendToThread(owner, {
             threadId: childThreadId,
             message: "Also check the logs",
@@ -5948,18 +5989,61 @@ describe("OrchestratorMcpService thread stop", () => {
           });
           yield* worker.drain();
           assert.equal(sent.status, "queued");
+          if (completeBeforeCancel) {
+            const childCompleted = yield* watch(
+              (event) =>
+                event.type === "run.updated" &&
+                event.threadId === childThreadId &&
+                event.payload.id === child.turn.runId &&
+                event.payload.status === "completed",
+            );
+            yield* finishChild("completed");
+            yield* Fiber.join(childCompleted);
+          }
           const cancelled = yield* service.cancelTask(owner, {
             taskId: task.id,
             clientRequestId: "cancel-task",
           });
-          yield* worker.drain();
           assert.equal(cancelled.status, "cancel_requested");
+          const beforeRelease = yield* orchestrator.getThreadProjection(childThreadId);
+          assert.equal(
+            beforeRelease.runs.find((run) => run.id === sent.runId)?.status,
+            "cancelled",
+          );
+          const heldProvisional = beforeRelease.runs.find((run) => run.id === provisional.runId)!;
+          assert.equal(heldProvisional.status, "queued");
+          assert.isDefined(heldProvisional.steerEffectId);
+
+          yield* Deferred.succeed(releaseSteer, undefined);
+          yield* Fiber.join(draining);
+          yield* Fiber.join(steering);
+          yield* worker.drain();
+          const observed = yield* service.waitForThread(owner, {
+            threadId: childThreadId,
+            runId: provisional.runId,
+            timeoutMs: 1_000,
+          });
+          assert.equal(observed.status, "interrupted");
+          assert.isFalse(observed.timedOut);
+          yield* worker.drain();
+          yield* orchestrator.dispatch({
+            type: "queue.resume",
+            commandId: CommandId.make("resume-after-cancel"),
+            threadId: childThreadId,
+          });
+          yield* worker.drain();
           const childAfter = yield* orchestrator.getThreadProjection(childThreadId);
           assert.equal(
             childAfter.runs.find((run) => run.id === child.turn.runId)?.status,
             "interrupted",
           );
+          assert.equal(
+            childAfter.runs.find((run) => run.id === provisional.runId)?.status,
+            "cancelled",
+          );
           assert.equal(childAfter.runs.find((run) => run.id === sent.runId)?.status, "cancelled");
+          assert.isEmpty(childAfter.runs.filter((run) => run.status === "queued"));
+          assert.equal(turns.filter((entry) => entry.turn.threadId === childThreadId).length, 1);
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
         }).pipe(Effect.provide(layerTest));
       }),
