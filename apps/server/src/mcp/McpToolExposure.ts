@@ -158,13 +158,16 @@ export const make = (
       const found = matches.slice(0, MAX_RESULTS).map((match) => match.tool);
       if (options?.mode === "deferred-proxy") {
         const results: Array<ListedTool> = [];
+        // The notice counts against the limit too.
+        const bytesWith = (tool: ListedTool) =>
+          utf8Bytes(searchResult([...results, tool], matches.length));
         for (const tool of found) {
           const withSchema: ListedTool = {
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema,
           };
-          const bytes = utf8Bytes({ tools: [...results, withSchema] });
+          const bytes = bytesWith(withSchema);
           if (bytes <= MAX_PROXY_SCHEMA_BYTES) {
             results.push(withSchema);
             continue;
@@ -181,7 +184,7 @@ export const make = (
             }
           }
           const compact: ListedTool = { name: tool.name, description: tool.description };
-          if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
+          if (bytesWith(compact) <= MAX_PROXY_SCHEMA_BYTES) {
             results.push(compact);
             continue;
           }
