@@ -1618,6 +1618,23 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Read\nReading\nRead\ncached usage limits",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Reading cached usage limits",
+            completed: "Read cached usage limits",
+            failed: "Failed to read cached usage limits",
+            declined: "Declined to read cached usage limits",
+            stopped: "Stopped reading cached usage limits",
+            other: "Reading cached usage limits",
+          },
+        )}`,
+    },
+  ],
+  [
     "List\nListing\nListed\nlinked environments",
     {
       detail: ({ status }: { status: string }) =>

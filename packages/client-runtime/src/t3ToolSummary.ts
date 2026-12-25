@@ -1551,6 +1551,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "usage-limits-read": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Checked cached usage limits ${{ count }} time`,
+                other: part`Checked cached usage limits ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to check cached usage limits ${{ count }} time`,
+                other: part`Tried to check cached usage limits ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "environment-update": {
       const count = selected.length;
       label = done

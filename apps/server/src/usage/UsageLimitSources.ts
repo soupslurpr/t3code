@@ -425,6 +425,18 @@ export const layer = Layer.effect(UsageLimitSources, make).pipe(
   Layer.provide(SecretResolverLayer.layer),
 );
 
+export const layerEmpty: Layer.Layer<UsageLimitSources> = Layer.succeed(
+  UsageLimitSources,
+  UsageLimitSources.of({
+    current: Effect.succeed([]),
+    streamChanges: Stream.empty,
+    refresh: Effect.void,
+    consumeResetCredit: Effect.fn("UsageLimitSources.consumeResetCredit")(() =>
+      Effect.die("UsageLimitSources.layerEmpty: reset credits unavailable"),
+    ),
+  }),
+);
+
 /** A hub returns a usage limit only when every account it routes the model to is spent. */
 export function hubPoolResetAt(
   sources: ReadonlyArray<UsageLimitSourceSnapshot>,

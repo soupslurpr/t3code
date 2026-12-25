@@ -10,6 +10,14 @@ import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ServerSettings } from "@t3tools/contracts/settings";
 import { mcpServerStartsEagerly } from "@t3tools/shared/agentTools";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshot,
+} from "@t3tools/contracts/providerUsageLimits";
+import { remainingPercent, sortUsageWindows } from "@t3tools/shared/usageLimits";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
@@ -18,7 +26,9 @@ import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandE
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as Settings from "../../../serverSettings.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
@@ -295,6 +305,103 @@ const machine = Effect.gen(function* () {
   };
 });
 
+// Field-by-field projections keep new contract fields out of `t3_usage_limits_read` until reviewed.
+function projectUsageWindow(window: ServerProviderUsageWindow) {
+  return {
+    id: window.id,
+    kind: window.kind,
+    label: window.label,
+    ...(window.modelIds === undefined ? {} : { modelIds: window.modelIds }),
+    ...(window.providerIds === undefined ? {} : { providerIds: window.providerIds }),
+    usedPercent: window.usedPercent,
+    remainingPercent: remainingPercent(window),
+    ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
+    ...(window.windowDurationMins === undefined
+      ? {}
+      : { windowDurationMins: window.windowDurationMins }),
+  };
+}
+
+function projectUsageLimits(driver: ServerProvider["driver"], limits: ServerProviderUsageLimits) {
+  return {
+    checkedAt: limits.checkedAt,
+    windows: sortUsageWindows(driver, limits.windows).map(projectUsageWindow),
+    ...(limits.zeroSpendCap === undefined ? {} : { zeroSpendCap: limits.zeroSpendCap }),
+    ...(limits.needsUsageAccess === undefined ? {} : { needsUsageAccess: limits.needsUsageAccess }),
+    ...(limits.unavailable === undefined
+      ? {}
+      : { unavailable: { reason: limits.unavailable.reason } }),
+    ...(limits.resetCredits === undefined
+      ? {}
+      : {
+          resetCredits: {
+            availableCount: limits.resetCredits.availableCount,
+            ...(limits.resetCredits.nextExpiresAt === undefined
+              ? {}
+              : { nextExpiresAt: limits.resetCredits.nextExpiresAt }),
+            ...(limits.resetCredits.options === undefined
+              ? {}
+              : {
+                  options: limits.resetCredits.options.map((option) => ({
+                    label: option.label,
+                    availableCount: option.availableCount,
+                    ...(option.expiresAt === undefined ? {} : { expiresAt: option.expiresAt }),
+                  })),
+                }),
+          },
+        }),
+  };
+}
+
+function projectProvider(provider: ServerProvider) {
+  return {
+    providerInstanceId: provider.instanceId,
+    driverKind: provider.driver,
+    ...(provider.displayName === undefined ? {} : { displayName: provider.displayName }),
+    enabled: provider.enabled,
+    installed: provider.installed,
+    status: provider.status,
+    ...(provider.availability === undefined ? {} : { availability: provider.availability }),
+    authStatus: provider.auth.status,
+    usageLimits:
+      provider.usageLimits === undefined
+        ? null
+        : projectUsageLimits(provider.driver, provider.usageLimits),
+  };
+}
+
+function projectSource(source: UsageLimitSourceSnapshot) {
+  return {
+    kind: source.kind,
+    checkedAt: source.checkedAt,
+    hasError: Boolean(source.error),
+    ...(source.unreadProviders?.length ? { unreadProviders: source.unreadProviders } : {}),
+    accounts: source.accounts.map((account) => ({
+      driverKind: account.driver,
+      ...(account.plan === undefined ? {} : { plan: account.plan }),
+      ...(account.models === undefined ? {} : { models: account.models }),
+      usageLimits: projectUsageLimits(account.driver, account.usageLimits),
+    })),
+    ...(source.quotaAccounts?.length
+      ? {
+          quotaAccounts: source.quotaAccounts.map((account) => ({
+            ...(account.providerInstanceId === undefined
+              ? {}
+              : { providerInstanceId: account.providerInstanceId }),
+            windows: account.windows.map((window) => ({
+              id: window.id,
+              kind: window.kind,
+              label: window.label,
+              usedPercent: window.usedPercent,
+              remainingPercent: remainingPercent(window),
+              ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
+            })),
+          })),
+        }
+      : {}),
+  };
+}
+
 const access = Effect.gen(function* () {
   const context = yield* readCaller();
   const environment = yield* Environment.ServerEnvironment;
@@ -393,6 +500,30 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       return yield* scope.thread === undefined
         ? update
         : executor.withLock(scope.thread.threadId, update);
+    }),
+  ),
+  t3_usage_limits_read: McpToolAccess.reads(() =>
+    Effect.gen(function* () {
+      const context = yield* readCaller();
+      const environment = yield* Environment.ServerEnvironment;
+      const environmentId = yield* environment.getEnvironmentId;
+      if (environmentId !== context.scope.environmentId)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "This credential belongs to another environment.",
+        });
+      const registry = yield* ProviderRegistry.ProviderRegistry;
+      const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
+      const [providers, sources] = yield* Effect.all(
+        [registry.getProviders, usageLimitSources.current],
+        { concurrency: "unbounded" },
+      );
+      return {
+        readAt: DateTime.formatIso(yield* DateTime.now),
+        cached: true as const,
+        providers: providers.map(projectProvider),
+        sources: sources.map(projectSource),
+      };
     }),
   ),
 });

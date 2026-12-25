@@ -1,5 +1,10 @@
 import { McpServerName } from "@t3tools/contracts/agentTools";
-import { ProjectId, SecretRef, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import {
+  IsoDateTime,
+  ProjectId,
+  SecretRef,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
 import { ExecutionEnvironmentDescriptor } from "@t3tools/contracts/environment";
 import {
   OrchestratorMcpEnvironmentTarget,
@@ -12,10 +17,25 @@ import {
   ServerSettings,
   ServerSettingsPatch,
 } from "@t3tools/contracts/settings";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  ServerProviderAuthStatus,
+  ServerProviderAvailability,
+  ServerProviderState,
+} from "@t3tools/contracts/server";
+import {
+  ServerProviderResetCreditOption,
+  ServerProviderResetCredits,
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+  UsageLimitSourceSnapshot,
+} from "@t3tools/contracts/providerUsageLimits";
 import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as UsageLimitSources from "../../../usage/UsageLimitSources.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -154,9 +174,114 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
     servers: Schema.Record(McpServerName, mcpServerFields(McpValueRead)),
   }),
 }).annotate(Tool.Destructive, true);
+const CachedUsageWindow = Schema.Struct({
+  id: ServerProviderUsageWindow.fields.id,
+  kind: ServerProviderUsageWindow.fields.kind,
+  label: ServerProviderUsageWindow.fields.label,
+  modelIds: ServerProviderUsageWindow.fields.modelIds,
+  providerIds: ServerProviderUsageWindow.fields.providerIds,
+  usedPercent: ServerProviderUsageWindow.fields.usedPercent,
+  remainingPercent: Schema.Number,
+  resetsAt: ServerProviderUsageWindow.fields.resetsAt,
+  windowDurationMins: ServerProviderUsageWindow.fields.windowDurationMins,
+});
+const CachedUsageLimits = Schema.Struct({
+  checkedAt: ServerProviderUsageLimits.fields.checkedAt,
+  windows: Schema.Array(CachedUsageWindow),
+  zeroSpendCap: ServerProviderUsageLimits.fields.zeroSpendCap,
+  needsUsageAccess: ServerProviderUsageLimits.fields.needsUsageAccess,
+  unavailable: Schema.optional(
+    Schema.Struct({ reason: Schema.Literals(["unsupported", "probeFailed"]) }),
+  ),
+  resetCredits: Schema.optional(
+    Schema.Struct({
+      availableCount: ServerProviderResetCredits.fields.availableCount,
+      nextExpiresAt: ServerProviderResetCredits.fields.nextExpiresAt,
+      options: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            label: ServerProviderResetCreditOption.fields.label,
+            availableCount: ServerProviderResetCreditOption.fields.availableCount,
+            expiresAt: ServerProviderResetCreditOption.fields.expiresAt,
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+const UsageLimitsReadTool = Tool.make("t3_usage_limits_read", {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ServerEnvironment.ServerEnvironment,
+    ProviderRegistry.ProviderRegistry,
+    UsageLimitSources.UsageLimitSources,
+  ],
+  description:
+    "Read cached provider usage limits, quota resets and credits. No refresh. Check `checkedAt` for freshness. Null `usageLimits` means no cached reading.",
+  parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
+  success: Schema.Struct({
+    readAt: IsoDateTime,
+    cached: Schema.Literal(true),
+    providers: Schema.Array(
+      Schema.Struct({
+        providerInstanceId: ProviderInstanceId,
+        driverKind: ProviderDriverKind,
+        displayName: Schema.optional(TrimmedNonEmptyString),
+        enabled: Schema.Boolean,
+        installed: Schema.Boolean,
+        status: ServerProviderState,
+        availability: Schema.optional(ServerProviderAvailability),
+        authStatus: ServerProviderAuthStatus,
+        usageLimits: Schema.NullOr(CachedUsageLimits),
+      }),
+    ),
+    sources: Schema.Array(
+      Schema.Struct({
+        kind: UsageLimitSourceSnapshot.fields.kind,
+        checkedAt: IsoDateTime,
+        hasError: Schema.Boolean,
+        unreadProviders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+        accounts: Schema.Array(
+          Schema.Struct({
+            driverKind: ProviderDriverKind,
+            plan: Schema.optional(TrimmedNonEmptyString),
+            models: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+            usageLimits: CachedUsageLimits,
+          }),
+        ),
+        quotaAccounts: Schema.optional(
+          Schema.Array(
+            Schema.Struct({
+              providerInstanceId: Schema.optional(ProviderInstanceId),
+              windows: Schema.Array(
+                Schema.Struct({
+                  id: ServerProviderUsageWindow.fields.id,
+                  kind: ServerProviderUsageWindow.fields.kind,
+                  label: ServerProviderUsageWindow.fields.label,
+                  usedPercent: ServerProviderUsageWindow.fields.usedPercent,
+                  remainingPercent: Schema.Number,
+                  resetsAt: ServerProviderUsageWindow.fields.resetsAt,
+                }),
+              ),
+            }),
+          ),
+        ),
+      }),
+    ),
+  }),
+})
+  .annotate(Tool.Title, "Read cached provider usage limits")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,
+  UsageLimitsReadTool,
 );

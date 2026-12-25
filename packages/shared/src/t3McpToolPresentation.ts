@@ -55,6 +55,7 @@ export type T3McpToolSummaryAction =
   | "project-delete"
   | "project-clone"
   | "environment-read"
+  | "usage-limits-read"
   | "environment-links"
   | "environment-link"
   | "environment-unlink"
@@ -434,6 +435,10 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_environment_read: tool(
     ["Read", "Reading", "Read", "environment preferences"],
     "environment-read",
+  ),
+  t3_usage_limits_read: tool(
+    ["Read", "Reading", "Read", "cached usage limits"],
+    "usage-limits-read",
   ),
   t3_thread_handoff: tool(
     ["Ask", "Asking", "Asked", "to move this thread to another environment"],
