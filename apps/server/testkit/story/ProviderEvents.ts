@@ -13,6 +13,7 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderFailure,
+  OrchestrationV2ProviderGoalStatus,
   OrchestrationV2ProviderRetry,
   OrchestrationV2ProviderTurn,
   OrchestrationV2RuntimeRequest,
@@ -1001,6 +1002,35 @@ export const ProviderEvents = {
             event.type === "provider-thread.updated" &&
             event.payload.id === turn.providerThreadId &&
             (event.payload.pendingBackgroundTasks ?? []).length === tasks.length,
+        };
+      }),
+    ),
+
+  goal: (threadId: ThreadId, status: OrchestrationV2ProviderGoalStatus) =>
+    builder(
+      threadId,
+      `goal ${status}`,
+      Effect.fn("Story.Provider.goal")(function* (turn, ctx) {
+        const { providerThreads } = yield* projectionOf(ctx.orchestrator, turn.threadId);
+        const providerThread = providerThreads.find((pt) => pt.id === turn.providerThreadId);
+        if (providerThread === undefined) {
+          return yield* new StepFailed({
+            message: `Provider.goal: no provider thread ${turn.providerThreadId}`,
+          });
+        }
+        const goal = { objective: "Finish the work", status };
+        return {
+          events: [
+            {
+              type: "provider_thread.updated",
+              driver: turn.driver,
+              providerThread: { ...providerThread, goal, updatedAt: yield* DateTime.now },
+            },
+          ],
+          ingested: (event) =>
+            event.type === "provider-thread.updated" &&
+            event.payload.id === turn.providerThreadId &&
+            event.payload.goal?.status === status,
         };
       }),
     ),

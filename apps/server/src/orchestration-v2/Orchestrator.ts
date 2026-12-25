@@ -59,6 +59,7 @@ import {
   type OrchestrationV2TurnItem,
   isListedThreadLineage,
   sameThreadGroup,
+  isAutomaticCompletionMessage,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   isCompactionCommandMessage,
@@ -1351,14 +1352,38 @@ function queuedByAgent(
   sender: AgentSender,
 ) {
   if (runs.length === 0) return [];
+  // Background results name no sender, so they would match an agent whose thread is unknown.
   const fromSender = new Set(
-    messages.filter((message) => fromAgent(message, sender)).map((message) => message.id),
+    messages
+      .filter((message) => !isAutomaticCompletionMessage(message) && fromAgent(message, sender))
+      .map((message) => message.id),
   );
   return runs.filter(
     (run) =>
       run.explicitQueue !== true && run.queueHeld !== true && fromSender.has(run.userMessageId),
   );
 }
+
+/**
+ * Whether a message someone sent has waited too long for its own turn. Agent sends and background
+ * results then queue behind it, so steady steers cannot keep the active run alive. Queued
+ * background results do not count: nobody sees them wait, and each would hold back the next.
+ */
+const hasOverdueQueuedRun = (
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  targetRunId: RunId,
+) =>
+  Effect.map(DateTime.now, (now) =>
+    projection.runs.some(
+      (run) =>
+        run.status === "queued" &&
+        run.queueHeld !== true &&
+        run.steerWhenReadyRunId !== targetRunId &&
+        DateTime.toEpochMillis(now) - DateTime.toEpochMillis(run.requestedAt) >=
+          QUEUED_TURN_STEER_WINDOW_MS &&
+        !isAutomaticCompletionRun(projection, run),
+    ),
+  );
 
 // Delegated completions, monitor notifications and queued messages that name no model never choose a
 // model, so a queued one runs on the thread's current pick rather than the one frozen at queue time.
@@ -9667,16 +9692,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const pendingRuns = projection.runs.filter(
         (run) => run.status === "queued" && run.queueHeld !== true,
       );
-      const now = DateTime.toEpochMillis(yield* DateTime.now);
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
-      if (
-        pendingRuns.some(
-          (run) =>
-            run.steerWhenReadyRunId !== targetRunId &&
-            now - DateTime.toEpochMillis(run.requestedAt) >= QUEUED_TURN_STEER_WINDOW_MS,
-        )
-      ) {
+      if (yield* hasOverdueQueuedRun(projection, targetRunId)) {
         dispatchMode = { type: "queue_after_active" };
       } else {
         const earlier = queuedByAgent(pendingRuns, projection.messages, command);
@@ -9987,7 +10005,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             active.modelSelection,
             command.attachments.length > 0,
           )) &&
-        (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
+        (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage)) &&
+        // A goal keeps its run going with or without the result, and may need it to finish.
+        (providerThread.goal?.status === "active" ||
+          !(yield* hasOverdueQueuedRun(projection, active.id)))
       ) {
         const session = yield* providerSessions
           .get(providerThread.providerSessionId)
@@ -15055,6 +15076,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: run,
       }).pipe(Effect.as(undefined));
+    const ordered = queuedRunsInDeliveryOrder(projection);
+    const before = ordered.slice(
+      0,
+      ordered.findIndex((run) => run.id === queuedRun.id),
+    );
+    const overtakesOverdueRun =
+      (command.deferredAuto === true || command.unattended === true) &&
+      (yield* hasOverdueQueuedRun({ ...projection, runs: before }, command.targetRunId));
     if (command.deferredAuto) {
       // An earlier explicit steer may have restarted this run on another attempt.
       if (target !== undefined && isAwaitingProviderTurn(projection, target)) {
@@ -15065,12 +15094,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       }
       // An earlier message can turn out to need its own turn only after the session opens.
-      const ordered = queuedRunsInDeliveryOrder(projection);
-      const before = ordered.slice(
-        0,
-        ordered.findIndex((run) => run.id === queuedRun.id),
-      );
       if (
+        overtakesOverdueRun ||
         queuedRun.queueHeld === true ||
         targetMessage === undefined ||
         isNativeMaintenanceCommand(targetMessage) ||
@@ -15087,7 +15112,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Unlike Send now, a scheduled task's promotion never skips, stops, reorders or restarts.
     if (
       command.unattended === true &&
-      (parsedGoalCommand !== null ||
+      (overtakesOverdueRun ||
+        parsedGoalCommand !== null ||
         isSlashCommand(queuedMessage) ||
         !unattendedSteerAllowed(
           projection,
@@ -21485,6 +21511,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.forkScoped,
     );
 
+  // A failed promotion may still have committed. Return its steer to wait for, or nothing can
+  // follow it. A rejected one is never tried again on this attempt, and later agent sends wait
+  // behind the parked ones, so give that message its own turn.
+  const recoverDeferredSteer = Effect.fn("Orchestrator.recoverDeferredSteer")(function* (
+    threadId: ThreadId,
+    queuedRunId: RunId,
+    targetRunId: RunId,
+  ) {
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+      runIds: [queuedRunId],
+    });
+    const parked = runs.find((run) => run.id === queuedRunId);
+    if (parked?.status !== "queued" || parked.steerWhenReadyRunId !== targetRunId) return;
+    if (parked.steerEffectId !== undefined) return parked.steerEffectId;
+    yield* writeSystemEvents([
+      {
+        type: "run.updated",
+        threadId,
+        runId: parked.id,
+        providerInstanceId: parked.providerInstanceId,
+        occurredAt: yield* DateTime.now,
+        payload: withoutDeferredSteer(parked),
+      },
+    ]);
+  });
+
   const advanceDeferredSteers = Effect.fn("Orchestrator.advanceDeferredSteers")(
     function* (threadId: ThreadId, attemptId: RunAttemptId, settled?: string) {
       // An earlier check may have finished while this update waited for the lock.
@@ -21551,7 +21603,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         const commandId = CommandId.make(
           `command:deferred-steer:${queued.id}:${run.id}:${attemptId}`,
         );
-        const result = yield* dispatchWithReceiptEffect({
+        const effectId = yield* dispatchWithReceiptEffect({
           type: "queued-message.promote-to-steer",
           commandId,
           threadId,
@@ -21559,21 +21611,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(queued.steerWhenReadyAuto ? { deferredAuto: true as const } : {}),
           targetRunId: run.id,
         }).pipe(
+          Effect.map(({ storedEvents }) => {
+            for (const { event } of storedEvents) {
+              if (event.type === "run.updated" && event.payload.steerEffectId !== undefined) {
+                return event.payload.steerEffectId;
+              }
+            }
+          }),
           Effect.catchCause((cause) =>
             Effect.logWarning("Failed to deliver a deferred steer", {
               threadId,
               runId: queued.id,
               cause,
-            }),
+            }).pipe(Effect.andThen(recoverDeferredSteer(threadId, queued.id, run.id))),
           ),
         );
-        if (!queued.steerWhenReadyAuto || !result) continue;
-        for (const { event } of result.storedEvents) {
-          if (event.type === "run.updated" && event.payload.steerEffectId !== undefined) {
-            checkedSteers.set(threadId, attemptId);
-            return { effectId: event.payload.steerEffectId };
-          }
-        }
+        if (!queued.steerWhenReadyAuto || effectId === undefined) continue;
+        checkedSteers.set(threadId, attemptId);
+        return { effectId };
       }
       if (waitingForSteerRead.has(threadId)) checkedSteers.set(threadId, attemptId);
     },

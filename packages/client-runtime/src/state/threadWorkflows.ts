@@ -1,6 +1,7 @@
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import {
+  isAutomaticCompletionMessage,
   isCompactionCommandMessage,
   type OrchestrationV2ProviderCapabilities,
 } from "@t3tools/contracts/orchestrationV2";
@@ -234,12 +235,7 @@ export function getUserQueuedThreadRuns(
   if (!projection.runs.some((run) => run.status === "queued")) return [];
 
   const automaticCompletionMessageIds = new Set(
-    projection.messages
-      .filter(
-        (message) =>
-          message.delegatedCompletion !== undefined || message.notification !== undefined,
-      )
-      .map((message) => message.id),
+    projection.messages.filter(isAutomaticCompletionMessage).map((message) => message.id),
   );
   return projection.runs.filter(
     (run) => run.status === "queued" && !automaticCompletionMessageIds.has(run.userMessageId),

@@ -144,6 +144,26 @@ const run = Effect.fn("Story.run")(function* (
   const sql = Context.get(runtime, SqlClient.SqlClient);
   const previewActivity = Context.get(runtime, PreviewAgentActivity.PreviewAgentActivity);
 
+  let losesReply: RegExp | undefined;
+  const commitCommand = eventSink.commitCommand;
+  // The orchestrator holds this same service, so the story can drop one reply it waits for.
+  Object.assign(eventSink, {
+    commitCommand: ((input) =>
+      commitCommand(input).pipe(
+        Effect.tap(({ committed }) => {
+          if (!committed || losesReply?.test(input.commandId) !== true) return Effect.void;
+          losesReply = undefined;
+          return Effect.fail(
+            new EventSink.EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: input.events.length,
+              cause: "lost reply",
+            }),
+          );
+        }),
+      )) satisfies typeof commitCommand,
+  });
+
   const recorded: Array<OrchestrationV2StoredEvent> = [];
   let recordedSignal = Deferred.makeUnsafe<void>();
   yield* eventSink.stream({ afterSequence: 0 }).pipe(
@@ -460,6 +480,25 @@ const run = Effect.fn("Story.run")(function* (
         }
         return;
       }
+      case "LoseMessage": {
+        const threadId = resolve(step.threadId);
+        const lost = yield* sql`
+          DELETE FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${threadId} AND json_extract(payload_json, '$.text') = ${step.text}
+          RETURNING message_id
+        `.pipe(Effect.orDie);
+        if (lost.length !== 1) {
+          return yield* new StepFailed({
+            message: `expected one stored message "${step.text}" on ${threadId}, found ${lost.length}`,
+            label: threadId,
+          });
+        }
+        return;
+      }
+      case "LoseReply": {
+        losesReply = step.commandId;
+        return;
+      }
       case "ResumeQueuedRuns": {
         yield* orchestrator.resumeQueuedRuns.pipe(
           Effect.mapError((cause) => new StepFailed({ message: cause.message })),
@@ -513,6 +552,7 @@ const run = Effect.fn("Story.run")(function* (
 
   const endOfStoryProblems = Effect.gen(function* () {
     const problems: Array<string> = [];
+    if (losesReply !== undefined) problems.push(`no command matched ${String(losesReply)}`);
     if (unasserted !== undefined) {
       problems.push(
         `step ${unasserted.step} was rejected with ${unasserted.error}, which no step asserts`,

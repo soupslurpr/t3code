@@ -67,6 +67,20 @@ describe("Spec: Steering & Completion Races", () => {
     ),
   );
 
+  it.effect("a launch notice waits behind a message queued for too long", () =>
+    receipts(
+      Story.runningTurn(caller, "coordinate"),
+      Story.when(Thread.queue(caller, "next task")),
+      Story.advance("5 minutes"),
+      Story.when(launchNotice("completed")),
+      Story.runs(caller, ["running", "queued", "queued"]),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "next task"),
+      Story.emit(Provider.turnCompleted(caller)),
+      Story.turnStarts(caller, "launch completed"),
+    ),
+  );
+
   it.effect("sends a launch notice the provider refused as the next turn, once", () =>
     receipts(
       Story.runningTurn(caller, "coordinate"),
@@ -797,6 +811,112 @@ describe("Regressions: Steering & Stop Safety", () => {
     );
   });
 
+  // Providers without steer receipts, such as Antigravity, keep a launch notice queued.
+  it.effect.each([
+    { result: "launch notice", launchedThreadId: Thread.ref("launched") },
+    { result: "background result", launchedThreadId: undefined },
+  ])("a waiting $result never holds back agent auto sends", ({ result, launchedThreadId }) => {
+    const target = Thread.ref(`queued-${result.replace(" ", "-")}`);
+    return story(
+      Story.runningTurn(target, "first"),
+      Story.when(
+        Thread.queue(target, result, {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: {
+              kind: "system",
+              ...(launchedThreadId === undefined ? {} : { launchedThreadId }),
+            },
+            outcome: "completed",
+            summary: "Done",
+          },
+        }),
+      ),
+
+      // The result names no sender either, so it must not pass for this agent's earlier message.
+      Story.when(Thread.send(target, "unknown sender", agent)),
+      Story.call(Provider.steerTurn, { threadId: target, text: /unknown sender$/ }),
+      Story.succeed(Provider.steerTurn),
+
+      Story.advance("1 hour"),
+      Story.when(Thread.send(target, "worker ping", from("worker"))),
+      Story.call(Provider.steerTurn, { threadId: target, text: /worker ping$/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.runs(target, ["running", "queued"]),
+
+      Story.emit(Provider.turnCompleted(target)),
+      Story.turnStarts(target, result),
+    );
+  });
+
+  it.effect("delegated results stop overtaking a message queued for too long", () => {
+    const inlineResults = Story.make({ name: "queued-turn-results" });
+    const parent = Thread.ref("queued-turn-results");
+    const children = ["one", "two", "three"].map((name) => ({
+      thread: Thread.ref(`queued-turn-results-${name}`),
+      result: `RESULT_${name}`,
+    }));
+    const [one, two, three] = children;
+    assert(one !== undefined && two !== undefined && three !== undefined);
+    const finish = ({ thread, result }: (typeof children)[number]) => [
+      Story.emit(Provider.assistantMessage(thread, result)),
+      Story.emit(Provider.turnCompleted(thread)),
+    ];
+    return inlineResults(
+      Story.runningTurn(parent, "coordinate"),
+      ...children.flatMap(({ thread }) => [
+        Story.when(Thread.delegate(parent, `review ${thread}`, { as: thread })),
+        ...Story.turnStarts(thread),
+      ]),
+      Story.when(Thread.queue(parent, "next task")),
+      ...finish(one),
+      Story.call(Provider.steerTurn, { threadId: parent, text: /RESULT_one/ }),
+      Story.succeed(Provider.steerTurn),
+
+      Story.advance("5 minutes"),
+      ...finish(two),
+      ...finish(three),
+      Story.runs(parent, ["running", "queued", "queued"]),
+
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.turnStarts(parent, "next task"),
+      Story.emit(Provider.turnCompleted(parent)),
+      // Every held result arrives in one wake.
+      Story.turnStarts(parent, /RESULT_two[^]*RESULT_three/),
+      Story.emit(Provider.turnCompleted(parent)),
+      Story.projection(parent, (p) => {
+        assert.deepEqual(
+          p.subagents.map((task) => task.completionDelivery?.state),
+          ["delivered", "delivered", "delivered"],
+        );
+      }),
+    );
+  });
+
+  it.effect(
+    "a running goal still gets results while a message has been queued for too long",
+    () => {
+      const target = Thread.ref("queued-turn-goal");
+      const commandResult = (text: string) =>
+        Thread.queue(target, text, {
+          createdBy: "agent",
+          creationSource: "server",
+          notification: { source: { kind: "command" }, outcome: "completed", summary: "Done" },
+        });
+      return story(
+        Story.runningTurn(target, "finish the work"),
+        Story.emit(Provider.goal(target, "active")),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("5 minutes"),
+        Story.when(commandResult("build finished")),
+        Story.call(Provider.steerTurn, { threadId: target, text: "build finished" }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(target, ["running", "queued"]),
+      );
+    },
+  );
+
   it.effect(
     "parks agent auto sends during the startup gap and steers them in order once the turn runs",
     () => {
@@ -896,6 +1016,76 @@ describe("Regressions: Steering & Stop Safety", () => {
       );
     },
   );
+
+  it.effect(
+    "a parked auto send only overtakes a message queued for too long if it came first",
+    () => {
+      const target = Thread.ref("startup-gap-overdue");
+      return story(
+        ...startingTurn(target),
+        Story.when(Thread.send(target, "came first", from("lead"))),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("4 minutes"),
+        Story.when(Thread.send(target, "came later", from("worker"))),
+        Story.advance("2 minutes"),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(target)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /came first$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(target, ["running", "cancelled", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, "next task"),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /came later$/),
+      );
+    },
+  );
+
+  it.effect("a scheduled delivery is not promoted past a message queued for too long", () => {
+    const target = Thread.ref("scheduled-promotion-overdue");
+    return story(
+      Story.runningTurn(target, "first"),
+      Story.when(Thread.queue(target, "next task")),
+      Story.when(
+        Thread.queue(target, "scheduled check", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          scheduledTaskId: ScheduledTaskId.make("task:overdue-check"),
+        }),
+      ),
+      Story.advance("5 minutes"),
+      Story.when(Thread.promoteQueued(target, 1, { unattended: true })),
+      Story.rejected("OrchestratorDispatchError", /stays queued/),
+
+      Story.when(Thread.cancelQueued(target, 0)),
+      Story.when(Thread.promoteQueued(target, 0, { unattended: true })),
+      Story.call(Provider.steerTurn, { threadId: target, text: /scheduled check$/ }),
+      Story.succeed(Provider.steerTurn),
+    );
+  });
+
+  it.effect("a parked auto send that cannot be delivered stops holding back later ones", () => {
+    const target = Thread.ref("startup-gap-lost-message");
+    return story(
+      ...startingTurn(target),
+      Story.when(Thread.send(target, "lost", from("lead"))),
+      Story.loseMessage(target, "lost"),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(target)),
+      Story.projection(target, (p) => {
+        assert.equal(p.runs[1]?.status, "queued");
+        assert.isUndefined(p.runs[1]?.steerWhenReadyRunId);
+      }),
+      Story.when(Thread.send(target, "worker ping", from("worker"))),
+      Story.call(Provider.steerTurn, { threadId: target, text: /worker ping$/ }),
+      Story.succeed(Provider.steerTurn),
+
+      // Nothing says the lost message was a background result, so it ages like any other.
+      Story.advance("5 minutes"),
+      Story.when(Thread.send(target, "late ping", from("worker"))),
+      Story.runs(target, ["running", "queued", "queued"]),
+    );
+  });
 
   it.effect("Stop holds an agent auto send parked while the turn is starting", () => {
     const target = Thread.ref("startup-gap-stop");
@@ -1399,6 +1589,26 @@ describe("Regressions: Steering & Stop Safety", () => {
         assert.deepEqual(item.completedAt, item.startedAt);
       }),
       Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.turnCompleted(target)),
+    );
+  });
+
+  it.effect("keeps draining parked steers when a committed promotion loses its reply", () => {
+    const target = Thread.ref("startup-lost-reply");
+    return story(
+      ...startingTurn(target),
+      Story.when(Thread.send(target, "lead one", from("lead"))),
+      Story.when(Thread.send(target, "lead two", from("lead"))),
+      Story.loseReply(/^command:deferred-steer:/),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(target)),
+      // The lost reply neither sends the first message twice nor strands the second.
+      Story.call(Provider.steerTurn, { threadId: target, text: /lead one$/ }),
+      Story.runs(target, ["running", "queued", "queued"]),
+      Story.succeed(Provider.steerTurn),
+      Story.call(Provider.steerTurn, { threadId: target, text: /lead two$/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.runs(target, ["running", "cancelled", "cancelled"]),
       Story.emit(Provider.turnCompleted(target)),
     );
   });

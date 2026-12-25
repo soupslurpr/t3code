@@ -1,8 +1,9 @@
 import type { MessageId } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2Run,
-  OrchestrationV2ThreadProjection,
+import {
+  isAutomaticCompletionMessage,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
@@ -17,13 +18,16 @@ function queueLane(
   return message.notification === undefined ? "message" : "notification";
 }
 
-/** A delegated completion or wake notification: delivered in request order, never moved by hand. */
+/**
+ * A delegated completion or wake notification: delivered in request order, never moved by hand.
+ * A run whose message is missing counts as a deliberate one.
+ */
 export function isAutomaticCompletionRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   run: OrchestrationV2Run,
 ): boolean {
   return projection.messages.some(
-    (message) => message.id === run.userMessageId && queueLane(message) !== "message",
+    (message) => message.id === run.userMessageId && isAutomaticCompletionMessage(message),
   );
 }
 

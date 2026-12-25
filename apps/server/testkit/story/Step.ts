@@ -70,6 +70,8 @@ export type Step =
       readonly threadId: ThreadId;
       readonly expected: boolean;
     }
+  | { readonly _tag: "LoseMessage"; readonly threadId: ThreadId; readonly text: string }
+  | { readonly _tag: "LoseReply"; readonly commandId: RegExp }
   | { readonly _tag: "ResumeQueuedRuns" }
   | { readonly _tag: "FailWrites"; readonly failing: boolean }
   | { readonly _tag: "Advance"; readonly by: Duration.Input }
@@ -172,6 +174,16 @@ export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
   threadId,
   expected,
 });
+
+/** Deletes the stored message with this text, as a damaged database would, and keeps its run. */
+export const loseMessage = (threadId: ThreadId, text: string): Step => ({
+  _tag: "LoseMessage",
+  threadId,
+  text,
+});
+
+/** The next matching command commits, then fails its caller as a lost database reply would. */
+export const loseReply = (commandId: RegExp): Step => ({ _tag: "LoseReply", commandId });
 
 export const resumeQueuedRuns = (): Step => ({ _tag: "ResumeQueuedRuns" });
 

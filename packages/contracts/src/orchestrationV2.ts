@@ -1856,6 +1856,14 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
 });
 export type OrchestrationV2ConversationMessage = typeof OrchestrationV2ConversationMessage.Type;
 
+/**
+ * A delegated completion or wake notification, which T3 Code sends by itself. Clients leave it out
+ * of the visible queue, so it must never hold back a message someone sent.
+ */
+export const isAutomaticCompletionMessage = (
+  message: Pick<OrchestrationV2ConversationMessage, "delegatedCompletion" | "notification">,
+): boolean => message.delegatedCompletion !== undefined || message.notification !== undefined;
+
 export const OrchestrationV2PlanStep = Schema.Struct({
   id: TrimmedNonEmptyString,
   text: TrimmedNonEmptyString,
