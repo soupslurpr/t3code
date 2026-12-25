@@ -1,3 +1,4 @@
+import { ComputerHostError } from "@t3tools/contracts/computerHost";
 import { graphemePrefix } from "@t3tools/shared/graphemes";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
@@ -83,6 +84,7 @@ import {
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { makeForkTools } from "./toolkits/fork/registration.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import * as FeedbackHandlers from "./toolkits/feedback/handlers.ts";
@@ -992,6 +994,9 @@ const imageToolFailure =
           operation,
           failureCount: failures.length,
           ...(message === undefined ? {} : { message }),
+          ...(isComputerHostError(firstFailure)
+            ? { computerFailure: firstFailure.computerFailure }
+            : {}),
         },
       },
       // Some clients show only the text content and others only structuredContent, so both carry it.
@@ -1029,6 +1034,8 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   >,
   operation: string,
   failureText: string | ((error: E) => string),
+  present?: (encoded: unknown) => McpSchema.CallToolResult,
+  onFailure?: (cause: Cause.Cause<E>) => Effect.Effect<McpSchema.CallToolResult>,
 ) {
   const server = yield* McpServer.McpServer;
   yield* server.addTool({
@@ -1057,8 +1064,9 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
         return provide(handle(payload)).pipe(
           Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
           Effect.matchCauseEffect({
-            onFailure: imageToolFailure(tool.name, operation, failureText),
+            onFailure: onFailure ?? imageToolFailure(tool.name, operation, failureText),
             onSuccess: ({ encodedResult }) => {
+              if (present) return Effect.succeed(present(encodedResult));
               const { screenshot, ...rest } = encodedResult as ImageToolResult;
               const metadata = {
                 ...rest,
@@ -1725,6 +1733,24 @@ export const layerPullRequestsToolkit = servedToolkitRegistration(
 
 const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
+export type ForkMcpRegistrationHelpers = {
+  readonly decodeAsAdvertised: typeof decodeAsAdvertised;
+  readonly registerImageTool: typeof registerImageTool;
+  readonly imageToolRegistration: typeof imageToolRegistration;
+  readonly toolkitRegistration: typeof servedToolkitRegistration;
+  readonly parameterValidationMessage: typeof parameterValidationMessage;
+};
+
+const isComputerHostError = Schema.is(ComputerHostError);
+const forkTools = makeForkTools({
+  decodeAsAdvertised,
+  registerImageTool,
+  imageToolRegistration,
+  toolkitRegistration: servedToolkitRegistration,
+  parameterValidationMessage,
+});
+export const layerMonitorToolkit = forkTools.layerMonitorToolkit;
+
 const layerDeviceStandardToolkitRegistration = servedToolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
@@ -1771,6 +1797,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
+  forkTools.layerForkTools,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,

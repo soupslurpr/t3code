@@ -1,4 +1,5 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -6,6 +7,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as SecretResolverCore from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -14,11 +16,17 @@ import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
+import type * as Tool from "effect/ai/Tool";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { advertisedJsonSchema } from "../mcp/advertisedJsonSchema.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
+import { ComputerToolkit } from "../mcp/toolkits/computer/tools.ts";
+import { MonitorImageToolkit } from "../mcp/toolkits/monitor/tools.ts";
 
 import * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -27,6 +35,7 @@ import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EnvironmentThemeService from "../environmentTheme.ts";
+import { layerForkServerServices, layerThreadMonitorBase } from "../forkServerLayer.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
@@ -310,7 +319,13 @@ const layerPeersAndHandoff = Layer.mergeAll(
 const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provide(PullRequestSyncReactor.layer),
+  Layer.provide(layerForkServerServices),
+  Layer.provide(layerThreadMonitorBase),
+  Layer.provide(SessionStore.layer),
   Layer.provide(layerPeersAndHandoff),
+  Layer.provide(NodeHttpServer.layerTest),
+  // Guest maintenance must only ever see the test server's temporary state directory.
+  Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
 );
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
@@ -390,6 +405,103 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         measured,
         "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
       ).toEqual(budget);
+    }),
+  );
+
+  it.effect("returns a complete input schema for every exact-name proxy search", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const tools = mcp.tools.map(({ tool }) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      }));
+      const exposure = McpToolExposure.make(
+        () => tools,
+        () => Effect.void,
+      );
+      const search = (query: string) =>
+        exposure.search("context-budget", query, { mode: "deferred-proxy" });
+      const missing: Array<string> = [];
+      for (const tool of tools) {
+        const results = yield* search(tool.name);
+        expect(utf8Bytes(JSON.stringify({ tools: results })), tool.name).toBeLessThanOrEqual(8_000);
+        const exact = results.find((result) => result.name === tool.name);
+        if (exact?.inputSchema === undefined) missing.push(tool.name);
+      }
+      expect(missing).toEqual([]);
+      expect((yield* search("  COMPUTER_ACT  "))[0]).toMatchObject({
+        name: "computer_act",
+        inputSchema: { type: "object" },
+      });
+      expect((yield* search("computer_act input"))[0]).toEqual({
+        name: "computer_act",
+        description: expect.any(String),
+      });
+      expect(tools.find((tool) => tool.name === "computer_act")?.inputSchema).toHaveProperty(
+        "properties.actions.items.properties.verticalTicks.description",
+        expect.any(String),
+      );
+    }),
+  );
+
+  it.effect("advertises compact schemas for ComputerToolkit and MonitorImageToolkit tools", () =>
+    Effect.gen(function* () {
+      const mcp = yield* McpServer.McpServer;
+      const byName = new Map(mcp.tools.map(({ tool }) => [tool.name, tool]));
+      const originalTools: Record<string, Tool.Any> = {
+        ...ComputerToolkit.tools,
+        ...MonitorImageToolkit.tools,
+      };
+      for (const [name, original] of Object.entries(originalTools)) {
+        expect(byName.get(name)?.inputSchema, name).toEqual(advertisedJsonSchema(original));
+      }
+      const watchUpdateProps = (
+        byName.get("computer_watch_update")?.inputSchema as {
+          properties?: Record<
+            string,
+            {
+              type?: string;
+              anyOf?: Array<{
+                type?: string;
+                properties?: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
+              }>;
+              properties?: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
+            }
+          >;
+        }
+      )?.properties;
+      expect(watchUpdateProps?.review?.anyOf?.some((branch) => branch.type === "null")).toBe(true);
+      const reviewProps = watchUpdateProps?.review?.anyOf?.find(
+        (branch) => branch.type === "object",
+      )?.properties;
+      for (const field of [
+        "afterEvaluations",
+        "consecutiveUncertain",
+        "consecutiveFailures",
+        "at",
+      ]) {
+        expect(
+          reviewProps?.[field]?.anyOf?.some((branch) => branch.type === "null"),
+          field,
+        ).toBe(true);
+      }
+      expect(
+        watchUpdateProps?.sampling?.properties?.minEvaluationIntervalMs?.anyOf?.some(
+          (branch) => branch.type === "null",
+        ),
+      ).toBe(true);
+      expect(watchUpdateProps?.deadlineAt?.anyOf?.some((branch) => branch.type === "null")).toBe(
+        true,
+      );
+      expect(watchUpdateProps?.label?.anyOf).toBeUndefined();
+      const watchStartProps = (
+        byName.get("computer_watch_start")?.inputSchema as {
+          properties?: Record<string, { type?: string; anyOf?: Array<{ type?: string }> }>;
+        }
+      )?.properties;
+      expect(watchStartProps?.review?.anyOf?.some((branch) => branch.type === "null")).toBe(true);
+      expect(watchStartProps?.label?.anyOf).toBeUndefined();
     }),
   );
 });

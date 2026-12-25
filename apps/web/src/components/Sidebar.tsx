@@ -161,6 +161,7 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readHasManagedWorktree,
   readThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
@@ -184,6 +185,7 @@ import {
 } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
+import { openThreadSupervision } from "~/components/computer/ThreadSupervisionDialog";
 import { openGuestShareDialog } from "./chat/guestShareDialogState";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspace, openThreadWorkspaceDialog } from "../state/threadWorkspace";
@@ -3436,6 +3438,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),
+                hasWorktree: readHasManagedWorktree(thread),
                 branch: thread.branch ?? null,
                 isPinned,
                 isSettled,
@@ -3543,6 +3546,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }
           case "rename":
             startThreadRename(threadRef, thread.title);
+            return;
+          case "supervise":
+            openThreadSupervision(threadRef);
+            return;
+          case "manage-worktree":
+            openThreadSupervision(threadRef, "worktree");
             return;
           case "share-guest":
             openGuestShareDialog(threadRef);

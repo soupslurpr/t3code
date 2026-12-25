@@ -2,8 +2,10 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthPreviewOperateScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
@@ -437,4 +439,87 @@ describe("Spec: Command Permissions and Scope Enforcement", () => {
       );
     },
   );
+
+  it.effect("checks the operation-specific desktop and watch grants at the destination", () => {
+    const target = Commands.host("target", { label: "Target Host" });
+    const input = (operation: string) => ({ request: { operation } });
+
+    return Story.make({ name: "permissions-desktop-watch-operations", hosts: [target] })(
+      Commands.connect(target),
+      Commands.grant(target, [AuthOrchestrationOperateScope, AuthPreviewOperateScope]),
+      Commands.expectAllowed(target, WS_METHODS.userDesktopHumanInvoke, {
+        input: input("status"),
+      }),
+      Commands.expectAllowed(target, WS_METHODS.threadMonitorsInspectWatch),
+      Commands.expectAllowed(target, WS_METHODS.agentDesktopHumanInvoke, {
+        input: input("list"),
+      }),
+      Commands.expectDenied(target, WS_METHODS.agentDesktopHumanInvoke, {
+        input: input("update"),
+        requiredPermission: AuthEnvironmentMaintainScope,
+      }),
+      Commands.expectDenied(target, WS_METHODS.userDesktopHumanInvoke, {
+        input: input("execution"),
+        requiredPermission: AuthTerminalOperateScope,
+      }),
+      Commands.expectDenied(target, WS_METHODS.userDesktopHumanInvoke, {
+        input: input("screen-permission"),
+        requiredPermission: AuthTerminalOperateScope,
+      }),
+      Commands.expectDenied(target, WS_METHODS.userDesktopHumanInvoke, {
+        input: input("transfers"),
+        requiredPermission: AuthFilesystemReadScope,
+      }),
+      Commands.grant(target, []),
+      Commands.expectDenied(target, WS_METHODS.threadMonitorsInspectWatch),
+    );
+  });
+
+  it.effect("requires destination grants for provider removal and worktree commands", () => {
+    const target = Commands.host("target", { label: "Target Host" });
+    const other = Commands.host("other", { label: "Other Host" });
+
+    return Story.make({
+      name: "permissions-provider-worktree-destination",
+      hosts: [target, other],
+    })(
+      Commands.connect(target),
+      Commands.connect(other),
+      Commands.grant(other, []),
+
+      Commands.grant(target, []),
+      Commands.expectDenied(target, WS_METHODS.providerAuthRemoveMethod, {
+        requiredPermission: AuthProvidersManageScope,
+      }),
+      Commands.grant(target, [AuthProvidersManageScope]),
+      Commands.expectAllowed(target, WS_METHODS.providerAuthRemoveMethod),
+      Commands.expectDenied(other, WS_METHODS.providerAuthRemoveMethod),
+
+      Commands.grant(target, []),
+      Commands.expectDenied(target, WS_METHODS.threadWorktreeRemove, {
+        requiredPermission: AuthSourceControlWriteScope,
+      }),
+      Commands.expectDenied(target, WS_METHODS.threadWorktreeDetach, {
+        requiredPermission: AuthSourceControlWriteScope,
+      }),
+      Commands.grant(target, [AuthSourceControlWriteScope]),
+      Commands.expectAllowed(target, WS_METHODS.threadWorktreeRemove),
+      Commands.expectDenied(target, WS_METHODS.threadWorktreeDetach, {
+        requiredPermission: AuthOrchestrationOperateScope,
+      }),
+      Commands.grant(target, [AuthSourceControlWriteScope, AuthOrchestrationOperateScope]),
+      Commands.expectAllowed(target, WS_METHODS.threadWorktreeDetach),
+      Commands.expectDenied(other, WS_METHODS.threadWorktreeRemove, {
+        requiredPermission: AuthSourceControlWriteScope,
+      }),
+      // Revoking the grant is rechecked on the next authorize.
+      Commands.grant(target, []),
+      Commands.expectDenied(target, WS_METHODS.threadWorktreeRemove, {
+        requiredPermission: AuthSourceControlWriteScope,
+      }),
+      Commands.expectDenied(target, WS_METHODS.threadWorktreeDetach, {
+        requiredPermission: AuthSourceControlWriteScope,
+      }),
+    );
+  });
 });

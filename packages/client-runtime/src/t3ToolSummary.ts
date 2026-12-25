@@ -2716,6 +2716,98 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "worktree-detach": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Detached ${{ count }} worktree`,
+                other: part`Detached ${{ count }} worktrees`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to detach ${{ count }} worktree`,
+                other: part`Tried to detach ${{ count }} worktrees`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "computer": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Used desktop controls ${{ count }} time`,
+                other: part`Used desktop controls ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to use desktop controls ${{ count }} time`,
+                other: part`Tried to use desktop controls ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "agent-desktop": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Managed Agent desktops ${{ count }} time`,
+                other: part`Managed Agent desktops ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to manage Agent desktops ${{ count }} time`,
+                other: part`Tried to manage Agent desktops ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "monitor": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated monitors ${{ count }} time`,
+                other: part`Updated monitors ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update monitors ${{ count }} time`,
+                other: part`Tried to update monitors ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
   }
   return { label, failedCount };
 }

@@ -1,6 +1,7 @@
 import type { McpToolExposureMode } from "@t3tools/provider-core/server/mcpSession";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 
 export const TOOL_SEARCH = "tool_search";
 export const TOOL_CALL = "tool_call";
@@ -97,6 +98,24 @@ const utf8Bytes = (value: unknown): number => {
   }
 };
 
+// Only an exact proxy lookup needs a standalone schema under the inline limit.
+// Drop the deepest field guidance first on a private copy, keeping every constraint.
+const fitProxySchema = (tool: ListedTool, bytes: number): ListedTool | undefined => {
+  const inputSchema = structuredClone(tool.inputSchema);
+  const nodes = [inputSchema];
+  for (const node of nodes) {
+    if (Predicate.isObjectOrArray(node)) nodes.push(...Object.values(node));
+  }
+  for (const node of nodes.reverse()) {
+    if (!Predicate.isObject(node) || typeof node.description !== "string") continue;
+    const before = utf8Bytes(node);
+    delete node.description;
+    bytes -= before - utf8Bytes(node);
+    if (bytes <= MAX_PROXY_SCHEMA_BYTES) return { ...tool, inputSchema };
+  }
+  return undefined;
+};
+
 export const make = (
   tools: () => ReadonlyArray<SearchableTool>,
   announceListChanged: () => Effect.Effect<void>,
@@ -114,10 +133,8 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
+      const normalizedQuery = query.trim().toLowerCase();
+      const terms = normalizedQuery.split(/[^a-z0-9_]+/u).filter(Boolean);
       if (
         options?.mode === "deferred-proxy" &&
         terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
@@ -147,9 +164,21 @@ export const make = (
             description: tool.description,
             inputSchema: tool.inputSchema,
           };
-          if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
+          const bytes = utf8Bytes({ tools: [...results, withSchema] });
+          if (bytes <= MAX_PROXY_SCHEMA_BYTES) {
             results.push(withSchema);
             continue;
+          }
+          if (
+            results.length === 0 &&
+            normalizedQuery === tool.name.toLowerCase() &&
+            Number.isFinite(bytes)
+          ) {
+            const reduced = fitProxySchema(withSchema, bytes);
+            if (reduced !== undefined) {
+              results.push(reduced);
+              continue;
+            }
           }
           const compact: ListedTool = { name: tool.name, description: tool.description };
           if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {

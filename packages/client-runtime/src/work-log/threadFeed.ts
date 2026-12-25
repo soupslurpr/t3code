@@ -1,3 +1,4 @@
+import { localizeSideChatHistoryError } from "@t3tools/shared/orchestrationV2ThreadError";
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
 import { getProjectionArrayReplacementIndex } from "../state/orchestrationV2Projection.ts";
 import type { ThreadHistoryRow } from "../state/threadHistoryMerge.ts";
@@ -585,6 +586,9 @@ function itemIsToolLike(item: OrchestrationV2TurnItem): boolean {
 
 function itemIsProminent(item: OrchestrationV2TurnItem): boolean {
   return (
+    (item.type === "notification" &&
+      item.source.kind === "monitor" &&
+      item.systemEvent !== undefined) ||
     item.type === "fork" ||
     item.type === "thread_created" ||
     item.type === "system_notice" ||
@@ -864,8 +868,12 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M, locale?: string)
       return item.message ? runStopReasonLabel(item.message, resolve) : null;
     case "system_notice":
       return item.message || null;
-    case "error":
-      return providerErrorPresentation(item, resolve, locale).detail;
+    case "error": {
+      const sideChat = localizeSideChatHistoryError(item.failure.message, resolve);
+      return sideChat !== item.failure.message
+        ? sideChat
+        : providerErrorPresentation(item, resolve, locale).detail;
+    }
     case "compaction":
     case "handoff":
       return item.summary ?? null;

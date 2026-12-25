@@ -2025,4 +2025,650 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
         )}`,
     },
   ],
+  [
+    "Detach\nDetaching\nDetached\na worktree",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Detaching a worktree",
+            completed: "Detached a worktree",
+            failed: "Failed to detach a worktree",
+            declined: "Declined to detach a worktree",
+            stopped: "Stopped detaching a worktree",
+            other: "Detaching a worktree",
+          },
+        )}`,
+    },
+  ],
+  [
+    "List\nListing\nListed\nuser desktops",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Listing user desktops",
+            completed: "Listed user desktops",
+            failed: "Failed to list user desktops",
+            declined: "Declined to list user desktops",
+            stopped: "Stopped listing user desktops",
+            other: "Listing user desktops",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\ndesktop status",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking desktop status",
+            completed: "Checked desktop status",
+            failed: "Failed to check desktop status",
+            declined: "Declined to check desktop status",
+            stopped: "Stopped checking desktop status",
+            other: "Checking desktop status",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Request\nRequesting\nRequested\ndesktop availability",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Requesting desktop availability",
+            completed: "Requested desktop availability",
+            failed: "Failed to request desktop availability",
+            declined: "Declined to request desktop availability",
+            stopped: "Stopped requesting desktop availability",
+            other: "Requesting desktop availability",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Release\nReleasing\nReleased\ndesktop availability",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Releasing desktop availability",
+            completed: "Released desktop availability",
+            failed: "Failed to release desktop availability",
+            declined: "Declined to release desktop availability",
+            stopped: "Stopped releasing desktop availability",
+            other: "Releasing desktop availability",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Request\nRequesting\nRequested\ndesktop view",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Requesting desktop view",
+            completed: "Requested desktop view",
+            failed: "Failed to request desktop view",
+            declined: "Declined to request desktop view",
+            stopped: "Stopped requesting desktop view",
+            other: "Requesting desktop view",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Request\nRequesting\nRequested\ndesktop control",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Requesting desktop control",
+            completed: "Requested desktop control",
+            failed: "Failed to request desktop control",
+            declined: "Declined to request desktop control",
+            stopped: "Stopped requesting desktop control",
+            other: "Requesting desktop control",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Capture\nCapturing\nCaptured\na desktop snapshot",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Capturing a desktop snapshot",
+            completed: "Captured a desktop snapshot",
+            failed: "Failed to capture a desktop snapshot",
+            declined: "Declined to capture a desktop snapshot",
+            stopped: "Stopped capturing a desktop snapshot",
+            other: "Capturing a desktop snapshot",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Capture\nCapturing\nCaptured\na desktop sequence",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Capturing a desktop sequence",
+            completed: "Captured a desktop sequence",
+            failed: "Failed to capture a desktop sequence",
+            declined: "Declined to capture a desktop sequence",
+            stopped: "Stopped capturing a desktop sequence",
+            other: "Capturing a desktop sequence",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Control\nControlling\nControlled\na desktop",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Controlling a desktop",
+            completed: "Controlled a desktop",
+            failed: "Failed to control a desktop",
+            declined: "Declined to control a desktop",
+            stopped: "Stopped controlling a desktop",
+            other: "Controlling a desktop",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Release\nReleasing\nReleased\ndesktop access",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Releasing desktop access",
+            completed: "Released desktop access",
+            failed: "Failed to release desktop access",
+            declined: "Declined to release desktop access",
+            stopped: "Stopped releasing desktop access",
+            other: "Releasing desktop access",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Forget\nForgetting\nForgot\nsaved desktop control",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Forgetting saved desktop control",
+            completed: "Forgot saved desktop control",
+            failed: "Failed to forget saved desktop control",
+            declined: "Declined to forget saved desktop control",
+            stopped: "Stopped forgetting saved desktop control",
+            other: "Forgetting saved desktop control",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\ndesktop execution status",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking desktop execution status",
+            completed: "Checked desktop execution status",
+            failed: "Failed to check desktop execution status",
+            declined: "Declined to check desktop execution status",
+            stopped: "Stopped checking desktop execution status",
+            other: "Checking desktop execution status",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Run\nRunning\nRan\na desktop command",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Running a desktop command",
+            completed: "Ran a desktop command",
+            failed: "Failed to run a desktop command",
+            declined: "Declined to run a desktop command",
+            stopped: "Stopped running a desktop command",
+            other: "Running a desktop command",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Inspect\nInspecting\nInspected\na desktop process",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Inspecting a desktop process",
+            completed: "Inspected a desktop process",
+            failed: "Failed to inspect a desktop process",
+            declined: "Declined to inspect a desktop process",
+            stopped: "Stopped inspecting a desktop process",
+            other: "Inspecting a desktop process",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Wait for\nWaiting for\nWaited for\na desktop command",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Waiting for a desktop command",
+            completed: "Waited for a desktop command",
+            failed: "Failed to wait for a desktop command",
+            declined: "Declined to wait for a desktop command",
+            stopped: "Stopped waiting for a desktop command",
+            other: "Waiting for a desktop command",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Copy\nCopying\nCopied\ndesktop files",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Copying desktop files",
+            completed: "Copied desktop files",
+            failed: "Failed to copy desktop files",
+            declined: "Declined to copy desktop files",
+            stopped: "Stopped copying desktop files",
+            other: "Copying desktop files",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\ndesktop transfer status",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking desktop transfer status",
+            completed: "Checked desktop transfer status",
+            failed: "Failed to check desktop transfer status",
+            declined: "Declined to check desktop transfer status",
+            stopped: "Stopped checking desktop transfer status",
+            other: "Checking desktop transfer status",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Cancel\nCanceling\nCanceled\na desktop transfer",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Canceling a desktop transfer",
+            completed: "Canceled a desktop transfer",
+            failed: "Failed to cancel a desktop transfer",
+            declined: "Declined to cancel a desktop transfer",
+            stopped: "Stopped canceling a desktop transfer",
+            other: "Canceling a desktop transfer",
+          },
+        )}`,
+    },
+  ],
+  [
+    "List\nListing\nListed\nAgent desktops",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Listing Agent desktops",
+            completed: "Listed Agent desktops",
+            failed: "Failed to list Agent desktops",
+            declined: "Declined to list Agent desktops",
+            stopped: "Stopped listing Agent desktops",
+            other: "Listing Agent desktops",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Set up\nSetting up\nSet up\nAgent desktops",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Setting up Agent desktops",
+            completed: "Set up Agent desktops",
+            failed: "Failed to set up Agent desktops",
+            declined: "Declined to set up Agent desktops",
+            stopped: "Stopped setting up Agent desktops",
+            other: "Setting up Agent desktops",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Acquire\nAcquiring\nAcquired\nan Agent desktop",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Acquiring an Agent desktop",
+            completed: "Acquired an Agent desktop",
+            failed: "Failed to acquire an Agent desktop",
+            declined: "Declined to acquire an Agent desktop",
+            stopped: "Stopped acquiring an Agent desktop",
+            other: "Acquiring an Agent desktop",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Manage\nManaging\nManaged\nan Agent desktop",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Managing an Agent desktop",
+            completed: "Managed an Agent desktop",
+            failed: "Failed to manage an Agent desktop",
+            declined: "Declined to manage an Agent desktop",
+            stopped: "Stopped managing an Agent desktop",
+            other: "Managing an Agent desktop",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Update\nUpdating\nUpdated\nAgent desktop images",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Updating Agent desktop images",
+            completed: "Updated Agent desktop images",
+            failed: "Failed to update Agent desktop images",
+            declined: "Declined to update Agent desktop images",
+            stopped: "Stopped updating Agent desktop images",
+            other: "Updating Agent desktop images",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Inspect\nInspecting\nInspected\nan Agent desktop",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Inspecting an Agent desktop",
+            completed: "Inspected an Agent desktop",
+            failed: "Failed to inspect an Agent desktop",
+            declined: "Declined to inspect an Agent desktop",
+            stopped: "Stopped inspecting an Agent desktop",
+            other: "Inspecting an Agent desktop",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Create\nCreating\nCreated\nan Agent desktop port route",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Creating an Agent desktop port route",
+            completed: "Created an Agent desktop port route",
+            failed: "Failed to create an Agent desktop port route",
+            declined: "Declined to create an Agent desktop port route",
+            stopped: "Stopped creating an Agent desktop port route",
+            other: "Creating an Agent desktop port route",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Remove\nRemoving\nRemoved\nan Agent desktop port route",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Removing an Agent desktop port route",
+            completed: "Removed an Agent desktop port route",
+            failed: "Failed to remove an Agent desktop port route",
+            declined: "Declined to remove an Agent desktop port route",
+            stopped: "Stopped removing an Agent desktop port route",
+            other: "Removing an Agent desktop port route",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Capture\nCapturing\nCaptured\nAgent desktop traffic",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Capturing Agent desktop traffic",
+            completed: "Captured Agent desktop traffic",
+            failed: "Failed to capture Agent desktop traffic",
+            declined: "Declined to capture Agent desktop traffic",
+            stopped: "Stopped capturing Agent desktop traffic",
+            other: "Capturing Agent desktop traffic",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Start\nStarting\nStarted\na monitor",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Starting a monitor",
+            completed: "Started a monitor",
+            failed: "Failed to start a monitor",
+            declined: "Declined to start a monitor",
+            stopped: "Stopped starting a monitor",
+            other: "Starting a monitor",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\nmonitor capabilities",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking monitor capabilities",
+            completed: "Checked monitor capabilities",
+            failed: "Failed to check monitor capabilities",
+            declined: "Declined to check monitor capabilities",
+            stopped: "Stopped checking monitor capabilities",
+            other: "Checking monitor capabilities",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\nmonitor status",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking monitor status",
+            completed: "Checked monitor status",
+            failed: "Failed to check monitor status",
+            declined: "Declined to check monitor status",
+            stopped: "Stopped checking monitor status",
+            other: "Checking monitor status",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Signal\nSignaling\nSignaled\na monitor",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Signaling a monitor",
+            completed: "Signaled a monitor",
+            failed: "Failed to signal a monitor",
+            declined: "Declined to signal a monitor",
+            stopped: "Stopped signaling a monitor",
+            other: "Signaling a monitor",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Cancel\nCanceling\nCanceled\na monitor",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Canceling a monitor",
+            completed: "Canceled a monitor",
+            failed: "Failed to cancel a monitor",
+            declined: "Declined to cancel a monitor",
+            stopped: "Stopped canceling a monitor",
+            other: "Canceling a monitor",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\na monitor now",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking a monitor now",
+            completed: "Checked a monitor now",
+            failed: "Failed to check a monitor now",
+            declined: "Declined to check a monitor now",
+            stopped: "Stopped checking a monitor now",
+            other: "Checking a monitor now",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Start\nStarting\nStarted\na screen watch",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Starting a screen watch",
+            completed: "Started a screen watch",
+            failed: "Failed to start a screen watch",
+            declined: "Declined to start a screen watch",
+            stopped: "Stopped starting a screen watch",
+            other: "Starting a screen watch",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Check\nChecking\nChecked\nscreen watch capabilities",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Checking screen watch capabilities",
+            completed: "Checked screen watch capabilities",
+            failed: "Failed to check screen watch capabilities",
+            declined: "Declined to check screen watch capabilities",
+            stopped: "Stopped checking screen watch capabilities",
+            other: "Checking screen watch capabilities",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Inspect\nInspecting\nInspected\na screen watch",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Inspecting a screen watch",
+            completed: "Inspected a screen watch",
+            failed: "Failed to inspect a screen watch",
+            declined: "Declined to inspect a screen watch",
+            stopped: "Stopped inspecting a screen watch",
+            other: "Inspecting a screen watch",
+          },
+        )}`,
+    },
+  ],
+  [
+    "Update\nUpdating\nUpdated\na screen watch",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Updating a screen watch",
+            completed: "Updated a screen watch",
+            failed: "Failed to update a screen watch",
+            declined: "Declined to update a screen watch",
+            stopped: "Stopped updating a screen watch",
+            other: "Updating a screen watch",
+          },
+        )}`,
+    },
+  ],
 ]);

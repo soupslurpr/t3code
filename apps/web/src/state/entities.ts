@@ -1,4 +1,5 @@
 import type * as DateTime from "effect/DateTime";
+import { canManageProjectWorktrees } from "@t3tools/client-runtime/state/projects";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { msg } from "gt-react";
@@ -548,6 +549,15 @@ export function readThreadCheckpointSummaries(ref: ScopedThreadRef) {
 
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
   return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+}
+
+export function readHasManagedWorktree(
+  thread: Pick<EnvironmentThreadShell, "environmentId" | "projectId" | "worktreePath">,
+): boolean {
+  if (!thread.worktreePath) return false;
+  const project = readProject(thread);
+  const config = appAtomRegistry.get(environmentServerConfigsAtom).get(thread.environmentId);
+  return canManageProjectWorktrees(project, config);
 }
 
 export function waitForThreadShell(ref: ScopedThreadRef, timeoutMs = 5_000): Promise<boolean> {

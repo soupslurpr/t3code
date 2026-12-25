@@ -493,14 +493,21 @@ export const Commands = {
         const error =
           kind === "unary"
             ? yield* reg
-                .run(envId, requestGuarded(tag as EnvironmentUnaryRpcTag, input as never))
+                .run(
+                  envId,
+                  requestGuarded(
+                    tag as TTag & EnvironmentUnaryRpcTag,
+                    input as EnvironmentRpcInput<TTag & EnvironmentUnaryRpcTag>,
+                  ),
+                )
                 .pipe(Effect.flip)
             : yield* reg
                 .run(
                   envId,
-                  runStreamGuarded(tag as EnvironmentStreamCommandRpcTag, input as never).pipe(
-                    Stream.runDrain,
-                  ),
+                  runStreamGuarded(
+                    tag as TTag & EnvironmentStreamCommandRpcTag,
+                    input as EnvironmentRpcInput<TTag & EnvironmentStreamCommandRpcTag>,
+                  ).pipe(Stream.runDrain),
                 )
                 .pipe(Effect.flip);
         expect(error).toMatchObject({ _tag: "EnvironmentAuthorizationError" });

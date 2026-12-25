@@ -1,3 +1,5 @@
+import { captureForkWsSocketServices, makeForkWsHandlers } from "./forkWsHandlers.ts";
+import { installedTriageCommand } from "./cli/invocation.ts";
 import {
   AcpRegistryOperationError,
   type AcpRegistryDisableProviderInput,
@@ -2294,6 +2296,9 @@ export const layerServerConfigWsRpc = (options: {
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
       const config = yield* ServerConfig.ServerConfig;
+      const getInstalledTriageCommand = yield* Effect.cached(
+        installedTriageCommand(config.baseDir),
+      );
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
       const analytics = yield* AnalyticsService.AnalyticsService;
@@ -2382,6 +2387,7 @@ export const layerServerConfigWsRpc = (options: {
           currentSettings,
           settingsClient,
         );
+        const triageCommand = environment.forkBuild ? yield* getInstalledTriageCommand : undefined;
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: loadOptions.deferOpenDiscovery
             ? Effect.succeed([])
@@ -2408,6 +2414,7 @@ export const layerServerConfigWsRpc = (options: {
                   },
                 }
               : environment,
+          ...(triageCommand === undefined ? {} : { installedTriageCommand: triageCommand }),
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
@@ -3563,6 +3570,12 @@ const layerWsRpc = (
                 tasks: result.tasks.map(({ webhook: _webhook, ...task }) => task),
               };
         const projectCommands = projectCommandsForScopes(currentSession.scopes);
+        const { threadWorktrees, handlers: forkWsHandlers } = yield* makeForkWsHandlers({
+          currentSession,
+          currentSessionId,
+          serverEnvironment: yield* ServerEnvironment.ServerEnvironment,
+          projectCommands,
+        });
         const authorizeEffect = <A, E, R>(
           requiredScope: AuthEnvironmentScope,
           effect: Effect.Effect<A, E, R>,
@@ -4073,6 +4086,7 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.rotateWebhookToken(input)),
             ),
+          ...forkWsHandlers,
           [WS_METHODS.guestShareCreate]: (input) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(guestShares.create(input)),
@@ -5001,33 +5015,16 @@ const layerWsRpc = (
               Effect.tap(() => refreshStatusForCwd(input.cwd)),
             ),
           [WS_METHODS.vcsRemoveWorktree]: (input) =>
-            taskFolders
-              .removeWorktree({
-                cwd: input.cwd,
-                path: input.path,
-                force: input.force === true,
-                projectCommands,
-              })
-              .pipe(
-                Effect.mapError((cause) =>
-                  cause._tag === "TaskFolderError"
-                    ? new GitCommandError({
-                        operation: "TaskFolders.remove",
-                        command: "git worktree remove",
-                        cwd: input.cwd,
-                        detail: cause.detail,
-                      })
-                    : cause,
-                ),
-                // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-                // second refresh would queue behind this one and reread an unchanged repository.
-                // Subscribers of the removed checkout learn it is no longer a repository.
-                Effect.tap(() =>
-                  vcsStatusBroadcaster
-                    .refreshLocalStatus(input.path)
-                    .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-                ),
+            threadWorktrees.removePath(input, projectCommands).pipe(
+              // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
+              // second refresh would queue behind this one and reread an unchanged repository.
+              // Subscribers of the removed checkout learn it is no longer a repository.
+              Effect.tap(() =>
+                vcsStatusBroadcaster
+                  .refreshLocalStatus(input.path)
+                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
               ),
+            ),
           [WS_METHODS.vcsCreateRef]: (input) =>
             (input.switchRef
               ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
@@ -5183,7 +5180,10 @@ export const makeWsRoute = <E, R>(
         ),
       );
       // Desktop bootstrap sessions connect to their own backend, including same-machine WSL.
-      if (session.subject === "desktop-bootstrap") {
+      if (
+        session.subject === "desktop-bootstrap" ||
+        session.subject.startsWith("desktop-bootstrap:")
+      ) {
         delete NodeHttpServerRequest.toIncomingMessage(request).headers["sec-websocket-extensions"];
       }
       const clientAnalyticsProps = readClientAnalyticsProps(request);
@@ -5272,6 +5272,7 @@ export const makeWsRoute = <E, R>(
 
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
+    const socketServices = yield* captureForkWsSocketServices;
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -5307,7 +5308,12 @@ export const layer = Layer.unwrap(
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
-              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeedContext(socketServices),
+                  Layer.succeed(SqlClient.SqlClient, sql),
+                ),
+              ),
               // Installs outlive the connection that started them and lock across clients.
               Layer.provide(
                 Layer.succeed(

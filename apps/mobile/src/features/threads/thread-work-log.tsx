@@ -1,3 +1,4 @@
+import { localizeSideChatHistoryError } from "@t3tools/shared/orchestrationV2ThreadError";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { Button } from "../../components/ui/Button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
@@ -115,6 +116,7 @@ import {
   workEntryViewedImagePath,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { notificationChildThreadId } from "@t3tools/client-runtime/state/thread-execution";
+import { MonitorEventRow } from "../supervision/MonitorEventRow";
 import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { FilePreviewGallery } from "../../components/ui/FilePreviewGallery";
 import { ThreadMarkdownImage } from "./ThreadMarkdownImage";
@@ -694,6 +696,10 @@ function ThreadReasoningGroupEntry(props: {
     fetchedReasoning !== null
       ? fetchedReasoning.text
       : (liveReasoningText ?? props.row.workEntry.detail ?? "");
+  const isStreaming =
+    fetchedReasoning !== null
+      ? fetchedReasoning.streaming
+      : props.row.projectedItem.item.type === "reasoning" && props.row.projectedItem.item.streaming;
   const status =
     !props.row.fetchesDetail || fetchedReasoning !== null
       ? null
@@ -707,8 +713,7 @@ function ThreadReasoningGroupEntry(props: {
       {text
         ? props.renderReasoning(text, {
             copyThought: status === null,
-            isStreaming:
-              props.row.lifecycleStatus === "inProgress" && reasoning?.streaming === true,
+            isStreaming,
           })
         : null}
       {status ? (
@@ -1265,6 +1270,21 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
       : NO_STREAMING_TEXT,
   );
   const failureItem = row.projectedItem.item;
+  if (
+    failureItem.type === "notification" &&
+    failureItem.source.kind === "monitor" &&
+    failureItem.systemEvent
+  ) {
+    return (
+      <MonitorEventRow
+        scope={{ environmentId: props.environmentId, threadId: failureItem.threadId }}
+        event={failureItem.systemEvent}
+        summary={failureItem.summary}
+        expanded={expanded}
+        toggle={() => props.onToggleRow(row.id, props.anchorKey, row.groupStandIn?.groupId)}
+      />
+    );
+  }
   if (failureItem.type === "error" && failureItem.status === "failed") {
     const warning = failureItem.failure.class === "usage_limit";
     const timestamp = new Date(row.createdAt);
@@ -1278,17 +1298,16 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           minute: "2-digit",
         })} (${new Intl.DateTimeFormat().resolvedOptions().timeZone})`
       : null;
+    const failureMessage = localizeSideChatHistoryError(failureItem.failure.message, messages);
     const label = warning
       ? resetTime
         ? gt`Usage limit reached. Retry after ${{ resetTime }}.`
         : gt`Usage limit reached.`
-      : row.summary;
+      : localizeSideChatHistoryError(row.summary, messages);
     const errorRow = (
       <WorkLogPressable
         accessibilityLabel={
-          warning
-            ? label
-            : gt`${{ summary: row.summary }}: ${{ message: failureItem.failure.message }}`
+          warning ? label : gt`${{ summary: label }}: ${{ message: failureMessage }}`
         }
         accessibilityHint={gt`Long press to copy.`}
         onLongPress={() => props.onCopyRow({ row, fetchedItem: null, isRead: false })}
@@ -1330,7 +1349,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           </View>
           {!warning ? (
             <Text selectable className="ml-7 text-sm text-foreground">
-              {failureItem.failure.message}
+              {failureMessage}
             </Text>
           ) : null}
           {failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&

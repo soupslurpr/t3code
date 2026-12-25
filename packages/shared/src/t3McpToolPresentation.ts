@@ -44,6 +44,10 @@ export type T3McpToolSummaryAction =
   | "worktree-handoff"
   | "worktree-list"
   | "worktree-status"
+  | "worktree-detach"
+  | "computer"
+  | "agent-desktop"
+  | "monitor"
   | "project-list"
   | "project-read"
   | "project-create"
@@ -424,6 +428,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_thread_group: tool(["Organize", "Organizing", "Organized", "a thread"], "thread-organize"),
   t3_thread_update: tool(["Update", "Updating", "Updated", "T3 thread metadata"], "thread-update"),
   t3_worktree_list: tool(["List", "Listing", "Listed", "workspace branches"], "worktree-list"),
+  t3_worktree_detach: tool(["Detach", "Detaching", "Detached", "a worktree"], "worktree-detach"),
   t3_preview_list: tool(["List", "Listing", "Listed", "preview tabs"], "browser", "browser"),
   t3_preview_close: tool(["Close", "Closing", "Closed", "a preview tab"], "browser", "browser"),
   t3_environment_read: tool(
@@ -488,6 +493,94 @@ const T3_MCP_TOOL_DEFINITIONS = {
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
+  user_desktop_list: tool(["List", "Listing", "Listed", "user desktops"], "computer"),
+  computer_status: tool(["Check", "Checking", "Checked", "desktop status"], "computer"),
+  computer_request_availability: tool(
+    ["Request", "Requesting", "Requested", "desktop availability"],
+    "computer",
+  ),
+  computer_release_availability: tool(
+    ["Release", "Releasing", "Released", "desktop availability"],
+    "computer",
+  ),
+  computer_request_view: tool(["Request", "Requesting", "Requested", "desktop view"], "computer"),
+  computer_request_control: tool(
+    ["Request", "Requesting", "Requested", "desktop control"],
+    "computer",
+  ),
+  computer_snapshot: tool(["Capture", "Capturing", "Captured", "a desktop snapshot"], "computer"),
+  computer_observe_sequence: tool(
+    ["Capture", "Capturing", "Captured", "a desktop sequence"],
+    "computer",
+  ),
+  computer_act: tool(["Control", "Controlling", "Controlled", "a desktop"], "computer"),
+  computer_release: tool(["Release", "Releasing", "Released", "desktop access"], "computer"),
+  computer_forget_control: tool(
+    ["Forget", "Forgetting", "Forgot", "saved desktop control"],
+    "computer",
+  ),
+  computer_execution: tool(
+    ["Check", "Checking", "Checked", "desktop execution status"],
+    "computer",
+  ),
+  computer_command: tool(["Run", "Running", "Ran", "a desktop command"], "computer"),
+  computer_process: tool(["Inspect", "Inspecting", "Inspected", "a desktop process"], "computer"),
+  computer_completion: tool(
+    ["Wait for", "Waiting for", "Waited for", "a desktop command"],
+    "computer",
+  ),
+  computer_copy: tool(["Copy", "Copying", "Copied", "desktop files"], "computer"),
+  computer_transfer_status: tool(
+    ["Check", "Checking", "Checked", "desktop transfer status"],
+    "computer",
+  ),
+  computer_transfer_cancel: tool(
+    ["Cancel", "Canceling", "Canceled", "a desktop transfer"],
+    "computer",
+  ),
+  agent_desktop_list: tool(["List", "Listing", "Listed", "Agent desktops"], "agent-desktop"),
+  agent_desktop_setup: tool(["Set up", "Setting up", "Set up", "Agent desktops"], "agent-desktop"),
+  agent_desktop_acquire: tool(
+    ["Acquire", "Acquiring", "Acquired", "an Agent desktop"],
+    "agent-desktop",
+  ),
+  agent_desktop_manage: tool(
+    ["Manage", "Managing", "Managed", "an Agent desktop"],
+    "agent-desktop",
+  ),
+  agent_desktop_update: tool(
+    ["Update", "Updating", "Updated", "Agent desktop images"],
+    "agent-desktop",
+  ),
+  agent_desktop_inspect: tool(
+    ["Inspect", "Inspecting", "Inspected", "an Agent desktop"],
+    "agent-desktop",
+  ),
+  agent_desktop_create_port_route: tool(
+    ["Create", "Creating", "Created", "an Agent desktop port route"],
+    "agent-desktop",
+  ),
+  agent_desktop_remove_port_route: tool(
+    ["Remove", "Removing", "Removed", "an Agent desktop port route"],
+    "agent-desktop",
+  ),
+  agent_desktop_packet_capture: tool(
+    ["Capture", "Capturing", "Captured", "Agent desktop traffic"],
+    "agent-desktop",
+  ),
+  monitor_start: tool(["Start", "Starting", "Started", "a monitor"], "monitor"),
+  monitor_capabilities: tool(["Check", "Checking", "Checked", "monitor capabilities"], "monitor"),
+  monitor_status: tool(["Check", "Checking", "Checked", "monitor status"], "monitor"),
+  monitor_signal: tool(["Signal", "Signaling", "Signaled", "a monitor"], "monitor"),
+  monitor_cancel: tool(["Cancel", "Canceling", "Canceled", "a monitor"], "monitor"),
+  monitor_check_now: tool(["Check", "Checking", "Checked", "a monitor now"], "monitor"),
+  computer_watch_start: tool(["Start", "Starting", "Started", "a screen watch"], "monitor"),
+  computer_watch_capabilities: tool(
+    ["Check", "Checking", "Checked", "screen watch capabilities"],
+    "monitor",
+  ),
+  computer_watch_inspect: tool(["Inspect", "Inspecting", "Inspected", "a screen watch"], "monitor"),
+  computer_watch_update: tool(["Update", "Updating", "Updated", "a screen watch"], "monitor"),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

@@ -2,6 +2,8 @@
 export const SETTINGS_PAGE_TARGETS = [
   "SettingsEnvironments",
   "SettingsAccess",
+  "SettingsUserDesktops",
+  "SettingsAgentDesktops",
   "SettingsNotifications",
   "SettingsThreads",
   "SettingsAbout",

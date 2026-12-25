@@ -1,3 +1,10 @@
+import {
+  layerForkServerServices,
+  layerNativeDesktopAuthorization,
+  layerThreadMonitorBase,
+  MonitorSignalRoute,
+  userDesktopTransferRouteLayer,
+} from "./forkServerLayer.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
 import * as Random from "effect/Random";
@@ -816,6 +823,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
         ThreadCommandExecutor.layer,
         RuntimeLayer.layerEventSink,
         IdAllocator.layer,
+        layerNativeDesktopAuthorization,
       ),
     ),
   ),
@@ -984,7 +992,11 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+const layerThreadMonitor = layerThreadMonitorBase.pipe(
+  Layer.provideMerge(layerRuntimeCoreDependencies),
+);
+
+const layerRuntimeDependencies = layerThreadMonitor.pipe(
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
@@ -1046,6 +1058,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(ProjectHttp.layer),
       Layer.provide(speechHttpApiLayer),
       Layer.provide(ServerHttp.layerServerEnvironmentHttpApi),
+      Layer.provide(MonitorSignalRoute.layer),
       Layer.provide(WebhookRoute.layer.pipe(Layer.provide(RelayDeliveryProof.layer))),
       Layer.provide(AuthHttp.layerAuthenticatedAuth),
       Layer.provide(ServerHttp.layerApiBodyLimit),
@@ -1057,6 +1070,7 @@ const layerMakeRoutes = Layer.mergeAll(
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
+    userDesktopTransferRouteLayer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
     ServerHttp.layerStaticAndDevRoute,
@@ -1146,6 +1160,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   Layer.provide(layerServerSettings),
+  Layer.provide(layerForkServerServices),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(
     ServerSelfUpdate.layer.pipe(
