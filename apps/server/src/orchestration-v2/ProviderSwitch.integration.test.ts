@@ -1200,7 +1200,7 @@ describe("orchestration v2 provider switching", () => {
             assert.include(
               capturedHistory!.coverage,
               `Thread: ${sideChatId}.`,
-              "omitted parent items are read through the side chat, even after the parent is gone",
+              "omitted items reference the side chat thread id for subsequent lookups",
             );
             assert.equal(
               firstReceipt.delivery?.itemIds.length,

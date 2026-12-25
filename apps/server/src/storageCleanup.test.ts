@@ -4432,9 +4432,9 @@ describe("worktrees kept for local changes", () => {
     runCleanupTest(
       Effect.gen(function* () {
         let walks = 0;
-        const { service, fs, repo, worktree, command, notices, activate } = yield* installedFixture(
-          () => Effect.sync(() => walks++),
-        );
+        const { service, fs, repo, worktree, command, notices, activate, setPolicy } =
+          yield* installedFixture(() => Effect.sync(() => walks++));
+        setPolicy("uncommitted-changes");
         const outside = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-outside-" });
         yield* fs.writeFileString(`${outside}/mine.txt`, "mine\n");
         yield* fs.symlink(outside, `${worktree}/node_modules/linked-package`);
