@@ -900,7 +900,7 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
 
   const configure: DeviceService["Service"]["configure"] = Effect.fn("DeviceService.configure")(
     function* (input) {
-      const next = yield* lifecycleLock.withPermit(
+      yield* lifecycleLock.withPermit(
         Effect.gen(function* () {
           yield* settings
             .updateSettings({
@@ -922,13 +922,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
                   }),
               ),
             );
-          return yield* applySettings;
+          yield* applySettings;
         }),
       );
-      if (next.enabled && next.agentAccessEnabled && input.agentAccessEnabled === true) {
-        yield* agentReadinessIfSupported();
-      }
-      return yield* list;
+      return (yield* SynchronizedRef.get(stateRef)).state;
     },
   );
 

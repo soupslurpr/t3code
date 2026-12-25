@@ -7,6 +7,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import { deviceToolRevision } from "./DeviceToolManifest.ts";
 import { DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
 
@@ -142,7 +143,7 @@ it.effect.each([
         const install = NodePath.join(
           home,
           ".t3/device/tools",
-          `expo-device-hub@${DEVICE_HUB_VERSION}`,
+          `expo-device-hub@${DEVICE_HUB_VERSION}-${deviceToolRevision("expo-device-hub")}`,
         );
         const entry = NodePath.join(install, "node_modules/expo-device-hub/dist/server/cli.mjs");
         await completeSdk(NodePath.join(home, "sdk"));
@@ -208,7 +209,7 @@ it.effect("stop kills a hub that ignores SIGTERM instead of leaving it running",
         const install = NodePath.join(
           home,
           ".t3/device/tools",
-          `expo-device-hub@${DEVICE_HUB_VERSION}`,
+          `expo-device-hub@${DEVICE_HUB_VERSION}-${deviceToolRevision("expo-device-hub")}`,
         );
         const entry = NodePath.join(install, "node_modules/expo-device-hub/dist/server/cli.mjs");
         await completeSdk(NodePath.join(home, "sdk"));
@@ -276,7 +277,7 @@ process.kill = (pid, signal) => (signal === "SIGKILL" ? true : kill(pid, signal)
         const install = NodePath.join(
           home,
           ".t3/device/tools",
-          `expo-device-hub@${DEVICE_HUB_VERSION}`,
+          `expo-device-hub@${DEVICE_HUB_VERSION}-${deviceToolRevision("expo-device-hub")}`,
         );
         const entry = NodePath.join(install, "node_modules/expo-device-hub/dist/server/cli.mjs");
         await completeSdk(NodePath.join(home, "sdk"));

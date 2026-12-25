@@ -178,6 +178,7 @@ const launcherSource = (
   entryPath: string,
   boundArgs: ReadonlyArray<string>,
   platform: NodeJS.Platform,
+  clientState: string,
 ) =>
   launcherTemplate.replace("__options__", () =>
     JSON.stringify({
@@ -187,6 +188,7 @@ const launcherSource = (
       staleRuntime: STALE_RUNTIME,
       node,
       platform,
+      clientState,
     }),
   );
 
@@ -205,7 +207,13 @@ const writeLauncher = Effect.fn("AgentDeviceShim.writeLauncher")(function* (inpu
   const launcherPath = path.join(input.dir, "agent-device-launcher.mjs");
   yield* fs.writeFileString(
     launcherPath,
-    launcherSource(node, input.entryPath, input.boundArgs, platform),
+    launcherSource(
+      node,
+      input.entryPath,
+      input.boundArgs,
+      platform,
+      path.join(input.stateDir, "device", "agent-client"),
+    ),
   );
   if (platform === "win32") {
     const script = `@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\nif not exist "${node}" (echo ${STALE_RUNTIME} 1>&2 & exit /b 1)\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${node}" "${launcherPath}" %*\r\n`;

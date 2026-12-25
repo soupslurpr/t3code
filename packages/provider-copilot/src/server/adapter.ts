@@ -622,10 +622,7 @@ export const makeCopilotAdapter = Effect.fn("makeCopilotAdapter")(function* (
       const createdAt = yield* DateTime.now;
       const cwd = input.runtimePolicy.cwd ?? process.cwd();
       const environment: NodeJS.ProcessEnv = {
-        ...McpProviderSession.withAgentDeviceEnvironment(
-          options.environment,
-          yield* mcpSessions.read(input.threadId),
-        ),
+        ...options.environment,
         ...workspaceEnvironment(input.runtimePolicy, options.environment),
         // PortScanner.AGENT_THREAD_ENV, as a literal because this package cannot reach apps/server.
         T3CODE_THREAD_ID: input.threadId,

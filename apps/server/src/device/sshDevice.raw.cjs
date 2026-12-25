@@ -30,35 +30,42 @@ const toolVersions = (name, requiredVersion, entry, record) => {
     if (error.code !== "ENOENT") return null;
   }
   let unreadable = false;
-  const installedVersions = names
-    .filter((name) => name.startsWith(prefix))
-    .map((name) => name.slice(prefix.length))
-    .filter((version) => {
-      if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) return false;
-      const dir = path.join(directory, prefix + version);
+  const installs = names
+    .filter((entryName) => entryName.startsWith(prefix))
+    .map((entryName) => entryName.slice(prefix.length))
+    .flatMap((installId) => {
+      if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/.test(installId)) return [];
+      const dir = path.join(directory, prefix + installId);
       try {
-        return (
-          fs.readFileSync(path.join(dir, ".install-complete"), "utf8").trim() === version &&
-          fs.existsSync(path.join(dir, "node_modules", name, entry))
-        );
+        const version = fs.readFileSync(path.join(dir, ".install-complete"), "utf8").trim();
+        if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/.test(version)) return [];
+        if (
+          installId !== version &&
+          !(
+            installId.startsWith(version + "-") &&
+            /^[0-9a-f]{16}$/.test(installId.slice(version.length + 1))
+          )
+        )
+          return [];
+        return fs.existsSync(path.join(dir, "node_modules", name, entry))
+          ? [{ version, directory: dir }]
+          : [];
       } catch (error) {
         if (error.code !== "ENOENT") unreadable = true;
-        return false;
+        return [];
       }
-    })
-    .sort();
+    });
+  const installedVersions = [...new Set(installs.map((install) => install.version))].sort();
   if (unreadable) return null;
   let runningVersion = null;
   if (record?.entryPath && record?.pid) {
     const command = run("ps", ["-p", String(record.pid), "-o", "command="]).stdout || "";
     runningVersion =
-      installedVersions.find((version) => {
-        const install = path.join(directory, prefix + version);
-        return (
-          record.entryPath === path.join(install, "node_modules", name, entry) &&
-          command.includes(install + path.sep)
-        );
-      }) ?? null;
+      installs.find(
+        (install) =>
+          record.entryPath === path.join(install.directory, "node_modules", name, entry) &&
+          command.includes(install.directory + path.sep),
+      )?.version ?? null;
   }
   return { requiredVersion, installedVersions, runningVersion };
 };
@@ -169,7 +176,7 @@ async function acquireLock(lock, complete = () => false) {
   }
 }
 async function install(name, version, entry) {
-  const dir = path.join(root, "tools", name + "@" + version);
+  const dir = path.join(root, "tools", name + "@" + version + "-" + toolRevisions[name]);
   const file = path.join(dir, "node_modules", name, entry);
   const complete = () =>
     fs.existsSync(file) &&
@@ -184,15 +191,21 @@ async function install(name, version, entry) {
   try {
     if (complete()) return file;
     staging = fs.mkdtempSync(path.join(path.dirname(dir), ".install-"));
+    fs.writeFileSync(
+      path.join(staging, "package.json"),
+      JSON.stringify(toolLocks[name].packages[""]),
+    );
+    fs.writeFileSync(path.join(staging, "package-lock.json"), JSON.stringify(toolLocks[name]));
     const result = run(
       "npm",
-      ["install", "--prefix", staging, "--no-fund", "--no-audit", name + "@" + version],
+      ["ci", "--prefix", staging, "--no-fund", "--no-audit", "--ignore-scripts", "--omit=dev"],
       { timeout: 600000, maxBuffer: 8 * 1024 * 1024 },
     );
     if (result.status !== 0)
       throw Error(
         "Installing " + name + ": " + (result.error?.message || result.stderr?.slice(-2000)),
       );
+    if (name === "expo-device-hub") await finishNativeInstall(staging);
     if (!fs.existsSync(path.join(staging, "node_modules", name, entry)))
       throw Error("Missing installed entry for " + name);
     fs.writeFileSync(path.join(staging, ".install-complete"), version);
@@ -264,7 +277,7 @@ async function install(name, version, entry) {
         path.join(
           root,
           "tools",
-          "agent-device@" + agentVersion,
+          "agent-device@" + agentVersion + "-" + toolRevisions["agent-device"],
           "node_modules",
           "agent-device",
           "bin",
@@ -458,8 +471,10 @@ async function install(name, version, entry) {
     await pruneTools(
       path.join(root, "tools"),
       [
-        ["expo-device-hub", hubVersion],
-        ...(mode === "agent-start" ? [["agent-device", agentVersion]] : []),
+        ["expo-device-hub", hubVersion + "-" + toolRevisions["expo-device-hub"]],
+        ...(mode === "agent-start"
+          ? [["agent-device", agentVersion + "-" + toolRevisions["agent-device"]]]
+          : []),
       ],
       true,
     ).catch(() => {});

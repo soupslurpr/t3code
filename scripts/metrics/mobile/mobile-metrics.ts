@@ -68,9 +68,9 @@ const log = (message: string) => Console.error(`[mobile-metrics] ${message}`);
 
 /** The scratch repository on a branch changing many files, with an open PR on the fake GitHub. */
 const prepareBenchProject = (forge: FakeGitHub) =>
-  Effect.fn("mobileMetrics.prepareProject")(function* (workspace: string) {
+  Effect.fn("mobileMetrics.prepareProject")(function* (workspace: string, env: NodeJS.ProcessEnv) {
     const fs = yield* FileSystem.FileSystem;
-    const git = (args: ReadonlyArray<string>) => run("git", args, { cwd: workspace });
+    const git = (args: ReadonlyArray<string>) => run("git", args, { cwd: workspace, env });
     const author = ["-c", "user.email=bench@t3.codes", "-c", "user.name=bench"];
     yield* git(["branch", "-M", "main"]);
     yield* fs.makeDirectory(NodePath.join(workspace, "src"), { recursive: true });
@@ -87,7 +87,7 @@ const prepareBenchProject = (forge: FakeGitHub) =>
         NodePath.join(workspace, `src/module${index}.ts`),
         sourceFile(index, "after"),
       );
-    yield* forge.setupProject(workspace);
+    yield* forge.setupProject(workspace, env);
   });
 
 /** The app process's memory from agent-device, in MB; its field differs by platform. */
@@ -162,6 +162,7 @@ const measureOnce = Effect.fn("mobileMetrics.measureOnce")(function* (options: M
     host: options.host,
     agentDevice: options.driver.command,
     targetArgs: options.driver.targetArgs,
+    ...(options.driver.workspace ? { workspace: options.driver.workspace } : {}),
     deviceName: "",
     platform: options.platform,
     forgetOtherEnvironments: options.driver.ownsLease || options.forgetOtherEnvironments,
@@ -174,8 +175,8 @@ const measureOnce = Effect.fn("mobileMetrics.measureOnce")(function* (options: M
     build: options.build,
     environment: {
       serverEnv: forge.env,
-      prepareWorkspace: (workspace) =>
-        prepareBenchProject(forge)(workspace).pipe(
+      prepareWorkspace: (workspace, env) =>
+        prepareBenchProject(forge)(workspace, env).pipe(
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         ),
@@ -358,6 +359,7 @@ const decodeDeviceTarget = Schema.decodeEffect(DeviceTarget);
 
 type BenchmarkDriver = typeof DeviceTarget.Type & {
   readonly ownsLease: boolean;
+  readonly workspace?: string;
   readonly install: (checkout: string) => Effect.Effect<void>;
 };
 
@@ -377,6 +379,7 @@ const withBenchmarkDevice = Effect.fn("mobileMetrics.withBenchmarkDevice")(funct
     use({
       ownsLease: true,
       command: access.pool.agentDevice,
+      workspace: access.pool.workspace,
       targetArgs: ["--platform", "ios", "--config", access.config, "--session", device.session],
       install: (checkout) => Effect.promise(() => device.install(checkout)),
     }),

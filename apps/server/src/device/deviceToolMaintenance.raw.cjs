@@ -120,10 +120,16 @@ function pruneTools(root, specs, flat) {
         const directory = maintenancePath.join(parent, item);
         try {
           if (!maintenanceFs.lstatSync(directory).isDirectory()) continue;
+          const installedVersion = maintenanceFs
+            .readFileSync(maintenancePath.join(directory, ".install-complete"), "utf8")
+            .trim();
+          if (!/^[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?$/.test(installedVersion)) continue;
           if (
-            maintenanceFs
-              .readFileSync(maintenancePath.join(directory, ".install-complete"), "utf8")
-              .trim() !== version
+            version !== installedVersion &&
+            !(
+              version.startsWith(installedVersion + "-") &&
+              /^[0-9a-f]{16}$/.test(version.slice(installedVersion.length + 1))
+            )
           )
             continue;
           completed.push({

@@ -1,0 +1,35 @@
+{
+  "name": "t3-agent-device",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "t3-agent-device",
+      "version": "1.0.0",
+      "dependencies": {
+        "agent-device": "0.22.0"
+      }
+    },
+    "node_modules/agent-device": {
+      "version": "0.22.0",
+      "resolved": "https://registry.npmjs.org/agent-device/-/agent-device-0.22.0.tgz",
+      "integrity": "sha512-NFcWfsypSHlH1uZ7AejwtC5RLzmYTHyvPoqNezdgr5ONB/tie5ZeFni8Di5ZXkKSMf0EegM8BnjkcUercghngg==",
+      "license": "MIT",
+      "bin": {
+        "agent-device": "bin/agent-device.mjs"
+      },
+      "engines": {
+        "node": ">=22.12"
+      },
+      "peerDependencies": {
+        "ai": "^6.0.0 || ^7.0.0"
+      },
+      "peerDependenciesMeta": {
+        "ai": {
+          "optional": true
+        }
+      }
+    }
+  }
+}

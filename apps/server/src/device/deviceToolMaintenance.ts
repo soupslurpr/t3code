@@ -5,6 +5,7 @@ import * as Path from "effect/Path";
 import * as ProcessRunner from "../processRunner.ts";
 import { AGENT_DEVICE_VERSION, DEVICE_HUB_VERSION } from "./DeviceToolchain.ts";
 import { rawAsset } from "../rawAsset.ts";
+import { deviceToolRevision } from "./DeviceToolManifest.ts";
 
 export const deviceToolMaintenanceScript = rawAsset("device/deviceToolMaintenance.raw.cjs");
 
@@ -56,7 +57,7 @@ export const pruneLocalDeviceTools = Effect.fn("DeviceToolchain.prune")(function
   const path = yield* Path.Path;
   yield* runMaintenance(
     nodePath,
-    `pruneTools(${JSON.stringify(path.join(baseDir, "tools"))}, ${JSON.stringify(tool === "hub" ? [["expo-device-hub", DEVICE_HUB_VERSION]] : [["agent-device", AGENT_DEVICE_VERSION]])}, false)`,
+    `pruneTools(${JSON.stringify(path.join(baseDir, "tools"))}, ${JSON.stringify(tool === "hub" ? [["expo-device-hub", `${DEVICE_HUB_VERSION}-${deviceToolRevision("expo-device-hub")}`]] : [["agent-device", `${AGENT_DEVICE_VERSION}-${deviceToolRevision("agent-device")}`]])}, false)`,
     "prune",
     tool,
   );

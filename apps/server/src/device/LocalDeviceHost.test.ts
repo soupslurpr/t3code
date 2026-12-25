@@ -25,6 +25,10 @@ import {
   DEVICE_HUB_VERSION,
   agentDeviceStateDir,
 } from "./DeviceToolchain.ts";
+import { deviceToolRevision, type DeviceToolName } from "./DeviceToolManifest.ts";
+
+const toolDirectory = (name: DeviceToolName, version: string) =>
+  `${version}-${deviceToolRevision(name)}`;
 
 const processOutput = (code: number, stdout = "", stderr = "", timedOut = false) => ({
   code: ChildProcessSpawner.ExitCode(code),
@@ -58,12 +62,12 @@ const agentFixture = Effect.fn("agentFixture")(function* (
   for (const [name, version, entry] of [
     ["expo-device-hub", DEVICE_HUB_VERSION, "dist/server/cli.mjs"],
     ["agent-device", AGENT_DEVICE_VERSION, "bin/agent-device.mjs"],
-  ]) {
-    const installDir = path.join(baseDir, "tools", name!, version!);
-    const entryPath = path.join(installDir, "node_modules", name!, entry!);
+  ] as const) {
+    const installDir = path.join(baseDir, "tools", name, toolDirectory(name, version));
+    const entryPath = path.join(installDir, "node_modules", name, entry);
     yield* fs.makeDirectory(path.dirname(entryPath), { recursive: true });
     yield* fs.writeFileString(entryPath, "");
-    yield* fs.writeFileString(path.join(installDir, ".install-complete"), version!);
+    yield* fs.writeFileString(path.join(installDir, ".install-complete"), version);
   }
   if (previousDaemon) {
     yield* fs.makeDirectory(stateDir, { recursive: true });
@@ -264,7 +268,7 @@ describe("AgentDevice startup", () => {
           baseDir,
           "tools",
           "agent-device",
-          AGENT_DEVICE_VERSION,
+          toolDirectory("agent-device", AGENT_DEVICE_VERSION),
           "node_modules",
           "agent-device",
           "bin",

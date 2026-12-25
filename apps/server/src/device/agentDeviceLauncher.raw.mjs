@@ -1,7 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
-const { entry, bound, valueFlags, staleRuntime, node, platform } = __options__;
+const { entry, bound, valueFlags, staleRuntime, node, platform, clientState } = __options__;
 const refused = new Map([
   ["cdp", ["--platform", "--udid", "--config", "--session"]],
   ["connection", ["--platform", "--udid"]],
@@ -126,7 +126,12 @@ if (local) {
     process.exit(1);
   }
 }
-const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+const env = {
+  ...process.env,
+  ELECTRON_RUN_AS_NODE: "1",
+  AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
+  AGENT_DEVICE_STATE_DIR: clientState,
+};
 delete env.AGENT_DEVICE_DAEMON_BASE_URL;
 delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
 delete env.AGENT_DEVICE_CONFIG;

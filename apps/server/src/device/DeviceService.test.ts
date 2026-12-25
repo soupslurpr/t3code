@@ -148,14 +148,31 @@ const fixture = Effect.fn("fixture")(function* (
   installTool?: Parameters<typeof DeviceService.makeWithHosts>[3],
   options: {
     readonly endsDevices?: boolean;
+    readonly defaultAccess?: boolean;
+    readonly iosAvailable?: boolean;
     readonly routesStreams?: boolean;
     readonly onClose?: Effect.Effect<"ok" | "missing" | "reject" | "http_error" | "malformed">;
     readonly onPlatformAvailability?: Effect.Effect<void>;
+    readonly beforeSettingsUpdate?: Effect.Effect<void>;
   } = {},
 ) {
-  const settings = yield* ServerSettings.ServerSettingsService.pipe(
-    Effect.provide(ServerSettings.layerTest()),
+  const baseSettings = yield* ServerSettings.ServerSettingsService.pipe(
+    Effect.provide(
+      ServerSettings.layerTest({
+        enableDeviceSupport: options.defaultAccess ?? false,
+        enableAgentDeviceAccess: options.defaultAccess ?? false,
+      }),
+    ),
   );
+  const beforeSettingsUpdate = options.beforeSettingsUpdate;
+  const settings =
+    beforeSettingsUpdate === undefined
+      ? baseSettings
+      : ServerSettings.ServerSettingsService.of({
+          ...baseSettings,
+          updateSettings: (patch) =>
+            beforeSettingsUpdate.pipe(Effect.andThen(baseSettings.updateSettings(patch))),
+        });
   const starts: string[] = [];
   const agentStarts: string[] = [];
   const agentStops: string[] = [];
@@ -164,7 +181,7 @@ const fixture = Effect.fn("fixture")(function* (
   const devices: Array<Omit<DeviceSummary, "hostId">> = [];
   const discoveryErrors = yield* Ref.make<Array<{ message: string; error?: string }>>([]);
   const androidAvailable = yield* Ref.make(true);
-  const iosAvailable = yield* Ref.make(true);
+  const iosAvailable = yield* Ref.make(options.iosAvailable ?? true);
   const encoderResult = yield* Ref.make({ code: 0, stdout: " V....D libx264", stderr: "" });
   const screenshotBody = yield* Ref.make(minimalPng);
   const listing = {
@@ -427,6 +444,94 @@ const fixture = Effect.fn("fixture")(function* (
   };
 });
 
+it.effect("default-enabled startup and settings reads leave device helpers stopped", () =>
+  Effect.gen(function* () {
+    const { service, starts, agentStarts, requests } = yield* fixture(
+      Effect.void,
+      undefined,
+      false,
+      undefined,
+      false,
+      undefined,
+      { defaultAccess: true },
+    );
+    expect((yield* service.state).hostStatus).toBe("idle");
+    yield* service.configure({ agentAccessEnabled: true });
+    expect(starts).toEqual([]);
+    expect(agentStarts).toEqual([]);
+    expect(requests).toEqual([]);
+    yield* service.list;
+    expect(starts).toEqual(["start"]);
+    expect(agentStarts).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("omits an unavailable iOS probe failure without hiding Android discovery errors", () =>
+  Effect.gen(function* () {
+    const { service, discoveryErrors } = yield* fixture(
+      Effect.void,
+      undefined,
+      false,
+      undefined,
+      false,
+      undefined,
+      { iosAvailable: false },
+    );
+    yield* Ref.set(discoveryErrors, [
+      { message: "[apple-utils] Failed to run `xcrun simctl list devices --json:" },
+      { message: "Android discovery failed" },
+    ]);
+    yield* service.configure({ enabled: true });
+    expect((yield* service.list).hostStatusDetail).toBe("Android discovery failed");
+  }).pipe(Effect.scoped),
+);
+
+it.effect("keeps concurrent setup changes consistent without starting or stopping helpers", () =>
+  Effect.gen(function* () {
+    const writing = yield* Deferred.make<void>();
+    const finishWrite = yield* Deferred.make<void>();
+    let updates = 0;
+    const { service, settings, starts, agentStarts, agentStops } = yield* fixture(
+      Effect.void,
+      undefined,
+      false,
+      undefined,
+      false,
+      undefined,
+      {
+        beforeSettingsUpdate: Effect.suspend(() =>
+          ++updates === 1
+            ? Deferred.succeed(writing, undefined).pipe(Effect.andThen(Deferred.await(finishWrite)))
+            : Effect.void,
+        ),
+      },
+    );
+    const enabling = yield* Effect.forkChild(
+      service.configure({ enabled: true, agentAccessEnabled: true }),
+    );
+    yield* Deferred.await(writing);
+    const completing = yield* Effect.forkChild(service.configure({ onboardingCompleted: true }), {
+      startImmediately: true,
+    });
+    yield* Deferred.succeed(finishWrite, undefined);
+    yield* Fiber.join(enabling);
+    yield* Fiber.join(completing);
+    expect(yield* settings.getSettings).toMatchObject({
+      enableDeviceSupport: true,
+      enableAgentDeviceAccess: true,
+      deviceOnboardingCompleted: true,
+    });
+    expect(yield* service.state).toMatchObject({
+      hostStatus: "idle",
+      agentAccessEnabled: true,
+      onboardingCompleted: true,
+    });
+    expect(starts).toEqual([]);
+    expect(agentStarts).toEqual([]);
+    expect(agentStops).toEqual([]);
+  }).pipe(Effect.scoped),
+);
+
 describe("device setup consent", () => {
   it.effect("stops helpers started before the settings notification arrives", () =>
     Effect.gen(function* () {
@@ -484,11 +589,17 @@ describe("device setup consent", () => {
     () =>
       Effect.gen(function* () {
         const { service, starts, settings } = yield* fixture();
-        const state = yield* service.configure({ enabled: true });
+        yield* service.configure({ enabled: true });
+        expect(starts).toEqual([]);
+        const state = yield* service.list;
         expect((yield* settings.getSettings).enableDeviceSupport).toBe(true);
         expect(state.devices.map((device) => [device.id, device.booted])).toEqual([
           ["Pixel_API_35", false],
         ]);
+        expect(starts).toEqual(["start"]);
+        const completed = yield* service.configure({ onboardingCompleted: true });
+        expect(completed.hostStatus).toBe("ready");
+        expect(completed.hostStatuses).toEqual(state.hostStatuses);
         expect(starts).toEqual(["start"]);
         const disabled = yield* service.configure({ enabled: false });
         expect(disabled.hostStatus).toBe("disabled");
@@ -538,6 +649,7 @@ describe("device setup consent", () => {
       } as const;
       devices.push(simulator);
       yield* service.configure({ enabled: true });
+      yield* service.list;
       const oldListingReady = yield* Deferred.make<void>();
       const releaseOldListing = yield* Deferred.make<void>();
       listing.afterNextResult = Deferred.succeed(oldListingReady, undefined).pipe(
@@ -590,7 +702,8 @@ describe("device setup consent", () => {
         },
       );
       yield* Ref.set(encoderResult, { code: 127, stdout: "", stderr: "spawn ffmpeg ENOENT" });
-      const state = yield* service.configure({ enabled: true });
+      yield* service.configure({ enabled: true });
+      const state = yield* service.list;
       expect(state.devices.map((device) => device.id)).toEqual([
         "ios-simulator",
         "physical-android",
@@ -650,7 +763,7 @@ describe("device setup consent", () => {
     }),
   );
 
-  it.effect("installs agent support only after the separate agent permission", () =>
+  it.effect("starting agent tools requires permission and a device operation", () =>
     Effect.gen(function* () {
       const { service, agentStarts, agentStops, settings } = yield* fixture();
       yield* service.configure({ enabled: true });
@@ -658,6 +771,8 @@ describe("device setup consent", () => {
       expect(yield* service.agentReadinessIfSupported()).toBeNull();
 
       yield* service.configure({ agentAccessEnabled: true });
+      expect(agentStarts).toEqual([]);
+      expect(yield* service.agentReadinessIfSupported()).not.toBeNull();
       expect(agentStarts).toEqual(["start"]);
       expect((yield* settings.getSettings).enableAgentDeviceAccess).toBe(true);
       expect((yield* service.state).agentAccessEnabled).toBe(true);
@@ -737,6 +852,7 @@ it.effect(
       } as const;
       devices.push(simulator, { ...simulator, id: DeviceId.make("pixel"), platform: "android" });
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      yield* service.list;
       yield* service.agentReadinessIfSupported();
       devices.length = 0;
       yield* Ref.set(discoveryErrors, [{ message: simctlMessage }]);
@@ -779,6 +895,7 @@ it.effect.each([
         physical: false,
       });
       yield* service.configure({ enabled: true });
+      yield* service.list;
       listing.hangs = true;
       const listed = yield* service.list.pipe(Effect.forkScoped);
       yield* Deferred.await(listing.requested);
@@ -1244,7 +1361,11 @@ it.effect.each([LOCAL_DEVICE_HOST_ID])(
       ]);
       expect(recovered.hostStatuses[hostId]).toEqual({ status: "ready" });
       if (hostId === LOCAL_DEVICE_HOST_ID) expect(recovered.hostStatusDetail).toBeUndefined();
-    }).pipe(Effect.provide(ServerSettings.layerTest({ enableDeviceSupport: true }))),
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layerTest({ enableDeviceSupport: true, enableAgentDeviceAccess: false }),
+      ),
+    ),
 );
 
 it.effect(
@@ -1484,6 +1605,7 @@ describe("agent session release on close", () => {
     Effect.gen(function* () {
       const { service, closedSessions, requests } = yield* fixture();
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      yield* service.agentReadinessIfSupported();
       const threadId = ThreadId.make("closing");
       const other = ThreadId.make("other");
       const session = yield* openClaim(service, threadId);
@@ -1525,6 +1647,7 @@ describe("agent session release on close", () => {
         { onClose: Effect.sync(() => (fail ? failure : "ok")) },
       );
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      yield* service.agentReadinessIfSupported();
       const threadId = ThreadId.make("retry");
       yield* openClaim(service, threadId);
       const exit = yield* Effect.exit(service.close({ threadId, shutdown: true }));
@@ -1550,6 +1673,7 @@ describe("agent session release on close", () => {
         { onClose: Effect.succeed("missing") },
       );
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      yield* service.agentReadinessIfSupported();
       const threadId = ThreadId.make("no-claim");
       yield* openClaim(service, threadId);
       yield* service.close({ threadId, shutdown });
@@ -1562,6 +1686,7 @@ describe("agent session release on close", () => {
     Effect.gen(function* () {
       const { service, closedSessions } = yield* fixture();
       yield* service.configure({ enabled: true, agentAccessEnabled: true });
+      yield* service.agentReadinessIfSupported();
       const holder = ThreadId.make("holder");
       const claim = yield* openClaim(service, holder);
       const running = yield* Ref.make(false);
