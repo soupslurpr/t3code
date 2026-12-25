@@ -1,5 +1,5 @@
 import { formatFilePathForClipboard } from "@t3tools/client-runtime/media-actions";
-import { fileBasename } from "@t3tools/shared/path";
+import { fileBasename, isHostPath } from "@t3tools/shared/path";
 import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { resolveMarkdownLinkPresentation } from "../../lib/markdownLinks";
 import type { MarkdownFileContextMenu } from "../../native/SelectableMarkdownText.types";
@@ -9,7 +9,6 @@ import { mSource, msg } from "gt-react-native";
 import type { MessageResolver } from "../../i18n/messages";
 
 import {
-  isAbsolutePath,
   resolveFileLinkPath,
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
@@ -38,7 +37,7 @@ export function resolveFileChipTarget(
   const path = resolveFileLinkPath(workspaceRoot, presentation.path, homeDirectory);
   if (path === null) return null;
   const relativePath = resolveWorkspaceRelativeFilePath(workspaceRoot, path);
-  const fullPath = isAbsolutePath(path)
+  const fullPath = isHostPath(path)
     ? path
     : workspaceRoot && relativePath
       ? resolveWorkspaceFilePath(workspaceRoot, relativePath)

@@ -1,4 +1,5 @@
 import type { Root, RootContent } from "mdast";
+import type { FilesystemEntryMetadata } from "@t3tools/contracts/filesystem";
 import { unified, type Processor } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
@@ -6,9 +7,19 @@ import { remarkKeepWindowsProsePaths } from "@t3tools/shared/markdownWindowsPath
 import {
   absoluteFilePathMatches,
   inlineCodeFileLinkRegexFor,
+  inlineCodeFilePathCandidate,
   isInlineCodeFileLink,
+  isMarkdownFileLinkLabel,
   parseMarkdownFileLink,
+  resolveMarkdownFileLinkTarget,
+  resolveInlineCodeFileTarget,
 } from "@t3tools/shared/markdownLinks";
+import {
+  type FilePathPosition,
+  buildFileLinkParentSuffixByPath,
+  fileLinkLabel,
+  splitFilePathPosition,
+} from "@t3tools/shared/fileLinks";
 import {
   markdownWithNativeAutolinks,
   mayHoldNativeMath,
@@ -18,6 +29,8 @@ import {
 import { isWindowsAbsolutePath, isWindowsDrivePath } from "@t3tools/shared/path";
 import { mathKind, mayContainMath, parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
 import { DIRECTION_MARK, hasRightToLeftLetter, textDirection } from "@t3tools/shared/textDirection";
+
+import { confirmedInlineFileHref } from "./markdownLinks";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
@@ -544,58 +557,137 @@ export function markdownWithInlineFileLinks(
   markdown: string,
   fileLink: RegExp,
   documentChecks?: FileLinkChecks,
+  inferInlineFiles = true,
 ): string {
-  return transformNativeMarkdown(markdown, fileLink, false, true, documentChecks);
+  return prepareNativeMarkdown(markdown, {
+    tableBreaks: false,
+    inferInlineFiles,
+    fileLinks: true,
+    autolinks: true,
+    windowsDrivePaths: fileLink !== inlineCodeFileLinkRegexFor(false),
+    documentChecks,
+  }).render(() => "file");
 }
 
-function transformNativeMarkdown(
+type FileKind = (path: string) => FilesystemEntryMetadata["kind"] | null;
+
+interface NativeMarkdownEdit extends MarkdownEdit {
+  readonly inlineTarget?: FilePathPosition;
+  readonly tableBreak?: boolean;
+}
+
+function fileLinkLabelMarkdown(label: string): string {
+  return label.replace(/[\\[\]\x60*_~|&<>]/g, (character) => "&#" + character.charCodeAt(0) + ";");
+}
+
+function fileLinkMarkdown(label: string, href: string): string {
+  const escapedLabel = fileLinkLabelMarkdown(label);
+  const escapedHref = href
+    .replace(/[\\[\]&]/g, "\\$&")
+    .replace(/</g, "%3C")
+    .replace(/>/g, "%3E");
+  return `[${escapedLabel}](<${escapedHref}>)`;
+}
+
+export function prepareNativeMarkdown(
   input: string,
-  fileLink: RegExp | undefined,
-  tableBreaks: boolean,
-  autolinks: boolean,
-  documentChecks?: FileLinkChecks,
-): string {
+  {
+    tableBreaks,
+    inferInlineFiles = false,
+    fileLinks = true,
+    autolinks = fileLinks,
+    cwd,
+    baseDir,
+    windowsDrivePaths,
+    documentChecks,
+  }: {
+    tableBreaks: boolean;
+    inferInlineFiles?: boolean;
+    fileLinks?: boolean;
+    autolinks?: boolean;
+    cwd?: string | undefined;
+    baseDir?: string | undefined;
+    windowsDrivePaths?: boolean | undefined;
+    documentChecks?: FileLinkChecks | undefined;
+  },
+) {
   // Wrapping URLs in the tree the other edits use saves a parse; only CJK text needs its own.
   const ownAutolinkParse = autolinks && needsOwnAutolinkParse(input);
   const markdown = ownAutolinkParse ? markdownWithNativeAutolinks(input) : input;
   const linkUrls = autolinks && !ownAutolinkParse && /https?:\/\//i.test(markdown);
   const breakTables = tableBreaks && mayHaveTableUnderText(markdown);
-  const checks = fileLink ? fileLinkChecks(markdown, fileLink) : undefined;
-  const linkFiles =
-    checks !== undefined && (checks.inlineCode || documentChecks?.inlineCode === true);
-  const linkProseFiles = checks !== undefined && (checks.prose || documentChecks?.prose === true);
-  const drivePaths = fileLink !== inlineCodeFileLinkRegexFor(false);
-  if (!linkFiles && !linkProseFiles && !breakTables && !linkUrls) return markdown;
+  const drivePaths = windowsDrivePaths !== false;
+  let linkFiles = inferInlineFiles && documentChecks?.inlineCode === true;
+  if (inferInlineFiles && !linkFiles) {
+    for (const [, code] of markdown.matchAll(INLINE_CODE_SPAN)) {
+      if (
+        inlineCodeFilePathCandidate(code!.replace(INLINE_CODE_SOURCE_CONTINUATION, " "), {
+          literalPath: true,
+        })
+      ) {
+        linkFiles = true;
+        break;
+      }
+    }
+  }
+  const linkProseFiles =
+    fileLinks &&
+    (documentChecks?.prose === true ||
+      absoluteFilePathMatches(markdown, drivePaths, true).length > 0);
+  const labelLinks = fileLinks && (markdown.includes("](") || markdown.includes("]:"));
+  if (!linkFiles && !linkProseFiles && !breakTables && !labelLinks && !linkUrls)
+    return { hasInlineFiles: false, render: () => markdown };
   // Without a tree an earlier pass already parsed, URL-only edits go through the shared rewriter,
   // which reparses only what a streaming reply added.
-  if (!linkFiles && !linkProseFiles && !breakTables && lastParse?.markdown !== markdown)
-    return markdownWithNativeAutolinks(markdown);
+  if (
+    !linkFiles &&
+    !linkProseFiles &&
+    !breakTables &&
+    !labelLinks &&
+    lastParse?.markdown !== markdown
+  )
+    return { hasInlineFiles: false, render: () => markdownWithNativeAutolinks(markdown) };
   const [, source] = splitLeadingBom(markdown);
-  const edits: MarkdownEdit[] = [];
-  const fileEdits: MarkdownEdit[] = [];
-  let rewritesPipe = false;
+  const edits: NativeMarkdownEdit[] = [];
+  const explicit: {
+    node: Extract<MarkdownNode, { type: "link" | "linkReference" }>;
+    href: string;
+    target: NonNullable<ReturnType<typeof parseMarkdownFileLink>>;
+  }[] = [];
+  const root = parse(markdown);
+  const definitions = new Map<string, string>();
+  if (labelLinks && markdown.includes("]:")) {
+    const collect = (node: MarkdownNode) => {
+      if (node.type === "definition" && !definitions.has(node.identifier))
+        definitions.set(node.identifier, node.url);
+      if ("children" in node) node.children.forEach(collect);
+    };
+    collect(root);
+  }
   const visit = (node: MarkdownNode, math = false) => {
-    if (linkFiles && node.type === "inlineCode") {
+    if (node.type === "link" || node.type === "linkReference") {
+      const href = node.type === "link" ? node.url : definitions.get(node.identifier);
+      const target = labelLinks && href ? parseMarkdownFileLink(href) : null;
+      if (href && target) {
+        const resolved = resolveMarkdownFileLinkTarget(href, cwd, baseDir);
+        explicit.push({
+          node,
+          href,
+          target: resolved ? { ...target, path: splitFilePathPosition(resolved).path } : target,
+        });
+      }
+    } else if (linkFiles && node.type === "inlineCode") {
       const start = node.position?.start.offset;
       const end = node.position?.end.offset;
       const code = node.value.replace(INLINE_CODE_LINE_ENDING, " ");
-      const escaped = code.replace(/[\\[\]&|]/g, "\\$&");
+      const target = resolveInlineCodeFileTarget(code, cwd, baseDir);
       if (
         start !== undefined &&
         end !== undefined &&
-        fileLink !== undefined &&
-        isInlineCodeFileLink(code, fileLink) &&
-        parseMarkdownFileLink(code) !== null &&
-        !/[<>]/.test(code)
+        target &&
+        (drivePaths || !isWindowsDrivePath(target.path))
       ) {
-        const edit = {
-          start,
-          end,
-          content: `[${escaped}](<${escaped}>)`,
-        };
-        edits.push(edit);
-        fileEdits.push(edit);
-        if (code.includes("|")) rewritesPipe = true;
+        edits.push({ start, end, content: code, inlineTarget: target });
       }
     } else if (
       linkProseFiles &&
@@ -608,16 +700,14 @@ function transformNativeMarkdown(
         // Source offsets stay valid for paths whose own text needs no Markdown decoding. A drive
         // path's `\` is a separator, never an escape.
         if (raw !== node.value && (isWindowsDrivePath(path) ? /&/ : /[\\&]/).test(path)) continue;
-        const escape = (text: string) => text.replace(/[\\[\]&]/g, "\\$&");
-        const edit = {
+        const target = parseMarkdownFileLink(path);
+        edits.push({
           start: start + index,
           end: start + index + path.length,
-          content: `[${escape(path)}](<${escape(href)}>)`,
-        };
-        edits.push(edit);
-        fileEdits.push(edit);
+          content: fileLinkMarkdown(target ? fileLinkLabel(target, new Map()) : path, href),
+        });
       }
-    } else if (node.type !== "link" && node.type !== "linkReference" && "children" in node) {
+    } else if ("children" in node) {
       const inMath = math || (linkUrls && mayHoldNativeMath(node, source));
       node.children.forEach((child, index) => {
         const previous = node.children[index - 1];
@@ -635,6 +725,7 @@ function transformNativeMarkdown(
           const [, header = "", , ending = "\n", markers = ""] =
             /^([ \t>]*)([^\r\n]*)(\r\n|\r|\n)([ \t>]*)/.exec(source.slice(lineStart)) ?? [];
           edits.push({
+            tableBreak: true,
             start: lineStart,
             end: lineStart + header.length,
             content: `${markers.trimEnd()}${ending}${markers}`,
@@ -646,17 +737,58 @@ function transformNativeMarkdown(
             : null;
         if (urlEdit) {
           edits.push(urlEdit);
-          fileEdits.push(urlEdit);
         }
         visit(child, inMath);
       });
     }
   };
-  visit(parse(markdown));
-  // Rewritten pipes can change table structure, so preserve the original pass ordering.
-  if (breakTables && rewritesPipe)
-    return markdownWithTableBreaks(applyMarkdownEdits(markdown, fileEdits));
-  return applyMarkdownEdits(markdown, edits);
+  visit(root);
+  const parentSuffixes = buildFileLinkParentSuffixByPath(explicit.map(({ target }) => target.path));
+  for (const { node, href, target } of explicit) {
+    const label = renderedText(node);
+    if ((!label && node.children.length) || !isMarkdownFileLinkLabel(label, href)) continue;
+    const compact = fileLinkLabel(target, parentSuffixes);
+    if (compact === label) continue;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    const labelEnd = node.children.at(-1)?.position?.end.offset ?? start + 1;
+    if (source[start] !== "[") {
+      edits.push({ start, end, content: fileLinkMarkdown(compact, href) });
+    } else if (node.type === "linkReference" && node.referenceType !== "full") {
+      const reference = source.slice(start, labelEnd + 1);
+      edits.push({ start, end, content: "[" + fileLinkLabelMarkdown(compact) + "]" + reference });
+    } else {
+      edits.push({ start: start + 1, end: labelEnd, content: fileLinkLabelMarkdown(compact) });
+    }
+  }
+  if (explicit.length > 0) edits.sort((a, b) => a.start - b.start);
+  const render = (fileKind?: FileKind) => {
+    const resolved: NativeMarkdownEdit[] = [];
+    let rewritesPipe = false;
+    for (const edit of edits) {
+      if (edit.inlineTarget === undefined) {
+        resolved.push(edit);
+        continue;
+      }
+      const href = confirmedInlineFileHref(
+        edit.inlineTarget,
+        fileKind?.(edit.inlineTarget.path) ?? null,
+      );
+      if (!href) continue;
+      resolved.push({ ...edit, content: fileLinkMarkdown(edit.content, href) });
+      if (edit.content.includes("|")) rewritesPipe = true;
+    }
+    if (breakTables && rewritesPipe)
+      return markdownWithTableBreaks(
+        applyMarkdownEdits(
+          markdown,
+          resolved.filter((edit) => !edit.tableBreak),
+        ),
+      );
+    return applyMarkdownEdits(markdown, resolved);
+  };
+  return { hasInlineFiles: edits.some((edit) => edit.inlineTarget !== undefined), render };
 }
 
 // A delimiter row such as `|---|:--:|`, possibly inside a blockquote or list item.
@@ -680,7 +812,7 @@ function mayHaveTableUnderText(markdown: string): boolean {
 
 /** md4c starts tables only at paragraph starts; insert breaks to match GFM. */
 export function markdownWithTableBreaks(markdown: string): string {
-  return transformNativeMarkdown(markdown, undefined, true, false);
+  return prepareNativeMarkdown(markdown, { tableBreaks: true, fileLinks: false }).render();
 }
 
 // `>` covers a destination continued on a blockquote line.
@@ -795,16 +927,17 @@ export function markdownForNativeRendering(
   markdown: string,
   fileLink: RegExp | undefined,
   documentChecks?: FileLinkChecks,
+  inferInlineFiles = true,
 ): string {
-  return transformNativeMarkdown(
-    markdownForNativeParsing(markdown),
-    fileLink,
-    true,
-    true,
+  return prepareNativeMarkdown(markdownForNativeParsing(markdown), {
+    tableBreaks: true,
+    inferInlineFiles: fileLink !== undefined && inferInlineFiles,
+    fileLinks: fileLink !== undefined,
+    autolinks: true,
+    windowsDrivePaths: fileLink !== inlineCodeFileLinkRegexFor(false),
     documentChecks,
-  );
+  }).render(() => "file");
 }
-
 /** Native media slots only cover standalone images; nested file embeds must become links. */
 export function markdownWithFileEmbeds(
   markdown: string,

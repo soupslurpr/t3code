@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import * as Atom from "effect/reactivity/Atom";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
+import { isHostPath } from "@t3tools/shared/path";
 import { msg, part, plural, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -416,7 +417,6 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useV2ItemSupport } from "../../state/v2-item-support";
 import {
   fileRoutePathSegments,
-  isAbsolutePath,
   resolveFileLinkPath,
   resolveWorkspaceFilePath,
   resolveWorkspaceRelativeFilePath,
@@ -1375,6 +1375,10 @@ function ThreadMediaVisibility(props: {
 type MarkdownLinkReply = Pick<OrchestrationV2ProjectedTurnItem, "sourceThreadId" | "sourceItemId">;
 
 interface MarkdownLinkHandlers {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly cwd: string | undefined;
+  readonly isStreaming?: boolean | undefined;
   readonly onLinkPress: (href: string, reply?: MarkdownLinkReply) => void;
   /**
    * `checkpoints` are the latest of the thread that owns `reply` (the feed's own without one), for
@@ -2262,7 +2266,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
             citationSource={{ threadId: props.threadId, messageId: message.id }}
             onCiteAssistantText={props.onCiteAssistantText}
             markdownStyles={props.markdownStyles}
-            linkHandlers={props.markdownLinkHandlers}
+            linkHandlers={{ ...props.markdownLinkHandlers, isStreaming: message.streaming }}
             reply={message.projectedItem}
             onUseArtifactTemplate={props.onUseArtifactTemplate}
             renderImage={props.renderMarkdownImage}
@@ -3102,7 +3106,10 @@ function renderFeedEntry(
                           markdownStyles={styles}
                           reviewCommentColors={props.reviewCommentColors}
                           skills={props.skills}
-                          linkHandlers={props.markdownLinkHandlers}
+                          linkHandlers={{
+                            ...props.markdownLinkHandlers,
+                            isStreaming: message.streaming,
+                          }}
                           renderImage={props.renderMarkdownImage}
                           onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
                           reply={message.projectedItem}
@@ -4185,7 +4192,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
                 );
                 if (request.signal.aborted) return;
                 const fullPath =
-                  props.workspaceRoot && !isAbsolutePath(target)
+                  props.workspaceRoot && !isHostPath(target)
                     ? resolveWorkspaceFilePath(props.workspaceRoot, target)
                     : target;
                 if (fullPath !== mediaPath) {
@@ -4242,6 +4249,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   });
   const { detailRef } = props;
   const markdownLinkHandlers: MarkdownLinkHandlers = {
+    environmentId: props.environmentId,
+    threadId: props.threadId,
+    cwd: props.workspaceRoot ?? undefined,
     fileEmbedLabel: (href, standalone) =>
       markdownFileEmbedLabel(
         href,
@@ -4362,7 +4372,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           void findFileLinkTarget(presentation.path, path, request.signal, reply).then((found) => {
             if (request.signal.aborted) return;
             const fullPath =
-              props.workspaceRoot && !isAbsolutePath(found)
+              props.workspaceRoot && !isHostPath(found)
                 ? resolveWorkspaceFilePath(props.workspaceRoot, found)
                 : found;
             const clipboardPath = fileChipClipboardPath(
@@ -4552,7 +4562,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           }
         : {})}
       markdownStyles={markdownStyles.assistant}
-      linkHandlers={markdownLinkHandlers}
+      linkHandlers={{ ...markdownLinkHandlers, isStreaming: options?.isStreaming ?? false }}
       renderImage={renderMarkdownImage}
       skills={props.skills}
     />

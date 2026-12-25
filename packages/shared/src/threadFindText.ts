@@ -20,8 +20,6 @@ import {
   isMarkdownFileLinkLabel,
   encodeMarkdownLinkBoundaryWhitespace,
   extractMarkdownLinkHrefs,
-  extractInlineCodeSpans,
-  inlineCodeFilePathCandidate,
   resolveMarkdownFileLink,
   shouldRenderMarkdownImageAsFileLink,
 } from "./markdownLinks.ts";
@@ -113,6 +111,7 @@ interface TextTree {
     readonly className?: unknown;
     readonly href?: unknown;
     readonly alt?: unknown;
+    readonly src?: unknown;
     readonly dataInlineCode?: unknown;
     readonly dataBareDrivePath?: unknown;
   };
@@ -203,22 +202,14 @@ function markdownThreadFindText(
         ? (assistantBreaksProcessor ??= assistantTextProcessor(true))
         : (assistantProcessor ??= assistantTextProcessor());
   const tree = renderer.runSync(renderer.parse(markdown), markdown);
-  const resolvedPaths = (hrefs: string[]) =>
-    hrefs.flatMap((href) => {
+  const paths = extractMarkdownLinkHrefs(
+    renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true }),
+  )
+    .map((href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true))
+    .flatMap((href) => {
       const resolved = resolveMarkdownFileLink(href, cwd, cwd, homeDirectory);
       return resolved ? [resolved.position.path] : [];
     });
-  const paths = [
-    ...resolvedPaths(
-      extractMarkdownLinkHrefs(renderCodexInlineDirectivesAsMarkdown(markdown, { gfm: true })).map(
-        (href) => encodeMarkdownLinkBoundaryWhitespace(decodeMarkdownLinkEscapes(href), true),
-      ),
-    ),
-    // Inline `C:\x` that chat keeps as code is not a chip, so it takes no part in naming.
-    ...resolvedPaths(
-      extractInlineCodeSpans(markdown).flatMap((span) => inlineCodeFilePathCandidate(span) ?? []),
-    ).filter((path) => windowsDrivePaths !== false || !isWindowsDrivePath(path)),
-  ];
   const parentSuffixes = buildFileLinkParentSuffixByPath(paths);
   const segments: string[] = [];
   let text = "";
@@ -276,13 +267,6 @@ function markdownThreadFindText(
             candidate = authoredSrc;
           }
         }
-      } else if (
-        node.tagName === "code" &&
-        !inPre &&
-        !inAnchor &&
-        (!userMessage || node.properties?.dataInlineCode !== undefined)
-      ) {
-        candidate = inlineCodeFilePathCandidate(labelText(node));
       }
       let resolved = candidate ? resolveMarkdownFileLink(candidate, cwd, cwd, homeDirectory) : null;
       // Chat shows inline and prose `C:\x` as written on a host that cannot open drive paths.

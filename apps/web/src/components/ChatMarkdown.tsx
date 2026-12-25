@@ -2,16 +2,17 @@ import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+import { useConfirmedFileKind } from "../hooks/useFileMetadata";
 import { clientHostEnvironmentAtom } from "../state/clientHostEnvironment";
-import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@t3tools/shared/fileLinks";
+import { buildFileLinkParentSuffixByPath } from "@t3tools/shared/fileLinks";
 import {
   isMarkdownFileLinkLabel,
   shouldRenderMarkdownImageAsFileLink,
-  extractInlineCodeSpans,
   encodeMarkdownLinkBoundaryWhitespace,
+  inlineCodeFileKindMatches,
+  markdownHrefForFilePath,
+  extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
-  inlineCodeFilePathCandidate,
   parseMarkdownFileLink,
   parseMarkdownSandboxFileLink,
   markdownImageSizeKey,
@@ -255,7 +256,10 @@ import {
 } from "./chat/ChatMarkdownMedia";
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
-import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
+import {
+  canUseMarkdownFileShellActions,
+  markdownFileLinkLabel,
+} from "./chat/MarkdownFileLink.logic";
 import { markdownFileChips, type MarkdownLinkBase } from "./chat/markdownFileChips";
 import { handleMarkdownFragmentClick } from "./chat/markdownFragments";
 import { markdownUrlTransform } from "./chat/markdownUrlTransform";
@@ -578,7 +582,7 @@ function blockFileLinkSources(
   return { hrefs, spans };
 }
 
-// Links and code spans never cross blocks: a streamed reply rescans only its open last block.
+// Links never cross blocks: a streamed reply rescans only its open last block.
 const MAX_CACHED_BLOCK_CHARS = 2_000_000;
 const finishedBlockFileLinkSourcesByConfig = new Map<string, Map<string, BlockFileLinkSources>>();
 let cachedBlockChars = 0;
@@ -730,7 +734,6 @@ function resolveFileLinkSources(
   cwd: string | undefined,
   imageBaseDir: string | undefined,
   homeDirectory: string | undefined,
-  windowsDrivePaths: boolean | undefined,
 ) {
   const [hrefs, spans] = JSON.parse(key) as [string[], string[]];
   const markdownFileLinkMetaByHref = new Map<string, MarkdownFileLinkMeta>();
@@ -743,13 +746,9 @@ function resolveFileLinkSources(
     const meta = resolveInlineCodeFileLinkMeta(span, cwd, imageBaseDir ?? cwd, homeDirectory);
     if (meta) inlineCodeFileLinkMetaByText.set(span, meta);
   }
-  const fileLinkParentSuffixByPath = buildFileLinkParentSuffixByPath([
-    ...[...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
-    // Inline `C:\x` that MarkdownCode keeps as code is not a chip, so it takes no part in naming.
-    ...[...inlineCodeFileLinkMetaByText.values()].flatMap((meta) =>
-      windowsDrivePaths === false && isWindowsDrivePath(meta.filePath) ? [] : [meta.filePath],
-    ),
-  ]);
+  const fileLinkParentSuffixByPath = buildFileLinkParentSuffixByPath(
+    [...markdownFileLinkMetaByHref.values()].map((meta) => meta.filePath),
+  );
   return { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath };
 }
 
@@ -825,6 +824,7 @@ function useChatMarkdownState(
   const searchProjectEntries = useAtomQueryRunner(projectEnvironment.searchEntries, {
     reportFailure: false,
   });
+  const browseHost = useAtomQueryRunner(filesystemEnvironment.browse, { reportFailure: false });
   const getFilesystemMetadata = useAtomQueryRunner(filesystemEnvironment.getMetadata, {
     reportFailure: false,
     refresh: true,
@@ -1027,7 +1027,7 @@ function useChatMarkdownState(
     : // oxlint-disable-next-line typescript/no-unnecessary-template-expression -- Keep the key a primitive for React Compiler.
       `${tree ? treeFileLinkSourcesKey(tree, { cwd, dir: imageBaseDir ?? cwd, homeDirectory, windowsDrivePaths }) : fileLinkSourcesKey(text, cwd, imageBaseDir, homeDirectory, resolvedStreamingBlocks)}`;
   const { markdownFileLinkMetaByHref, inlineCodeFileLinkMetaByText, fileLinkParentSuffixByPath } =
-    resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir, homeDirectory, windowsDrivePaths);
+    resolveFileLinkSources(fileLinksKey, cwd, imageBaseDir, homeDirectory);
   const resolveThreadPullRequest = (
     href: string,
   ): (ThreadPullRequestKey & { readonly url: string }) | null => {
@@ -1248,10 +1248,12 @@ function useChatMarkdownState(
   };
   const fileLinkChip = (
     fileLinkMeta: MarkdownFileLinkMeta,
+    label: string,
     copyMarkdown: string,
     // Read aloud says a path in code and a link labelled with its file, not an image.
     spoken: boolean,
     mediaSource?: string,
+    entryKind?: "file" | "directory",
     // A link's own descriptive label, which then renders as the link instead of a chip.
     linkLabel?: ReactNode,
   ) => {
@@ -1259,9 +1261,18 @@ function useChatMarkdownState(
       resolveMarkdownFileHostPath({
         meta: fileLinkMeta,
         cwd,
+        resolveHome: async () => {
+          if (!environmentId)
+            throw new PreferredEditorEnvironmentRequiredError({
+              targetPath: fileLinkMeta.filePath,
+            });
+          const result = await browseHost({ environmentId, input: { partialPath: "~" } });
+          if (result._tag !== "Success") throw squashAtomCommandFailure(result);
+          return result.value.parentPath;
+        },
         findWorkspaceMatch: () => findWorkspaceFileMatch(fileLinkMeta),
       });
-    const isAppBundle = isMacOS && fileLinkMeta.filePath.endsWith(".app");
+    const isAppBundle = entryKind !== "file" && isMacOS && fileLinkMeta.filePath.endsWith(".app");
     const canOpenApp =
       environmentId !== null &&
       isAppBundle &&
@@ -1270,6 +1281,7 @@ function useChatMarkdownState(
       availableEditors.includes("file-manager");
     const mediaPath = mediaSource ?? fileLinkMeta.filePath;
     const canPreviewMedia =
+      entryKind !== "directory" &&
       mediaMimeTypeFromExtension(
         fileLinkMeta.basename.slice(fileLinkMeta.basename.lastIndexOf(".")),
       ) !== null;
@@ -1292,16 +1304,8 @@ function useChatMarkdownState(
         }
         isAppBundle={isAppBundle}
         workspaceRelativePath={fileLinkMeta.workspaceRelativePath}
-        panelPath={isAppBundle ? null : panelPath}
-        label={fileLinkLabel(
-          {
-            path: fileLinkMeta.filePath,
-            ...(fileLinkMeta.line !== undefined ? { line: fileLinkMeta.line } : {}),
-            ...(fileLinkMeta.column !== undefined ? { column: fileLinkMeta.column } : {}),
-            ...(fileLinkMeta.endLine !== undefined ? { endLine: fileLinkMeta.endLine } : {}),
-          },
-          fileLinkParentSuffixByPath,
-        )}
+        panelPath={isAppBundle && (entryKind === undefined || canOpenApp) ? null : panelPath}
+        label={label}
         spoken={spoken}
         copyMarkdown={copyMarkdown}
         theme={resolvedTheme}
@@ -1320,9 +1324,7 @@ function useChatMarkdownState(
                   )
               : undefined
         }
-        resolveDragPath={async () =>
-          resolvePathLinkTarget((await resolveHostPath()).absolutePath, cwd ?? "")
-        }
+        resolveDragPath={async () => (await resolveHostPath()).absolutePath}
         resolveCopyPaths={async () =>
           markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(), cwd)
         }
@@ -1359,7 +1361,9 @@ function useChatMarkdownState(
             : undefined
         }
         onOpenInBrowser={
-          canPreviewFiles && isBrowserPreviewFile(fileLinkMeta.filePath)
+          canPreviewFiles &&
+          entryKind !== "directory" &&
+          isBrowserPreviewFile(fileLinkMeta.filePath)
             ? () => openMarkdownFileInPreview(fileLinkMeta.filePath)
             : undefined
         }
@@ -1386,13 +1390,15 @@ function useChatMarkdownState(
     imageBaseDir,
     mediaSizes,
     workspaceMutationId,
-    inlineCodeFileLinkMetaByText,
+    fileLinkParentSuffixByPath,
+    canNavigateDirectory: !!threadRef || canUseShellActions,
     inline,
     mathEnabled,
     isStreaming,
     previewMarkdownFences,
     linkTargetPreference,
     markdownFileLinkMetaByHref,
+    inlineCodeFileLinkMetaByText,
     onTaskListChange,
     onUseArtifactTemplate,
     onRunShellCommand,
@@ -1432,6 +1438,43 @@ const ChatMarkdownRendererContext = React.createContext<
 
 // Isolate streamed source text from the renderer context; only offset-based renderers need it.
 const ChatMarkdownTextContext = React.createContext("");
+
+function formatInlineCodeMarkdown(label: string): string {
+  let maxRun = 0;
+  let currentRun = 0;
+  for (let index = 0; index < label.length; index++) {
+    if (label[index] === "`") {
+      currentRun++;
+      if (currentRun > maxRun) maxRun = currentRun;
+    } else {
+      currentRun = 0;
+    }
+  }
+  const fence = "`".repeat(maxRun + 1);
+  const needsPadding =
+    label.startsWith("`") ||
+    label.endsWith("`") ||
+    (label.length > 0 && label.startsWith(" ") && label.endsWith(" ") && /[^ ]/.test(label));
+  return needsPadding ? `${fence} ${label} ${fence}` : `${fence}${label}${fence}`;
+}
+
+function InlineFileCode(props: { meta: MarkdownFileLinkMeta; label: string; fallback: ReactNode }) {
+  const { environmentId, fileLinkChip, canNavigateDirectory } = use(ChatMarkdownRendererContext);
+  const kind = useConfirmedFileKind(environmentId, props.meta.filePath);
+  if (
+    (kind === "directory" && !canNavigateDirectory) ||
+    !inlineCodeFileKindMatches({ path: props.meta.filePath, line: props.meta.line }, kind)
+  )
+    return props.fallback;
+  return fileLinkChip(
+    props.meta,
+    props.label,
+    formatInlineCodeMarkdown(props.label),
+    true,
+    markdownHrefForFilePath(props.meta.filePath),
+    kind,
+  );
+}
 
 // A quote card is a block. These say nothing else shares its paragraph or list item on that side.
 const LIST_MARKER = String.raw`(?:[-*+]|\d+[.)])[ \t]+`;
@@ -1475,34 +1518,22 @@ function MarkdownCode({
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
-    fileLinkChip,
     sourceControlContent,
+    isStreaming,
     windowsDrivePaths,
   } = use(ChatMarkdownRendererContext);
-  if (!sourceControlContent && node?.properties?.dataInlineCode != null) {
-    const codeText = nodeToPlainText(children);
-    const fileLinkMeta =
-      inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
-      resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory);
-    // Code is linked by its shape alone. On a host that cannot open drive paths, `C:\x` names a
-    // file on another machine, so it stays code instead of a chip that opens nothing.
-    if (
-      fileLinkMeta &&
-      (windowsDrivePaths !== false || !isWindowsDrivePath(fileLinkMeta.filePath))
-    ) {
-      return fileLinkChip(
-        fileLinkMeta,
-        `\`${codeText}\``,
-        true,
-        inlineCodeFilePathCandidate(codeText) ?? codeText.trim(),
-      );
-    }
-  }
-  return (
+  const code = (
     <code {...props} className={className}>
       {children}
     </code>
   );
+  if (sourceControlContent || isStreaming || node?.properties?.dataInlineCode == null) return code;
+  const label = nodeToPlainText(children);
+  const meta =
+    inlineCodeFileLinkMetaByText.get(label.trim()) ??
+    resolveInlineCodeFileLinkMeta(label, cwd, imageBaseDir ?? cwd, homeDirectory);
+  if (!meta || (windowsDrivePaths === false && isWindowsDrivePath(meta.filePath))) return code;
+  return <InlineFileCode meta={meta} label={label} fallback={code} />;
 }
 
 const CHAT_MARKDOWN_COMPONENTS = {
@@ -1630,6 +1661,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       imageBaseDir,
       markdownFileLinkMetaByHref,
       sourceControlContent,
+      fileLinkParentSuffixByPath,
       threadRef,
       openMarkdownMedia,
       openChangeRequestLink,
@@ -2031,9 +2063,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
     // Media previews resolve the parsed host path; they do not understand the sandbox: scheme.
     return fileLinkChip(
       fileLinkMeta,
+      markdownFileLinkLabel(fileLinkMeta, fileLinkParentSuffixByPath, label, normalizedHref),
       copyMarkdown,
       labelledWithFile,
       parseMarkdownSandboxFileLink(normalizedHref) ? undefined : normalizedHref,
+      undefined,
       labelledWithFile ? undefined : children,
     );
   },
@@ -2052,6 +2086,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       workspaceMutationId,
       renderContextReference,
       fileLinkChip,
+      fileLinkParentSuffixByPath,
       resolvedTheme,
     } = use(ChatMarkdownRendererContext);
     const insideLink = use(MarkdownLinkContext);
@@ -2128,7 +2163,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
       if (fileLinkMeta && insideLink) {
         return <span data-markdown-copy={copyMarkdown}>{altText || fileLinkMeta.basename}</span>;
       }
-      if (fileLinkMeta) return fileLinkChip(fileLinkMeta, copyMarkdown, false, srcString);
+      if (fileLinkMeta)
+        return fileLinkChip(
+          fileLinkMeta,
+          markdownFileLinkLabel(fileLinkMeta, fileLinkParentSuffixByPath),
+          copyMarkdown,
+          false,
+          srcString,
+        );
     }
     const kind = mediaKind ?? "image";
     const directUri = imageSource._tag === "Direct" ? imageSource.uri : null;
@@ -2480,6 +2522,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
     homeDirectory,
     imageBaseDir,
     inlineCodeFileLinkMetaByText,
+    isStreaming,
     onTaskListChange,
     skills,
     sourceControlContent,
@@ -2511,7 +2554,8 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
         case "input":
           return node.properties.type === "checkbox" && onTaskListChange !== undefined;
         case "code": {
-          if (sourceControlContent || node.properties.dataInlineCode == null) return false;
+          if (sourceControlContent || isStreaming || node.properties.dataInlineCode == null)
+            return false;
           const codeText = hastPlainTextDeep(node);
           return (
             (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??

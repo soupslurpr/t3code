@@ -298,7 +298,10 @@ function looksLikeHostname(segment: string, hasPosition: boolean): boolean {
   return !hasPosition && COUNTRY_HOSTNAME_TLDS.has(lastLabel);
 }
 
-export function inlineCodeFilePathCandidate(codeText: string): string | null {
+export function inlineCodeFilePathCandidate(
+  codeText: string,
+  options?: { readonly literalPath?: boolean },
+): string | null {
   const trimmed = codeText.trim();
   if (trimmed.length === 0 || trimmed.includes("`") || /[<>]/.test(trimmed)) return null;
   if (INLINE_CODE_WHITESPACE_PATTERN.test(trimmed) && !isSpacedAbsoluteFilePath(trimmed)) {
@@ -312,7 +315,8 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
   const withoutPosition = candidate.replace(INLINE_CODE_POSITION_PATTERN, "");
   // Resolvers cut a path at its first `#` or `?`, so a name holding one would open a cut-off file.
   // A `*` makes it a glob, not one file.
-  if (/[#?*]/.test(withoutPosition)) return null;
+  if (/[*]/.test(withoutPosition)) return null;
+  if (!options?.literalPath && /[#?]/.test(withoutPosition)) return null;
   // `$HOME/.zshrc` starts at a shell variable, which no link resolver expands.
   if (/^\$[A-Z_][A-Z0-9_]*\//.test(candidate)) return null;
   if (!hasPosition && !PATH_SEPARATOR_PATTERN.test(candidate)) return null;
@@ -337,7 +341,8 @@ export function inlineCodeFilePathCandidate(codeText: string): string | null {
     if (looksLikeHostname(firstSegment, hasPosition)) return null;
     const path = withoutPosition.replace(/[/\\]+$/, "");
     const basename = path.slice(nameStart(path, true));
-    if (VERSION_SUFFIX_PATTERN.test(basename)) return null;
+    if (VERSION_SUFFIX_PATTERN.test(basename) && !/(?:^|\/)s?bin\/[^/]+$/.test(withoutPosition))
+      return null;
     if (!hasExtensionOrIsDotfile(basename)) {
       if (!hasPosition) return EXTENSIONLESS_FILE_NAMES.has(basename) ? candidate : null;
       // A `:line` suffix alone does not make `I/W217:220` a file reference.
@@ -1226,6 +1231,55 @@ export function extractMarkdownLinkHrefs(text: string): string[] {
     if (href) hrefs.push({ href, offset: from });
   });
   return hrefs.map(({ href }) => href);
+}
+
+/** Inline code names a filesystem path. Only a line anchor has URL semantics here. */
+export function resolveInlineCodeFileTarget(
+  codeText: string,
+  cwd?: string,
+  baseDir: string | undefined = cwd,
+  homeDirectory?: string,
+): FilePathPosition | null {
+  const candidate = inlineCodeFilePathCandidate(codeText, { literalPath: true });
+  if (!candidate) return null;
+  const hash = candidate.match(HASH_POSITION_PATTERN)?.[0] ?? "";
+  const path = hash ? candidate.slice(0, -hash.length) : candidate;
+  const source = parseFilePathLink(stripSlashPrefixedWindowsDrive(path), hash);
+  if (
+    !source ||
+    isNetworkPath(source.path) ||
+    (INLINE_CODE_POSITION_PATTERN.test(candidate) && source.line === undefined)
+  )
+    return null;
+  if (isHostPath(source.path)) {
+    if (!homeDirectory || (!source.path.startsWith("~/") && !source.path.startsWith("~\\")))
+      return source;
+    const base = baseDir ?? cwd ?? homeDirectory;
+    if (!base || !isHostPath(base) || isNetworkPath(base)) return source;
+    return { ...source, path: resolvePathLinkTarget(source.path, base, homeDirectory) };
+  }
+  if (!baseDir || !isHostPath(baseDir) || isNetworkPath(baseDir)) return null;
+  const fromWorkspaceRoot =
+    cwd &&
+    !RELATIVE_PATH_PREFIX_PATTERN.test(path) &&
+    path.includes("/") &&
+    workspaceRelativeFilePath(baseDir, cwd) !== null;
+  return {
+    ...source,
+    path: resolvePathLinkTarget(source.path, fromWorkspaceRoot ? cwd : baseDir, homeDirectory),
+  };
+}
+
+export function inlineCodeFileKindMatches(
+  target: { readonly path: string; readonly line?: number | undefined },
+  kind: "file" | "directory" | "other" | null,
+): kind is "file" | "directory" {
+  if (/[\\/]$/.test(target.path)) return target.line === undefined && kind === "directory";
+  return kind === "file" || (target.line === undefined && kind === "directory");
+}
+
+export function markdownHrefForFilePath(path: string): string {
+  return path.replace(/[%?#<>|]/g, encodeURIComponent);
 }
 
 export function resolveMarkdownFileLinkTarget(

@@ -34,6 +34,7 @@ export function GuideTour({
   environmentId,
   reference,
   guide,
+  stale,
   banner,
   active,
   getShortcutContext,
@@ -45,6 +46,7 @@ export function GuideTour({
   environmentId: EnvironmentId;
   reference: PullRequestRef;
   guide: PullRequestReviewGuide;
+  stale: boolean;
   banner: ReactNode;
   active: boolean;
   getShortcutContext: () => ShortcutMatchContext;
@@ -69,6 +71,7 @@ export function GuideTour({
     environmentId,
     reference,
     headSha: guide.headSha,
+    enabled: !stale,
     wantedPaths,
   });
   const getDiffFileContents = useAtomCommand(pullRequestEnvironment.diffFileContents);

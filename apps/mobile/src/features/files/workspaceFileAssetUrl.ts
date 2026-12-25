@@ -1,14 +1,10 @@
 import type { AssetResource } from "@t3tools/contracts/assets";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { isHostPath } from "@t3tools/shared/path";
 import { useMemo } from "react";
 
 import { useImageAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
-import {
-  isAbsolutePath,
-  isAudioPreviewFile,
-  isVideoPreviewFile,
-  resolveWorkspaceFilePath,
-} from "./filePath";
+import { isAudioPreviewFile, isVideoPreviewFile, resolveWorkspaceFilePath } from "./filePath";
 
 export function useWorkspaceFileAssetUrlState(props: {
   readonly cwd: string | null;
@@ -31,7 +27,7 @@ export function useWorkspaceFileAssetUrlState(props: {
         _tag:
           isVideoPreviewFile(absolutePath) ||
           isAudioPreviewFile(absolutePath) ||
-          isAbsolutePath(relativePath)
+          isHostPath(relativePath)
             ? "media-file"
             : "workspace-file",
         threadId: props.threadId,

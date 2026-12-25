@@ -1,7 +1,11 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { readAloudText } from "@t3tools/shared/read-aloud";
+import { RegistryContext } from "@effect/atom-react";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { projectEnvironment } from "../state/projects";
 import { type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
@@ -115,10 +119,13 @@ vi.mock(import("../state/server"), async (original) => {
   };
 });
 vi.mock(import("../state/session"), async (original) => {
-  const { AuthStandardClientScopes } = await import("@t3tools/contracts/auth");
+  const { AuthFilesystemReadScope, AuthStandardClientScopes } =
+    await import("@t3tools/contracts/auth");
   const granted = new Set<string>(AuthStandardClientScopes);
   const hasScope = (environmentId: unknown, scope: string) =>
-    environmentId !== null && granted.has(scope);
+    environmentId !== null &&
+    granted.has(scope) &&
+    !(environmentId === deniedEnvironmentId && scope === AuthFilesystemReadScope);
   return {
     ...(await original()),
     useEnvironmentScope: hasScope as never,
@@ -195,7 +202,7 @@ vi.mock(import("../hooks/useTheme"), async (original) => {
   };
 });
 
-const settingsOverrides = vi.hoisted(() => ({ mathRenderingEnabled: false }));
+const settingsOverrides = vi.hoisted(() => ({}) as { mathRenderingEnabled?: boolean });
 vi.mock(import("../hooks/useSettings"), async (original) => {
   const actual = await original();
   type Settings = ReturnType<typeof actual.getClientSettings>;
@@ -581,7 +588,7 @@ function setup() {
   appearance.value = "light";
   parsedSources.length = 0;
   resolvedFaviconUrls.clear();
-  settingsOverrides.mathRenderingEnabled = false;
+  delete settingsOverrides.mathRenderingEnabled;
   nativeFileDrag.enabled = false;
   renderDiagram.mockReset();
   threadWorktrees.clear();
@@ -1136,14 +1143,23 @@ describe("ChatMarkdown inline code selection", () => {
     // Desktop on macOS and Windows makes local file chips draggable for native file drags.
     nativeFileDrag.enabled = true;
     filesystemMetadata.mockResolvedValue(AsyncResult.success({ entries: [{ kind: "file" }] }));
-    await using screen = await renderText(
-      "The template (`config/app.yaml.example`) and two docs still say 5 fps.",
-      {
-        threadRef: {
-          environmentId: EnvironmentId.make("workspace"),
-          threadId: ThreadId.make("thread"),
-        },
-      },
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const confirmed = Atom.make<"file" | null>("file");
+    using _query = vi
+      .spyOn(projectEnvironment, "confirmedFileKind")
+      .mockImplementation(() => confirmed);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ChatMarkdown
+          cwd="/tmp/project"
+          text="The template (`config/app.yaml.example`) and two docs still say 5 fps."
+          threadRef={{
+            environmentId: EnvironmentId.make("workspace"),
+            threadId: ThreadId.make("thread"),
+          }}
+        />
+      </RegistryContext.Provider>,
     );
     await vi.waitFor(() =>
       expect(
@@ -1786,6 +1802,55 @@ describe("ChatMarkdown copy", () => {
   });
 });
 
+it("verifies settled scratch paths and preserves each written label", async () => {
+  setup();
+  const cwd = "/scratch";
+  const environmentId = EnvironmentId.make("scratch");
+  const spans =
+    "`AGENTS.md`, `GEMINI.md`, <code>config/AGENTS.md</code>, <code data-inline-code>config/AGENTS.md</code>, ``config/AGENTS.md``, `config/GEMINI.md`, `config/rules/`";
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const entry = Atom.make<"file" | null>(null);
+  const absent = Atom.make(null);
+  using query = vi
+    .spyOn(projectEnvironment, "confirmedFileKind")
+    .mockImplementation((target) =>
+      target.environmentId === environmentId && target.input.path === "/scratch/config/AGENTS.md"
+        ? entry
+        : absent,
+    );
+  const message = (id: EnvironmentId, streaming: boolean, text = spans) => (
+    <RegistryContext.Provider value={registry}>
+      <ChatMarkdown cwd={cwd} text={text} environmentId={id} isStreaming={streaming} />
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(message(environmentId, true));
+  const links = () => [
+    ...screen.container.querySelectorAll<HTMLElement>(
+      ".chat-markdown-file-link, a[data-markdown-copy]",
+    ),
+  ];
+  expect(screen.container.querySelectorAll("code")).toHaveLength(7);
+  expect(links()).toHaveLength(0);
+  expect(query).not.toHaveBeenCalled();
+  await screen.rerender(message(EnvironmentId.make(deniedEnvironmentId), false));
+  expect(query).not.toHaveBeenCalled();
+  await screen.rerender(message(environmentId, false));
+  expect(new Set(query.mock.calls.map(([target]) => target.input.path))).toEqual(
+    new Set(["/scratch/config/AGENTS.md", "/scratch/config/GEMINI.md"]),
+  );
+  expect(links()).toHaveLength(0);
+  const text = spans + " [Instructions](config/AGENTS.md)";
+  await screen.rerender(message(environmentId, false, text));
+  expect(links().map((chip) => chip.textContent)).toEqual(["Instructions"]);
+  await act(() => registry.set(entry, "file"));
+  expect(links().map((chip) => chip.textContent)).toEqual(["config/AGENTS.md", "Instructions"]);
+  await expect.element(links()[0]!).toHaveAttribute("data-markdown-copy", "`config/AGENTS.md`");
+  expect(screen.container.querySelectorAll("code")).toHaveLength(6);
+  await screen.rerender(message(EnvironmentId.make("other-scratch"), false, text));
+  expect(links().map((chip) => chip.textContent)).toEqual(["Instructions"]);
+});
+
 describe("ChatMarkdown editor deep links", () => {
   const hrefs = (container: HTMLElement) =>
     [...container.querySelectorAll("a")].map((link) => link.getAttribute("href"));
@@ -1853,10 +1918,21 @@ describe("ChatMarkdown inline code paths of another OS", () => {
     { host: "host-older", chips: [windowsPath, posixPath] },
   ])("links on $host: $chips", async ({ host, chips }) => {
     setup();
-    await using screen = await renderText(`See \`${windowsPath}\` and \`${posixPath}\`.`, {
-      cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
-      environmentId: EnvironmentId.make(host),
-    });
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const confirmed = Atom.make<"file" | null>("file");
+    using _query = vi
+      .spyOn(projectEnvironment, "confirmedFileKind")
+      .mockImplementation(() => confirmed);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ChatMarkdown
+          cwd={host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project"}
+          environmentId={EnvironmentId.make(host)}
+          text={`See \`${windowsPath}\` and \`${posixPath}\`.`}
+        />
+      </RegistryContext.Provider>,
+    );
     const { container } = screen;
     await vi.waitFor(() =>
       expect(
@@ -1899,16 +1975,27 @@ describe("ChatMarkdown inline code paths of another OS", () => {
   });
 
   it.each([
-    // Unlinked `C:\…` code does not make a chip with the same name show its folder.
-    { host: "host-linux", labels: ["app.ts"] },
-    { host: "host-windows", labels: ["app.ts · ci/src", "app.ts · project/src"] },
-    { host: "host-older", labels: ["app.ts · ci/src", "app.ts · project/src"] },
+    // Verified inline code keeps its written label and does not disambiguate explicit file links.
+    { host: "host-linux", labels: ["src/app.ts", "app.ts"] },
+    { host: "host-windows", labels: [String.raw`C:\ci\src\app.ts`, "src/app.ts", "app.ts"] },
+    { host: "host-older", labels: [String.raw`C:\ci\src\app.ts`, "src/app.ts", "app.ts"] },
   ])("names chips on $host: $labels", async ({ host, labels }) => {
     setup();
-    await using screen = await renderText("See `C:\\ci\\src\\app.ts` and `src/app.ts`.", {
-      cwd: host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project",
-      environmentId: EnvironmentId.make(host),
-    });
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const confirmed = Atom.make<"file" | null>("file");
+    using _query = vi
+      .spyOn(projectEnvironment, "confirmedFileKind")
+      .mockImplementation(() => confirmed);
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ChatMarkdown
+          cwd={host === "host-windows" ? "C:/Users/alice/project" : "/home/alice/project"}
+          environmentId={EnvironmentId.make(host)}
+          text="See `C:\ci\src\app.ts`, `src/app.ts`, and [app.ts](other/app.ts)."
+        />
+      </RegistryContext.Provider>,
+    );
     await vi.waitFor(() =>
       expect(
         [...screen.container.querySelectorAll(".chat-markdown-file-link")].map(
@@ -2006,6 +2093,21 @@ it("reads a list item's word from its text, not from a formula's TeX beside it",
   expect(last && readAloudSourceAt("reply", markdown, last, (last as Text).data.indexOf("x"))).toBe(
     markdown.lastIndexOf("x"),
   );
+});
+
+describe("ChatMarkdown math rendering", () => {
+  it("renders LaTeX math by default and leaves raw TeX when disabled", async () => {
+    setup();
+    {
+      await using rendered = await renderText("Inline $x^2$ formula.");
+      expect(rendered.container.querySelector('[data-markdown-math="inline"]')).not.toBeNull();
+    }
+
+    settingsOverrides.mathRenderingEnabled = false;
+    await using disabled = await renderText("Inline $x^2$ formula.");
+    expect(disabled.container.querySelector('[data-markdown-math="inline"]')).toBeNull();
+    expect(disabled.container.textContent).toContain("$x^2$");
+  });
 });
 
 describe("ChatMarkdown copy of a triple-clicked paragraph", () => {

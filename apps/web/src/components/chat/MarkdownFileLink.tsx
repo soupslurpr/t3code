@@ -384,7 +384,9 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
   };
 
   const tooltipContent = (
-    <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
+    <span className="pointer-events-auto select-text">
+      <WorkspaceEntryTooltip path={iconPath} label={targetPath} environmentId={environmentId} />
+    </span>
   );
   const sharedTooltip = useSharedTooltip({
     render: () => tooltipContent,

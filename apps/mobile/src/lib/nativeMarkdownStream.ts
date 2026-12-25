@@ -14,6 +14,7 @@ import {
 
 export interface NativeMarkdownOptions {
   readonly fileLink: RegExp | undefined;
+  readonly inferInlineFiles?: boolean | undefined;
   readonly math: boolean;
   readonly fileEmbedLabel?: ((href: string, standalone: boolean) => string | null) | undefined;
 }
@@ -31,17 +32,23 @@ const NO_FILE_HREFS: ReadonlySet<string> = new Set();
  */
 export function wholeNativeMarkdown(
   markdown: string,
-  { fileLink, math, fileEmbedLabel }: NativeMarkdownOptions,
+  { fileLink, inferInlineFiles = true, math, fileEmbedLabel }: NativeMarkdownOptions,
   documentChecks?: FileLinkChecks,
 ): NativeMarkdown {
   if (!fileLink || !fileEmbedLabel) {
-    const rendered = markdownForNativeRendering(markdown, fileLink, documentChecks);
+    const rendered = markdownForNativeRendering(
+      markdown,
+      fileLink,
+      documentChecks,
+      inferInlineFiles,
+    );
     return { markdown: markdownWithTextDirection(rendered, math), fileHrefs: NO_FILE_HREFS };
   }
   const content = markdownWithInlineFileLinks(
     markdownForNativeParsing(markdown),
     fileLink,
     documentChecks,
+    inferInlineFiles,
   );
   const files = markdownWithFileEmbeds(content, fileEmbedLabel);
   return {
@@ -150,6 +157,7 @@ export function nativeMarkdown(markdown: string, options: NativeMarkdownOptions)
   let preparer = preparers.find(
     (known) =>
       known.options.fileLink === options.fileLink &&
+      (known.options.inferInlineFiles ?? true) === (options.inferInlineFiles ?? true) &&
       known.options.math === options.math &&
       known.options.fileEmbedLabel === options.fileEmbedLabel,
   );

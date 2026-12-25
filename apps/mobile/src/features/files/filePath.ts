@@ -1,5 +1,6 @@
 import type { FilesystemEntryMetadata } from "@t3tools/contracts/filesystem";
 import { filePreviewDelimiter } from "@t3tools/shared/delimitedPreview";
+import { isAbsolutePath, isHostPath, isWindowsAbsolutePath } from "@t3tools/shared/path";
 import {
   joinPath,
   resolveMarkdownLinkPath,
@@ -10,15 +11,8 @@ import {
   isWorkspaceVideoPreviewPath,
 } from "@t3tools/shared/filePreview";
 
-function isWindowsAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
-}
-
-export function isAbsolutePath(value: string): boolean {
-  return value.startsWith("/") || isWindowsAbsolutePath(value);
-}
-
 export function fileRoutePathSegments(path: string): string[] {
+  if (path === "/" || path === "~/" || /^[a-z]:\/$/i.test(path)) return path.split("/");
   const segments = path.split("/").filter((segment) => segment.length > 0);
   return path.startsWith("/") ? ["", ...segments] : segments;
 }
@@ -33,7 +27,7 @@ export function basename(path: string): string {
 }
 
 export function resolveWorkspaceFilePath(cwd: string, relativePath: string): string {
-  if (isAbsolutePath(relativePath)) {
+  if (isHostPath(relativePath)) {
     return relativePath;
   }
 
@@ -65,11 +59,13 @@ export function resolveFileLinkPath(
   homeDirectory?: string,
 ): string | null {
   if (targetPath.startsWith("~/") || targetPath.startsWith("~\\")) {
-    if (!workspaceRoot) return null;
-    const expanded = resolvePathLinkTarget(targetPath, workspaceRoot, homeDirectory);
-    return isAbsolutePath(expanded) ? expanded : null;
+    if (workspaceRoot && homeDirectory) {
+      const expanded = resolvePathLinkTarget(targetPath, workspaceRoot, homeDirectory);
+      return isAbsolutePath(expanded) ? expanded : null;
+    }
+    return targetPath.replaceAll("\\", "/");
   }
-  if (isAbsolutePath(targetPath)) return targetPath;
+  if (isHostPath(targetPath)) return targetPath;
   const relativePath = normalizeRelativePath(targetPath);
   if (relativePath !== null || !workspaceRoot || !targetPath.split(/[\\/]/).includes("..")) {
     return relativePath;
@@ -98,7 +94,7 @@ export function resolveWorkspaceRelativeFilePath(
   const resolved = resolveFileLinkPath(workspaceRoot, targetPath);
   if (resolved === null) return null;
   targetPath = resolved;
-  if (!isAbsolutePath(targetPath)) return targetPath;
+  if (!isHostPath(targetPath)) return targetPath;
   if (!workspaceRoot) {
     return null;
   }
@@ -157,7 +153,7 @@ export function fileHeaderSubtitle(projectName: string, relativePath: string): s
     0,
     Math.max(relativePath.lastIndexOf("/"), relativePath.lastIndexOf("\\"), 0),
   );
-  return isAbsolutePath(relativePath)
+  return isHostPath(relativePath)
     ? parentDir
     : [projectName, parentDir].filter(Boolean).join(" · ");
 }

@@ -530,7 +530,11 @@ export type ViewedImageRenderer = (
 
 export type RenderReasoning = (
   text: string,
-  options?: { readonly sourceId?: MessageId; readonly copyThought?: boolean },
+  options?: {
+    readonly sourceId?: MessageId;
+    readonly copyThought?: boolean;
+    readonly isStreaming?: boolean;
+  },
 ) => ReactNode;
 
 interface ThreadWorkLogProps {
@@ -604,7 +608,10 @@ export function ThreadWorkLog(props: ThreadWorkLogProps) {
         workspaceRoot={props.workspaceRoot}
         markdown={plan.markdown}
         renderMarkdown={(text) =>
-          props.renderReasoning(text, { sourceId: MessageId.make(plan.id) })
+          props.renderReasoning(text, {
+            sourceId: MessageId.make(plan.id),
+            isStreaming: plan.streaming,
+          })
         }
       />
     );
@@ -697,7 +704,13 @@ function ThreadReasoningGroupEntry(props: {
           : gt`Loading output…`;
   return (
     <View>
-      {text ? props.renderReasoning(text, { copyThought: status === null }) : null}
+      {text
+        ? props.renderReasoning(text, {
+            copyThought: status === null,
+            isStreaming:
+              props.row.lifecycleStatus === "inProgress" && reasoning?.streaming === true,
+          })
+        : null}
       {status ? (
         <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
           {status}
@@ -1737,7 +1750,12 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           >
             {reasoningText !== null ? (
               <>
-                {reasoningText ? props.renderReasoning(reasoningText) : null}
+                {reasoningText
+                  ? props.renderReasoning(reasoningText, {
+                      isStreaming:
+                        row.lifecycleStatus === "inProgress" && reasoning?.streaming === true,
+                    })
+                  : null}
                 {reasoningStatus ? (
                   <Text className="mt-1 font-mono text-2xs leading-normal text-foreground-muted">
                     {reasoningStatus}

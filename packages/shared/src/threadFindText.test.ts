@@ -71,7 +71,7 @@ it("tells apart same-named files cited in a footnote's continuation paragraph", 
 it("searches displayed prose and file-chip labels without hidden paths", () => {
   expect(
     assistantSegments("[important description](/tmp/actual.ts). `/tmp/inline-example.ts:42`"),
-  ).toEqual(["important description. inline-example.ts · L42"]);
+  ).toEqual(["important description. /tmp/inline-example.ts:42"]);
   expect(assistantSegments("[important\ndescription](/tmp/actual.ts)")).toEqual([
     "important description",
   ]);
@@ -90,7 +90,7 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
     " second",
   ]);
   expect(assistantSegments("See <code>./src/index.ts:42</code>.", "/work")).toEqual([
-    "See index.ts · L42.",
+    "See ./src/index.ts:42.",
   ]);
   expect(
     assistantSegments(
@@ -108,6 +108,9 @@ it("searches displayed prose and file-chip labels without hidden paths", () => {
       "/workspace/repo",
     ),
   ).toEqual(["index.ts · repo/src index.ts · repo/lib"]);
+  expect(assistantSegments("`config/AGENTS.md` [AGENTS.md](other/AGENTS.md)", "/scratch")).toEqual([
+    "config/AGENTS.md AGENTS.md",
+  ]);
   for (const text of [
     "[page.tsx](/repo/app/(a)/page.tsx) and [page.tsx](/repo/app/(b)/page.tsx)",
     String.raw`[page.tsx](/repo/app/\(a\)/page.tsx) and [page.tsx](/repo/app/\(b\)/page.tsx)`,
@@ -175,7 +178,7 @@ it.each([
     source: "assistant",
     cwd: "/workspace/repo",
     text: "[src/notes.ts](src/notes.ts:42-64) and `test/notes.ts:42-64`",
-    expected: ["notes.ts · repo/src · L42–64 and notes.ts · repo/test · L42–64"],
+    expected: ["notes.ts · L42–64 and test/notes.ts:42-64"],
   },
   {
     source: "assistant",
@@ -240,11 +243,26 @@ it.each([
   expect(searchableMessageSegments({ role, text, streaming: false })).toEqual(expected);
 });
 
-// regression: #56165 find labels `~/` chips from the host's home, as chat shows them
-it("labels home-relative chips against the host's home folder", () => {
+// regression: #56165 find labels `~/` link chips from the host's home, as chat shows them;
+// inline code stays searchable as written, matching its literal label in chat.
+it("labels home-relative link chips against the host's home folder", () => {
   expect(
     searchableMessageSegments(
       { role: "assistant", text: "`~/docs/notes.md` `/tmp/docs/notes.md`", streaming: false },
+      "/home/acme/alice/repo",
+      [],
+      undefined,
+      undefined,
+      "/home/acme/alice",
+    ),
+  ).toEqual(["~/docs/notes.md /tmp/docs/notes.md"]);
+  expect(
+    searchableMessageSegments(
+      {
+        role: "assistant",
+        text: "[notes.md](~/docs/notes.md) [notes.md](/tmp/docs/notes.md)",
+        streaming: false,
+      },
       "/home/acme/alice/repo",
       [],
       undefined,
@@ -395,16 +413,16 @@ it("skips the hidden delimiter row of a one-column table without pipes", () => {
   ).toEqual(["Name", "Ada"]);
 });
 
-it("keeps inline and prose drive paths as written on a host that cannot open them", () => {
+it("keeps inline drive paths as written and gates bare drive chips by host support", () => {
   const message = {
     role: "assistant",
     text: "Open `C:\\work\\app.ts:42`, C:\\work\\.t3\\a.md and `src/app.ts`.",
     streaming: false,
   } as const;
   expect(searchableMessageSegments(message, "/work", [], undefined, false)).toEqual([
-    "Open C:\\work\\app.ts:42, C:\\work\\.t3\\a.md and app.ts.",
+    "Open C:\\work\\app.ts:42, C:\\work\\.t3\\a.md and src/app.ts.",
   ]);
   expect(searchableMessageSegments(message, "/work", [], undefined, true)).toEqual([
-    "Open app.ts · C:/work · L42, a.md and app.ts · work/src.",
+    "Open C:\\work\\app.ts:42, a.md and src/app.ts.",
   ]);
 });

@@ -1,7 +1,6 @@
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { FILESYSTEM_METADATA_PATH_MAX_LENGTH } from "@t3tools/contracts/filesystem";
 import {
   joinPath,
   parseFileUrlHref,
@@ -10,11 +9,13 @@ import {
 } from "@t3tools/shared/fileLinks";
 import {
   isAbsolutePath,
-  isNetworkPath,
   isWindowsAbsolutePath,
   normalizeFileMetadataPath,
 } from "@t3tools/shared/path";
 import { safeDecodeURIComponent } from "@t3tools/shared/markdownLinks";
+import { isFileMetadataPath } from "@t3tools/client-runtime/state/projects";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { useContext } from "react";
 
 import { useEnvironmentScope } from "../state/session";
@@ -43,13 +44,10 @@ export function getFileMetadataQueryAtom(
             : joinPath(cwd, hostPath.replace(/^(?:\.\/)+/, ""), "/")
           : resolvePathLinkTarget(hostPath, cwd),
   );
-  const absolute = isAbsolutePath(targetPath) || targetPath.startsWith("~/");
   return (
     // Servers stat what they are asked about, and a network path leaks the
     // Windows user's NTLM credentials to its host before any chip is clicked.
-    absolute &&
-      !isNetworkPath(targetPath) &&
-      targetPath.length <= FILESYSTEM_METADATA_PATH_MAX_LENGTH
+    isFileMetadataPath(targetPath)
       ? projectEnvironment.fileMetadata({
           environmentId,
           input: {
@@ -74,5 +72,23 @@ export function useFileMetadata(
     environmentId && canRead
       ? getFileMetadataQueryAtom(environmentId, path, cwd, threadRef, true)
       : null,
+  );
+}
+
+const NO_FILE_KIND = Atom.make(null);
+
+export function useConfirmedFileKind(environmentId: EnvironmentId | null, path: string) {
+  const thread = useContext(FileMetadataThreadContext);
+  const canRead = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
+  return useAtomValue(
+    environmentId && canRead
+      ? projectEnvironment.confirmedFileKind({
+          environmentId,
+          input: {
+            path,
+            ...(thread?.environmentId === environmentId ? { threadId: thread.threadId } : {}),
+          },
+        })
+      : NO_FILE_KIND,
   );
 }

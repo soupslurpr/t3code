@@ -1,14 +1,18 @@
 import { unified } from "unified";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { ENRICHED_INLINE_FILE_LINK_REGEX } from "./enrichedLinkPresentation";
+import { inlineCodeFileLinkRegexFor } from "@t3tools/shared/markdownLinks";
 import {
   markdownForNativeParsing,
-  markdownForNativeRendering,
   markdownWithInlineFileLinks,
+  prepareNativeMarkdown,
 } from "./markdownDocument";
 const render = (markdown: string) =>
-  markdownForNativeRendering(markdown, ENRICHED_INLINE_FILE_LINK_REGEX);
+  prepareNativeMarkdown(markdownForNativeParsing(markdown), {
+    cwd: "/repo",
+    tableBreaks: true,
+    inferInlineFiles: true,
+  }).render(() => "file");
 
 describe("bare URLs", () => {
   it.each([
@@ -73,7 +77,7 @@ it.each([
   for (let end = 1; end <= reply.length; end++) {
     const text = reply.slice(0, end).join("");
     render(text);
-    markdownWithInlineFileLinks(markdownForNativeParsing(text), ENRICHED_INLINE_FILE_LINK_REGEX);
+    markdownWithInlineFileLinks(markdownForNativeParsing(text), inlineCodeFileLinkRegexFor(false));
   }
   const parsed = parse.mock.calls.reduce((sum, [file]) => sum + String(file).length, 0);
   expect(parsed, "characters reparsed while streaming").toBeLessThan(

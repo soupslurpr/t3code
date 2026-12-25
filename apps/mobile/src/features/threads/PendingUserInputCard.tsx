@@ -119,6 +119,9 @@ function QuestionText(props: {
   };
   return (
     <SelectableMarkdownText
+      environmentId={props.environmentId}
+      cwd={props.workspaceRoot ?? undefined}
+      threadId={props.threadId}
       markdown={markdown}
       textStyle={styles.nativeTextStyle}
       writingDirection={markdownProseDirection(markdown)}

@@ -98,6 +98,7 @@ export function attachTimelineViewport(
   onFrameResize?: (frame: HTMLIFrameElement) => void,
 ): TimelineViewport & {
   readonly dispose: () => void;
+  readonly reportScrollAwayFromEnd: (previousOffset?: number) => void;
 } {
   // A thread pop-out's timeline is in another window, with its own selection, focus and events.
   const doc = scrollNode.ownerDocument;
@@ -197,9 +198,26 @@ export function attachTimelineViewport(
     top: scrollNode.scrollTop,
     height: scrollNode.scrollHeight,
   });
+  // Without a list navigation signal, only input inside a frame accounts for a raw upward scroll.
   const frameHasInput = () =>
     scrollNode.querySelector("iframe:hover") !== null ||
     (doc.activeElement?.localName === "iframe" && scrollNode.contains(doc.activeElement));
+  const reportScrollAwayFromEnd = (previousOffset?: number) => {
+    const { scrollHeight, clientHeight, scrollTop } = scrollNode;
+    // Remeasuring rows can clamp the old offset beyond the new scroll range.
+    if (previousOffset !== undefined && previousOffset > scrollHeight - clientHeight + 1) return;
+    if (
+      programmaticHolds === 0 &&
+      // LegendList updates its scroll state on the next animation frame.
+      resolveTimelineIsAtEnd({
+        contentLength: scrollHeight,
+        scroll: scrollTop,
+        scrollLength: clientHeight,
+      }) === false
+    ) {
+      emit({ source: "scroll" });
+    }
+  };
   const handleScroll = (event: Event) => {
     if (
       scrolledUp({
@@ -210,16 +228,10 @@ export function attachTimelineViewport(
       (middleScrollPending ||
         event.timeStamp - lastDiagonalWheel < WHEEL_SCROLL_WINDOW_MS ||
         selectingText() ||
-        frameHasInput()) &&
-      // LegendList updates its scroll state on the next animation frame.
-      resolveTimelineIsAtEnd({
-        contentLength: scrollNode.scrollHeight,
-        scroll: scrollNode.scrollTop,
-        scrollLength: scrollNode.clientHeight,
-      }) === false
+        frameHasInput())
     ) {
       cancelMiddleScroll();
-      emit({ source: "scroll" });
+      reportScrollAwayFromEnd();
     }
   };
   const frameHeights = new WeakMap<HTMLIFrameElement, number>();
@@ -251,6 +263,7 @@ export function attachTimelineViewport(
   const unregisterKeyDown = registerCommands({}, { observe: handleKeyDown, view });
   return {
     scrollNode,
+    reportScrollAwayFromEnd,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -23,6 +23,7 @@ it("collapses a long plan whose lines end in bare carriage returns", async () =>
   await using screen = await render(
     <ProposedPlanCard
       planMarkdown={plan}
+      isStreaming={false}
       environmentId={EnvironmentId.make("environment-local")}
       cwd="/workspace"
       workspaceRoot="/workspace"
@@ -39,6 +40,7 @@ it("lays out a right-to-left plan title from the right so truncation keeps its o
   await using screen = await render(
     <ProposedPlanCard
       planMarkdown={"# خطة ترحيل قاعدة البيانات إلى الإصدار الجديد\n\n- الخطوة الأولى"}
+      isStreaming={false}
       environmentId={EnvironmentId.make("environment-local")}
       cwd="/workspace"
       workspaceRoot="/workspace"

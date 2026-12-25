@@ -1,5 +1,18 @@
 import { decodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import { nativeMarkdown } from "../lib/nativeMarkdownStream";
+import {
+  prepareNativeMarkdown,
+  markdownWithFileEmbeds,
+  markdownForNativeParsing,
+  markdownWithTableBreaks,
+  markdownWithTextDirection,
+} from "../lib/markdownDocument";
+import { inlineCodeFileLinkRegexFor } from "@t3tools/shared/markdownLinks";
+import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import { projectEnvironment } from "../state/projects";
+import { useEnvironmentScope } from "../state/session";
 import { useGT } from "gt-react-native";
 import { isValidElement, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Platform, Share, StyleSheet, useWindowDimensions, View } from "react-native";
@@ -20,7 +33,6 @@ import type { SelectableMarkdownTextProps } from "./SelectableMarkdownText.types
 
 import { useAppearancePreferences } from "../features/settings/appearance/AppearancePreferencesProvider";
 import { Menu } from "../components/ui/Menu";
-import { inlineCodeFileLinkRegexFor } from "@t3tools/shared/markdownLinks";
 import { useEnrichedLinkVariants } from "./useEnrichedLinkVariants";
 import { useRetryingImageSource } from "./useRetryingImageSource";
 import * as Dialog from "../components/ui/Dialog";
@@ -35,6 +47,8 @@ import {
   enrichedModelReference,
   enrichedLinkVariantPattern,
 } from "../lib/enrichedLinkPresentation";
+
+const NO_VERIFIED_MARKDOWN = Atom.make(null);
 
 function enrichedStyle(
   style: SelectableMarkdownTextProps["textStyle"],
@@ -263,16 +277,80 @@ export function MobileEnrichedMarkdownText(props: SelectableMarkdownTextProps) {
     }),
     [gt],
   );
-  const { windowsDrivePaths, localFileLinks = true } = props;
-  const { markdown, fileHrefs } = useMemo(
+  const {
+    environmentId,
+    threadId,
+    cwd,
+    baseDir,
+    isStreaming,
+    windowsDrivePaths,
+    localFileLinks = true,
+  } = props;
+  const effectiveFileEmbedLabel = localFileLinks ? fileEmbedLabel : undefined;
+  const useStreamedPass = Boolean(isStreaming) || !localFileLinks;
+  const inferenceEnvironment =
+    !useStreamedPass && props.markdown.includes("`") ? (environmentId ?? null) : null;
+  const verify = useEnvironmentScope(inferenceEnvironment, AuthFilesystemReadScope);
+  const hasEmbeds = !!effectiveFileEmbedLabel;
+  const document = useMemo(
     () =>
-      nativeMarkdown(props.markdown, {
-        fileLink: localFileLinks ? inlineCodeFileLinkRegexFor(windowsDrivePaths) : undefined,
-        math: mathEnabled,
-        fileEmbedLabel,
-      }),
-    [props.markdown, fileEmbedLabel, mathEnabled, windowsDrivePaths, localFileLinks],
+      useStreamedPass
+        ? null
+        : prepareNativeMarkdown(markdownForNativeParsing(props.markdown), {
+            tableBreaks: !hasEmbeds,
+            inferInlineFiles: verify,
+            fileLinks: true,
+            autolinks: true,
+            cwd,
+            baseDir,
+            windowsDrivePaths,
+          }),
+    [useStreamedPass, props.markdown, hasEmbeds, verify, cwd, baseDir, windowsDrivePaths],
   );
+  const verifiedDocument = useMemo(() => {
+    if (!document?.hasInlineFiles || !environmentId) return NO_VERIFIED_MARKDOWN;
+    return Atom.make((get) =>
+      document.render((path) =>
+        get(
+          projectEnvironment.confirmedFileKind({
+            environmentId,
+            input: { path, ...(threadId ? { threadId } : {}) },
+          }),
+        ),
+      ),
+    ).pipe(Atom.setIdleTTL(0));
+  }, [document, environmentId, threadId]);
+  const verified = useAtomValue(verifiedDocument);
+  const { markdown, fileHrefs } = useMemo(() => {
+    if (useStreamedPass || !document) {
+      return nativeMarkdown(props.markdown, {
+        fileLink: localFileLinks ? inlineCodeFileLinkRegexFor(windowsDrivePaths) : undefined,
+        inferInlineFiles: false,
+        math: mathEnabled,
+        fileEmbedLabel: effectiveFileEmbedLabel,
+      });
+    }
+    const content = verified ?? document.render();
+    if (!effectiveFileEmbedLabel)
+      return {
+        markdown: markdownWithTextDirection(content, mathEnabled),
+        fileHrefs: new Set<string>(),
+      };
+    const files = markdownWithFileEmbeds(content, effectiveFileEmbedLabel);
+    return {
+      ...files,
+      markdown: markdownWithTextDirection(markdownWithTableBreaks(files.markdown), mathEnabled),
+    };
+  }, [
+    useStreamedPass,
+    document,
+    props.markdown,
+    localFileLinks,
+    windowsDrivePaths,
+    mathEnabled,
+    effectiveFileEmbedLabel,
+    verified,
+  ]);
   const [parsedLinkUrls, setParsedLinkUrls] = useState<ReadonlyArray<string>>([]);
   const onLinksChange = (links: MarkdownLinkOccurrence[]) => {
     const urls = [...new Set(links.map((link) => link.url))];
