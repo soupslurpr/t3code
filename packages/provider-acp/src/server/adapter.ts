@@ -794,9 +794,14 @@ export interface AcpAdapterFlavor {
    * one ends between turns. `unread` is set once it ended without the model seeing it; T3 then
    * prompts the agent.
    */
-  readonly backgroundCommandUpdate?: (
-    toolCall: AcpToolCallState,
-  ) => { readonly taskId: string; readonly unread?: AcpUnreadBackgroundCommand } | undefined;
+  readonly backgroundCommandUpdate?: (toolCall: AcpToolCallState) =>
+    | {
+        readonly taskId: string;
+        readonly unread?: AcpUnreadBackgroundCommand;
+        /** True once the agent itself read the job's terminal state, suppressing replayed wakes. */
+        readonly acknowledged?: boolean;
+      }
+    | undefined;
   /** True when the agent dropped the prompt from its history, so the next one repeats T3's notes. */
   readonly promptDiscarded?: (response: EffectAcpSchema.PromptResponse) => boolean;
   /** Cancelling a prompt also ends background work, so a steer must never cancel and re-prompt. */
@@ -7962,9 +7967,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             if (command === undefined) continue;
             observed = true;
             if (stopped) continue;
-            if (command.unread === undefined) unreadCommands.delete(command.taskId);
-            else if (!deliveredCommandIds.has(command.taskId))
+            if (command.acknowledged === true) {
+              unreadCommands.delete(command.taskId);
+              deliveredCommandIds.add(command.taskId);
+            } else if (command.unread === undefined) {
+              unreadCommands.delete(command.taskId);
+            } else if (!deliveredCommandIds.has(command.taskId)) {
               unreadCommands.set(command.taskId, command.unread);
+            }
             // The turn ends without it, and an earlier turn's command stays on its own card.
             if (
               openTurn !== null &&

@@ -80,7 +80,8 @@ export const glimmerBackgroundCommands = {
   backgroundCommandUpdate: (toolCall) => {
     const job = readJob(toolCall);
     if (job === undefined || (job.state === undefined && job.reportedToModel !== true)) return;
-    if (job.state !== "finished" || job.reportedToModel === true) return { taskId: job.jobId };
+    if (job.reportedToModel === true) return { taskId: job.jobId, acknowledged: true };
+    if (job.state !== "finished") return { taskId: job.jobId };
     const label = job.command ?? job.jobId;
     const exit = job.exitCode == null ? "" : ` with exit code ${job.exitCode}`;
     return {

@@ -3636,6 +3636,42 @@ describe("AcpRegistryAdapter", () => {
     );
 
     it.effect(
+      "ignores replayed Glimmer job completions after the model explicitly read the job via poll",
+      () =>
+        Effect.gen(function* () {
+          const { reg, pending } = yield* openJobs([
+            {
+              emit: [
+                running("job-in-turn"),
+                finished("job-in-turn"),
+                poll("job-in-turn", { reportedToModel: true }),
+                running("job-ack"),
+              ],
+            },
+            { emit: [poll("job-ack", { reportedToModel: true })] },
+          ]);
+          // Case A: job finished and was polled within Turn 1 — replaying its older finish stays silent.
+          yield* reg.thread.turn("one", nth(1));
+          assert.lengthOf(reg.offers, 0);
+          yield* emit(reg.controller(), finished("job-in-turn"));
+          yield* reg.awaitMarker("replayed in-turn job ignored after reportedToModel");
+          assert.lengthOf(reg.offers, 0);
+
+          // Case B: job finished between turns, then Turn 2 polled it (reportedToModel: true) without
+          // invoking dispatchIfCurrent — replaying the older finish frame must not offer a second wake.
+          yield* emit(reg.controller(), finished("job-ack"));
+          yield* Queue.take(reg.offered);
+          assert.lengthOf(reg.offers, 1);
+          yield* reg.thread.turn("check status", nth(2));
+          assert.isFalse(yield* pending);
+          yield* emit(reg.controller(), finished("job-ack"));
+          yield* reg.awaitMarker("replayed job-ack ignored after reportedToModel");
+          assert.lengthOf(reg.offers, 1);
+          assert.isFalse(yield* pending);
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
       "declines harness-sourced monitor wakes during an active Glimmer turn without calling _glimmer/steer",
       () =>
         Effect.gen(function* () {
