@@ -322,6 +322,7 @@ it.effect.each([
   const threadId = ThreadId.make(`thread:worktree-gone:${running}`);
   const layer = makeLayer({
     worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
+      withBindingLease: (_worktreePath, use) => use(true),
       markSetupPending: () => Effect.void,
       pendingSetup: () => Effect.undefined,
       setupDone: () => Effect.void,

@@ -17,6 +17,7 @@ import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -78,12 +79,12 @@ describe("busyThreadsInCheckout", () => {
     expect(busy.map(({ title }) => title)).toEqual(["local running"]);
   });
 
-  it("finds running threads that share a worktree", () => {
+  it("finds running threads that share a worktree across path spellings", () => {
     const busy = busyThreadsInCheckout({
       checkoutPaths: ["/worktrees/a"],
       projectIds: new Set(),
       threads: [
-        thread("same worktree", { worktreePath: "/worktrees/a", activityRunStatus: "waiting" }),
+        thread("same worktree", { worktreePath: "/worktrees/a/", activityRunStatus: "waiting" }),
         thread("other worktree", { worktreePath: "/worktrees/b" }),
         thread("local running"),
       ],
@@ -103,6 +104,10 @@ describe("assertCheckoutIdle", () => {
       readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
     }>;
     readonly taskFolder?: { readonly root: string; readonly projectPath: string };
+    readonly liveThreadWorkspaces?: ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly cwd: string;
+    }>;
   }) => {
     const databaseLayer = Layer.fresh(SqlitePersistence.layerMemory);
     const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -122,7 +127,9 @@ describe("assertCheckoutIdle", () => {
           ? null
           : cwd.startsWith("/repo/child")
             ? "/repo/child"
-            : input.repositoryRoot;
+            : cwd.startsWith("/other")
+              ? "/other"
+              : input.repositoryRoot;
     const layerVcsRegistry = Layer.effect(
       VcsDriverRegistry.VcsDriverRegistry,
       Effect.gen(function* () {
@@ -363,7 +370,20 @@ describe("assertCheckoutIdle", () => {
       layerThreadManagement,
       layerTaskFolders,
     );
-    return seed.pipe(Layer.provideMerge(services));
+    // The replay runtime opens no provider sessions, so a case names the live ones it needs.
+    const layerProviderSessions = Layer.effect(
+      ProviderSessionManager.ProviderSessionManagerV2,
+      Effect.map(ProviderSessionManager.ProviderSessionManagerV2, (real) =>
+        ProviderSessionManager.ProviderSessionManagerV2.of({
+          ...real,
+          liveThreadWorkspaces:
+            input.liveThreadWorkspaces === undefined
+              ? real.liveThreadWorkspaces
+              : Effect.succeed(input.liveThreadWorkspaces),
+        }),
+      ),
+    );
+    return layerProviderSessions.pipe(Layer.provideMerge(seed.pipe(Layer.provideMerge(services))));
   };
 
   it.effect("refuses a switch from a subdirectory of a busy checkout", () =>
@@ -632,5 +652,109 @@ describe("assertCheckoutIdle", () => {
         }),
       ),
     ),
+  );
+
+  it.effect("refuses a switch when a worktree path differs only by a trailing slash", () =>
+    Effect.gen(function* () {
+      const error = yield* assertCheckoutIdle("test", "/worktrees/a").pipe(
+        Effect.flip,
+        Effect.provide(
+          guardLayer({
+            repositoryRoot: "/worktrees/a",
+            threads: [thread("slash worktree", { worktreePath: "/worktrees/a/" })],
+          }),
+        ),
+      );
+      expect(error.detail).toContain("'slash worktree'");
+    }),
+  );
+
+  it.effect("refuses a switch for a repository inside an active task folder", () =>
+    Effect.gen(function* () {
+      const error = yield* assertCheckoutIdle("test", "/tasks/feature/tracked-repo").pipe(
+        Effect.flip,
+        Effect.provide(
+          guardLayer({
+            repositoryRoot: "/tasks/feature/tracked-repo",
+            taskFolder: { root: "/tasks/feature", projectPath: "/tasks/feature/project" },
+            threads: [thread("task runner", { worktreePath: "/tasks/feature/project" })],
+          }),
+        ),
+      );
+      expect(error.detail).toContain("'task runner'");
+    }),
+  );
+
+  it.effect("refuses a switch while a detached thread's live session still uses the checkout", () =>
+    Effect.gen(function* () {
+      const detached = thread("detached active", { worktreePath: null, projectId: otherProjectId });
+      const idleWarm = thread("idle warm", {
+        worktreePath: null,
+        projectId: otherProjectId,
+        activityRunStatus: null,
+      });
+      const error = yield* assertCheckoutIdle("test", "/worktrees/old").pipe(
+        Effect.flip,
+        Effect.provide(
+          guardLayer({
+            repositoryRoot: "/worktrees/old",
+            threads: [detached, idleWarm],
+            liveThreadWorkspaces: [
+              { threadId: detached.id, cwd: "/worktrees/old" },
+              { threadId: idleWarm.id, cwd: "/worktrees/old" },
+            ],
+          }),
+        ),
+      );
+      expect(error.detail).toContain("'detached active'");
+      expect(error.detail).not.toContain("'idle warm'");
+    }),
+  );
+
+  it.effect("refuses a switch when a thread works through a symlink alias to the checkout", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempRoot = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkout-link-" });
+      const physicalRepo = path.join(tempRoot, "physical-repo");
+      const symlinkRepo = path.join(tempRoot, "symlink-repo");
+      const physicalSubdir = path.join(physicalRepo, "packages", "app");
+      const symlinkSubdir = path.join(tempRoot, "symlink-subdir");
+      yield* fileSystem.makeDirectory(physicalSubdir, { recursive: true });
+      yield* fileSystem.symlink(physicalRepo, symlinkRepo);
+      yield* fileSystem.symlink(physicalSubdir, symlinkSubdir);
+      const realPhysicalRepo = yield* fileSystem.realPath(physicalRepo);
+
+      const symlinkProjectId = ProjectId.make("project-symlink");
+      const symlinkSubdirProjectId = ProjectId.make("project-symlink-subdir");
+      const aliases = [physicalRepo, realPhysicalRepo, symlinkRepo, symlinkSubdir];
+      const layer = guardLayer({
+        repositoryRoot: (cwd) =>
+          aliases.some((alias) => cwd === alias || cwd.startsWith(`${alias}/`))
+            ? realPhysicalRepo
+            : cwd,
+        projects: [
+          { id: symlinkProjectId, workspaceRoot: symlinkRepo },
+          { id: symlinkSubdirProjectId, workspaceRoot: symlinkSubdir },
+        ],
+        threads: [
+          thread("symlink root active", { projectId: symlinkProjectId }),
+          thread("symlink subdir active", { projectId: symlinkSubdirProjectId }),
+        ],
+      });
+
+      const fromPhysical = yield* assertCheckoutIdle("test", physicalRepo).pipe(
+        Effect.flip,
+        Effect.provide(layer),
+      );
+      expect(fromPhysical.detail).toContain("'symlink root active'");
+      expect(fromPhysical.detail).toContain("'symlink subdir active'");
+
+      const fromSymlink = yield* assertCheckoutIdle("test", symlinkRepo).pipe(
+        Effect.flip,
+        Effect.provide(layer),
+      );
+      expect(fromSymlink.detail).toContain("'symlink root active'");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

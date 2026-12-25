@@ -52,7 +52,7 @@ import * as ServerConfig from "./config.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
-import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
+import { makeReadScratchPaths } from "./project/ManagedProjectFolders.ts";
 import * as EventSink from "./orchestration-v2/EventSink.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -81,7 +81,9 @@ import {
   WORKTREE_REMOVE_TIMEOUT_MS,
 } from "./vcs/worktreeRemoval.ts";
 import * as TaskFolders from "./workspace/TaskFolders.ts";
-import { withWorkspaceLease } from "./workspace/workspaceLease.ts";
+import { traceWorkspacePath, withWorkspaceRemovalLease } from "./workspace/workspaceLease.ts";
+import { withIdleWorkspaceTransfers } from "./workspace/workspaceTransferLease.ts";
+import * as NativeDesktopAuthorization from "./computer/DesktopExecutionAuthorizationChannel.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { isNetworkPath, isWslSharePath } from "@t3tools/shared/path";
@@ -391,6 +393,8 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const nativeDesktop = yield* NativeDesktopAuthorization.DesktopExecutionAuthorizationChannel;
+  const readScratchPaths = yield* makeReadScratchPaths;
   const orphanSizes = new Map<string, number | null>();
 
   const platform = yield* HostProcess.Platform;
@@ -1220,6 +1224,7 @@ const make = Effect.gen(function* () {
               "--ignored",
               "--exclude-standard",
               "--directory",
+              "--no-empty-directory",
             ],
             maxOutputBytes: 64 * 1024,
             appendTruncationMarker: true,
@@ -1618,18 +1623,63 @@ const make = Effect.gen(function* () {
       Effect.logWarning("storage cleanup could not record leftover git metadata", { error }),
     ),
   );
-  const removeLeftover = Effect.fn("StorageCleanup.removeLeftover")(function* (adminDir: string) {
-    // Pruning by hand frees the name, and a worktree recreated since may have taken it.
-    const gitFile = yield* fs.readFileString(path.join(adminDir, "gitdir")).pipe(
+  const removeLeftover = Effect.fn("StorageCleanup.removeLeftover")(function* (
+    adminDir: string,
+    recordedPath: string | null,
+  ) {
+    const readGitFile = fs.readFileString(path.join(adminDir, "gitdir")).pipe(
       Effect.map((gitdir) => path.resolve(adminDir, gitdir.trim())),
       Effect.option,
     );
-    if (Option.isSome(gitFile) && (yield* fs.exists(gitFile.value))) {
-      const current = yield* worktreeAdminDir(path.dirname(gitFile.value));
-      if ((yield* fs.realPath(current)) === (yield* fs.realPath(adminDir))) return false;
-    }
-    yield* fs.remove(adminDir, { recursive: true });
-    return true;
+    const initialGitFile = yield* readGitFile;
+    const candidatePaths = [
+      recordedPath,
+      Option.isSome(initialGitFile) ? path.dirname(initialGitFile.value) : null,
+    ].filter((target): target is string => target !== null);
+    const taskFolder = yield* Effect.forEach(candidatePaths, (target) =>
+      taskFolders.find(target).pipe(Effect.orElseSucceed(() => null)),
+    ).pipe(Effect.map((matches) => matches.find((match) => match !== null) ?? null));
+    const leaseTargets = [
+      ...new Set([
+        ...(taskFolder === null
+          ? []
+          : [
+              taskFolder.root,
+              taskFolder.projectPath,
+              ...taskFolder.repositories.map((repo) => repo.worktreePath),
+            ]),
+        ...candidatePaths,
+      ]),
+    ];
+    const primaryLease = taskFolder?.root ?? leaseTargets[0];
+    const leasedPaths = new Set(leaseTargets.map((target) => path.resolve(target)));
+    const removeUnderLease = Effect.gen(function* () {
+      if (!(yield* fs.exists(adminDir))) return "skipped" as const;
+      // Git writes `locked` before `gitdir` while initializing a worktree that reuses this name.
+      if (yield* fs.exists(path.join(adminDir, "locked"))) return "deferred" as const;
+      // Pruning by hand frees the name, and a worktree recreated since may have taken it.
+      const gitFile = yield* readGitFile;
+      if (Option.isSome(gitFile)) {
+        const targetDir = path.resolve(path.dirname(gitFile.value));
+        if (yield* fs.exists(gitFile.value)) {
+          const current = yield* worktreeAdminDir(targetDir);
+          if ((yield* fs.realPath(current)) === (yield* fs.realPath(adminDir)))
+            return "skipped" as const;
+        } else if (primaryLease !== undefined && !leasedPaths.has(targetDir)) {
+          return "deferred" as const;
+        }
+      }
+      yield* fs.remove(adminDir, { recursive: true });
+      return "removed" as const;
+    });
+    if (primaryLease === undefined) return yield* removeUnderLease;
+    return yield* withWorkspaceRemovalLease(
+      fs,
+      path,
+      primaryLease,
+      removeUnderLease,
+      leaseTargets.filter((target) => target !== primaryLease),
+    );
   });
   const retryLeftovers = Effect.fn("StorageCleanup.retryLeftovers")(function* (
     entries: StorageCleanupReportEntry[],
@@ -1639,19 +1689,21 @@ const make = Effect.gen(function* () {
     for (const leftover of leftovers) {
       const { adminDir, entry } = leftover;
       if (!(yield* fs.exists(adminDir).pipe(Effect.orElseSucceed(() => true)))) continue;
-      const failure = yield* removeLeftover(adminDir).pipe(
-        Effect.map((removed) => {
-          if (removed)
-            entries.push({
-              ...entry,
-              outcome: "removed",
-              reason: "Deleted git metadata an earlier cleanup left behind",
-            });
-          return null;
-        }),
-        Effect.catch((error) => Effect.succeed(error)),
+      const outcome = yield* removeLeftover(adminDir, entry.path).pipe(
+        Effect.map((status) => ({ ok: true as const, status })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
       );
-      if (failure === null) continue;
+      if (outcome.ok) {
+        if (outcome.status === "removed")
+          entries.push({
+            ...entry,
+            outcome: "removed",
+            reason: "Deleted git metadata an earlier cleanup left behind",
+          });
+        else if (outcome.status === "deferred") remaining.push(leftover);
+        continue;
+      }
+      const failure = outcome.error;
       remaining.push(leftover);
       entries.push({
         ...entry,
@@ -1700,9 +1752,8 @@ const make = Effect.gen(function* () {
       );
       if (root !== null && !isFilesystemRoot(root, path)) roots.push(root);
     }
-    const scratchRoot = yield* fs
-      .realPath(scratchFolderRoot(config.baseDir, path))
-      .pipe(Effect.orElseSucceed(() => null));
+    const scratchPaths = yield* readScratchPaths();
+    const scratchRoot = scratchPaths.realRoot;
     // Nothing can bring a scratch folder's files back, so these hold whatever the retention says.
     let cachedScheduledThreadIds: ReadonlySet<string> | undefined;
     const readScheduledThreadIds = Effect.fn("StorageCleanup.readScheduledThreadIds")(function* () {
@@ -1718,8 +1769,16 @@ const make = Effect.gen(function* () {
       rules: WorktreeCleanupRules,
       fresh = true,
     ) {
+      const stat = yield* fs.lstat(folder);
+      if (stat.type === "SymbolicLink") return "folder is a symbolic link";
+      if (stat.type !== "Directory") return "not a directory";
       const realParent = yield* fs.realPath(path.dirname(folder));
-      if ((yield* fs.realPath(folder)) !== path.join(realParent, path.basename(folder)))
+      const realFolder = yield* fs.realPath(folder);
+      if (
+        realFolder !== path.join(realParent, path.basename(folder)) ||
+        scratchRoot === null ||
+        pathKey(realParent) !== pathKey(scratchRoot)
+      )
         return "folder is a symbolic link";
       // Every file here is untracked, and only "tracked-changes" lets cleanup delete those.
       if (rules.worktreeKeepWhen !== "tracked-changes") {
@@ -1859,13 +1918,13 @@ const make = Effect.gen(function* () {
     const missingPaths = new Set<string>();
     const canonical = Effect.fnUntraced(function* (target: string) {
       if (isWslSharePath(target)) return pathKey(target);
-      const resolved = path.resolve(target);
-      const cached = canonicalPaths.get(resolved);
+      const cached = canonicalPaths.get(target);
       if (cached !== undefined) return cached;
-      const realPath = yield* realPathIfPresent(resolved);
-      if (realPath === null) missingPaths.add(resolved);
-      const key = pathKey(realPath ?? resolved);
-      canonicalPaths.set(resolved, key);
+      // Walk symlinks left-to-right before collapsing `..` so `symlink/..` matches OS chdir
+      // (Node's fs.realpath lexically collapses `..` before resolving symlinks).
+      const traced = yield* traceWorkspacePath(fs, path, target);
+      const key = pathKey(traced.resolved);
+      canonicalPaths.set(target, key);
       return key;
     });
     const deletedRows = yield* sql<{ payload_json: string; workspaceRoot: string }>`
@@ -1889,12 +1948,7 @@ const make = Effect.gen(function* () {
           ? Effect.succeed(false)
           : thread.branch !== null
             ? Effect.succeed(true)
-            : canonical(thread.worktreePath).pipe(
-                Effect.map(
-                  (key) =>
-                    scratchRoot !== null && pathKey(path.dirname(key)) === pathKey(scratchRoot),
-                ),
-              ),
+            : Effect.succeed(scratchPaths.ownsFolder(thread.workspaceRoot, thread.worktreePath)),
     );
     const snapshot = yield* readThreads();
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
@@ -1932,7 +1986,7 @@ const make = Effect.gen(function* () {
       defaultBranches.set(defaultBranchKey, branch);
       return branch;
     });
-    // A cwd in a deleted folder cannot be resolved, so stored spellings are compared too.
+    // A cwd in a deleted folder cannot be resolved, so stored spellings and traversed links are compared too.
     const occupiesKey = (
       worktreeKeys: ReadonlyArray<string>,
       targetKey: string,
@@ -1953,7 +2007,17 @@ const make = Effect.gen(function* () {
       worktreePaths: ReadonlyArray<string>,
       target: string,
     ) {
-      return occupiesKey(worktreePaths.map(pathKey), pathKey(target), yield* canonical(target));
+      const traced = yield* traceWorkspacePath(fs, path, target);
+      const targetKeys = new Set(
+        [target, ...traced.targets, ...traced.traversedPaths].map(pathKey),
+      );
+      for (const worktree of worktreePaths) {
+        const worktreeKey = pathKey(worktree);
+        for (const targetKey of targetKeys) {
+          if (targetKey === worktreeKey || insideKey(worktreeKey, targetKey)) return true;
+        }
+      }
+      return false;
     });
     const hasTerminal = Effect.fnUntraced(function* (worktreePaths: ReadonlyArray<string>) {
       for (const terminal of yield* terminals.listMetadata) {
@@ -2016,11 +2080,6 @@ const make = Effect.gen(function* () {
       const worktreeKey = yield* canonical(worktreePath);
       const worktreePaths = [worktreePath, worktreeKey];
       const group = groups.get(worktreeKey) ?? [];
-      // No project threads have no branch; their folders sit directly in the scratch root.
-      const scratch =
-        thread.branch === null &&
-        scratchRoot !== null &&
-        pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
       const settlementChain = deleted
@@ -2031,6 +2090,11 @@ const make = Effect.gen(function* () {
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
         : projectsById.get(thread.projectId);
+      // A No project thread's folder stays a scratch folder even after `git init` sets a branch.
+      const scratchProject = project !== undefined && scratchPaths.isRoot(project.workspaceRoot);
+      const scratch =
+        project !== undefined &&
+        scratchPaths.ownsFolder(project.workspaceRoot, thread.worktreePath!);
       const entry: StorageCleanupReportEntry = {
         kind: "worktree",
         outcome: "kept",
@@ -2052,7 +2116,7 @@ const make = Effect.gen(function* () {
         return reason;
       };
       yield* Effect.gen(function* () {
-        const taskFolder = yield* taskFolders.find(worktreePath);
+        const taskFolder = scratch || scratchProject ? null : yield* taskFolders.find(worktreePath);
         // Terminals, sessions and project folders anywhere in a task folder protect all of it.
         const guardedPath = taskFolder?.root ?? worktreePath;
         if (missingPaths.has(guardedPath)) return;
@@ -2087,10 +2151,11 @@ const make = Effect.gen(function* () {
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
+        if (scratchProject && !scratch) return keep("outside the scratch folder");
         if (!group.every((member) => storageCleanupThreadIdle(member, now, serverSettings)))
           return keep(waitForStop("thread is running or has pending work"));
         if (thread.branch === null && !scratch) return keep("thread has no branch");
-        if (group.some((member) => member.branch !== thread.branch))
+        if (!scratch && group.some((member) => member.branch !== thread.branch))
           return keep("a subagent thread's branch differs from this worktree's branch");
         if (yield* hasTerminal(guardedPaths)) return keep(waitForStop("open terminal"));
         if (members.some((member) => pendingSettleScripts.has(member.id)))
@@ -2211,7 +2276,7 @@ const make = Effect.gen(function* () {
                 const previous = group.find((member) => member.id === shell.id);
                 return (
                   previous === undefined ||
-                  shell.branch !== thread.branch ||
+                  shell.branch !== previous.branch ||
                   !Equal.equals(shell.settledAt, previous.settledAt) ||
                   (shell.settledAt !== null &&
                     !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
@@ -2295,7 +2360,9 @@ const make = Effect.gen(function* () {
             const chosen = yield* measureRebuildable(root, settings, activityAt, trigger);
             const { folders } = chosen;
             if (folders.length === 0) return null;
-            return yield* withWorkspaceLease(
+            return yield* withWorkspaceRemovalLease(
+              fs,
+              path,
               worktreePath,
               Effect.gen(function* () {
                 // The walk takes time: a turn may have started, or a file may have entered Git.
@@ -2362,30 +2429,46 @@ const make = Effect.gen(function* () {
           if (blocked !== null) return keep(blocked);
           const inspection = yield* measureWorktreeBounded(worktreePath, "plain-folder");
           if (inspection.reason !== null) return keep(inspection.reason);
-          return yield* withWorkspaceLease(
+          return yield* withWorkspaceRemovalLease(
+            fs,
+            path,
             worktreePath,
-            Effect.gen(function* () {
-              // Walked again under the lease: a repository deleted with the folder is gone for good.
-              const finalInspection = yield* measureWorktreeBounded(worktreePath, "plain-folder");
-              if (finalInspection.reason !== null) return keep(finalInspection.reason);
-              // The walk takes time, so the cheap checks run last, right before removal.
-              const blockedWhileMeasuring =
-                (yield* scratchKeepReason(worktreePath, threadIds, settings, true)) ??
-                (yield* blockedSinceCheck(true));
-              if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
-              if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
-              yield* fs.remove(worktreePath, { recursive: true });
-              entries.push({
-                ...entry,
-                outcome: "removed",
-                reason: sentence(removalReason),
-                bytes: inspection.bytes,
-              });
-              // The stored path stays so the next turn recreates the folder, empty.
-              yield* Effect.logInfo("storage cleanup removed scratch folder", {
-                threadId: thread.id,
-              });
-            }),
+            Effect.scoped(
+              Effect.gen(function* () {
+                if (!(yield* nativeDesktop.reserveWorktreeCleanup))
+                  return keep(waitForStop("desktop command is active"));
+                const idle = yield* withIdleWorkspaceTransfers(
+                  Effect.gen(function* () {
+                    // Walked again under the lease and transfer guard: a repository or transferred
+                    // file deleted with the folder is gone for good.
+                    const finalInspection = yield* measureWorktreeBounded(
+                      worktreePath,
+                      "plain-folder",
+                    );
+                    if (finalInspection.reason !== null) return keep(finalInspection.reason);
+                    // The walk takes time, so the cheap checks run last, right before removal.
+                    const blockedWhileMeasuring =
+                      (yield* scratchKeepReason(worktreePath, threadIds, settings, true)) ??
+                      (yield* blockedSinceCheck(true));
+                    if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
+                    if (yield* settingsChangedSinceCheck)
+                      return keep("settings changed since check");
+                    yield* fs.remove(worktreePath, { recursive: true });
+                    entries.push({
+                      ...entry,
+                      outcome: "removed",
+                      reason: sentence(removalReason),
+                      bytes: inspection.bytes,
+                    });
+                    // The stored path stays so the next turn recreates the folder, empty.
+                    yield* Effect.logInfo("storage cleanup removed scratch folder", {
+                      threadId: thread.id,
+                    });
+                  }),
+                );
+                if (!idle) return keep(waitForStop("desktop transfer is active"));
+              }),
+            ),
           );
         }
         // `projectHead` is the project checkout's commit the merge or unchanged rule passed; null
@@ -2402,91 +2485,136 @@ const make = Effect.gen(function* () {
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
           const freeableCheckouts = new Map<string, string>();
           const keptChanged: Array<Parameters<typeof keepAndFree>> = [];
-          yield* withWorkspaceLease(
+          const extraLeasePaths = [
             worktreePath,
-            Effect.gen(function* () {
-              const blockedSinceLease = yield* blockedSinceCheck(true);
-              if (blockedSinceLease !== null) return keep(blockedSinceLease);
-              if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
-              const checkoutBytes = new Map<string, number | null>();
-              const adminDirs = new Map<string, string>();
-              // Each checkout passes the checks a single worktree does, or it stays.
-              const result = yield* taskFolders.remove({
-                root: taskFolder.root,
-                force: false,
-                forget: deleted,
-                projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
-                inspect: (checkout, phase) =>
-                  worktreeAdminDir(checkout.worktreePath).pipe(
-                    Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
-                    Effect.ignore,
-                    Effect.andThen(
-                      inspectCheckout(
-                        checkout.worktreePath,
-                        phase,
-                        settings,
-                        settingsChangedSinceCheck,
-                        projectHead === null
-                          ? Effect.succeed(null)
-                          : unshippedReason(taskFolder, checkout, projectHead, trackedHeads),
-                        // Removed before the checkout holding them, which then sees their gitlinks gone.
-                        new Set(
-                          taskFolder.repositories
-                            .filter((nested) => inside(checkout.worktreePath, nested.worktreePath))
-                            .map((nested) =>
-                              path
-                                .relative(checkout.worktreePath, nested.worktreePath)
-                                .split(path.sep)
-                                .join("/"),
+            taskFolder.projectPath,
+            ...taskFolder.repositories.map((repo) => repo.worktreePath),
+          ];
+          const leasedPaths = new Set(extraLeasePaths.map((entryPath) => path.resolve(entryPath)));
+          leasedPaths.add(path.resolve(taskFolder.root));
+          yield* withWorkspaceRemovalLease(
+            fs,
+            path,
+            taskFolder.root,
+            Effect.scoped(
+              Effect.gen(function* () {
+                const latestTaskFolder = (yield* taskFolders.find(taskFolder.root)) ?? taskFolder;
+                if (
+                  latestTaskFolder.repositories.some(
+                    (repo) => !leasedPaths.has(path.resolve(repo.worktreePath)),
+                  )
+                )
+                  return keep(waitForStop("task folder repositories changed since check"));
+                const blockedSinceLease = yield* blockedSinceCheck(true);
+                if (blockedSinceLease !== null) return keep(blockedSinceLease);
+                if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+                if (!(yield* nativeDesktop.reserveWorktreeCleanup))
+                  return keep(waitForStop("desktop command is active"));
+                const checkoutBytes = new Map<string, number | null>();
+                const adminDirs = new Map<string, string>();
+                let result: {
+                  readonly removed: ReadonlyArray<string>;
+                  readonly kept: ReadonlyArray<{ readonly path: string; readonly reason: string }>;
+                } = { removed: [], kept: [] };
+                // Each checkout passes the checks a single worktree does, or it stays.
+                const idle = yield* withIdleWorkspaceTransfers(
+                  taskFolders
+                    .remove({
+                      root: latestTaskFolder.root,
+                      force: false,
+                      forget: deleted,
+                      projectCommands: TaskFolders.projectCommandsForLink(thread.linkOrigin),
+                      inspect: (checkout, phase) =>
+                        worktreeAdminDir(checkout.worktreePath).pipe(
+                          Effect.map((adminDir) => adminDirs.set(checkout.worktreePath, adminDir)),
+                          Effect.ignore,
+                          Effect.andThen(
+                            inspectCheckout(
+                              checkout.worktreePath,
+                              phase,
+                              settings,
+                              settingsChangedSinceCheck,
+                              projectHead === null
+                                ? Effect.succeed(null)
+                                : unshippedReason(
+                                    latestTaskFolder,
+                                    checkout,
+                                    projectHead,
+                                    trackedHeads,
+                                  ),
+                              // Removed before the checkout holding them, which then sees their gitlinks gone.
+                              new Set(
+                                latestTaskFolder.repositories
+                                  .filter((nested) =>
+                                    inside(checkout.worktreePath, nested.worktreePath),
+                                  )
+                                  .map((nested) =>
+                                    path
+                                      .relative(checkout.worktreePath, nested.worktreePath)
+                                      .split(path.sep)
+                                      .join("/"),
+                                  ),
+                              ),
+                              checkout.worktreePath === latestTaskFolder.projectPath
+                                ? mergedHead
+                                : undefined,
                             ),
+                          ),
+                          Effect.tap((inspected) =>
+                            Effect.sync(() => {
+                              checkoutBytes.set(checkout.worktreePath, inspected.bytes);
+                              if ("freeableAt" in inspected && inspected.freeableAt !== null)
+                                freeableCheckouts.set(checkout.worktreePath, inspected.freeableAt);
+                              else freeableCheckouts.delete(checkout.worktreePath);
+                            }),
+                          ),
+                          Effect.provideService(FileSystem.FileSystem, fs),
+                          Effect.provideService(Path.Path, path),
                         ),
-                        checkout.worktreePath === taskFolder.projectPath ? mergedHead : undefined,
+                    })
+                    .pipe(
+                      Effect.tap((outcome) =>
+                        Effect.sync(() => {
+                          result = outcome;
+                        }),
                       ),
                     ),
-                    Effect.tap((inspected) =>
-                      Effect.sync(() => {
-                        checkoutBytes.set(checkout.worktreePath, inspected.bytes);
-                        if ("freeableAt" in inspected && inspected.freeableAt !== null)
-                          freeableCheckouts.set(checkout.worktreePath, inspected.freeableAt);
-                        else freeableCheckouts.delete(checkout.worktreePath);
-                      }),
-                    ),
-                    Effect.provideService(FileSystem.FileSystem, fs),
-                    Effect.provideService(Path.Path, path),
-                  ),
-              });
-              for (const removedPath of result.removed)
-                entries.push({
-                  ...entry,
-                  path: removedPath,
-                  outcome: "removed",
-                  reason: sentence(removalReason),
-                  bytes: checkoutBytes.get(removedPath) ?? null,
-                });
-              for (const keptCheckout of result.kept) {
-                const checkedHead = freeableCheckouts.get(keptCheckout.path);
-                if (checkedHead !== undefined) {
-                  keptChanged.push([keptCheckout.path, keptCheckout.reason, checkedHead]);
-                  continue;
+                );
+                if (!idle) return keep(waitForStop("desktop transfer is active"));
+                for (const removedPath of result.removed)
+                  entries.push({
+                    ...entry,
+                    path: removedPath,
+                    outcome: "removed",
+                    reason: sentence(removalReason),
+                    bytes: checkoutBytes.get(removedPath) ?? null,
+                  });
+                for (const keptCheckout of result.kept) {
+                  const checkedHead = freeableCheckouts.get(keptCheckout.path);
+                  if (checkedHead !== undefined) {
+                    keptChanged.push([keptCheckout.path, keptCheckout.reason, checkedHead]);
+                    continue;
+                  }
+                  entries.push({
+                    ...entry,
+                    path: keptCheckout.path,
+                    reason: sentence(keptCheckout.reason),
+                  });
+                  const adminDir = adminDirs.get(keptCheckout.path);
+                  if (adminDir !== undefined)
+                    yield* noteLeftover(adminDir, { ...entry, path: keptCheckout.path });
                 }
-                entries.push({
-                  ...entry,
-                  path: keptCheckout.path,
-                  reason: sentence(keptCheckout.reason),
+                if (result.kept.length > 0 && deleted && settings.worktreeOnDelete)
+                  kept.push(worktreePath);
+                yield* gitManager.invalidateStatus(project.workspaceRoot);
+                yield* Effect.logInfo("storage cleanup removed task folder", {
+                  threadId: thread.id,
+                  removed: result.removed.length,
+                  kept: result.kept.length,
                 });
-                const adminDir = adminDirs.get(keptCheckout.path);
-                if (adminDir !== undefined)
-                  yield* noteLeftover(adminDir, { ...entry, path: keptCheckout.path });
-              }
-              if (result.kept.length > 0 && deleted && settings.worktreeOnDelete)
-                kept.push(worktreePath);
-              yield* gitManager.invalidateStatus(project.workspaceRoot);
-              yield* Effect.logInfo("storage cleanup removed task folder", {
-                threadId: thread.id,
-                removed: result.removed.length,
-                kept: result.kept.length,
-              });
-            }),
+              }),
+            ),
+            extraLeasePaths,
           );
           // After the lease: measuring packages takes time, and a starting turn waits on it.
           for (const checkout of keptChanged) yield* keepAndFree(...checkout);
@@ -2784,52 +2912,70 @@ const make = Effect.gen(function* () {
         const inspection = yield* measureWorktree(worktreePath, true);
         if (inspection.reason !== null) return keep(inspection.reason);
         const bytes = inspection.bytes;
-        yield* withWorkspaceLease(
+        yield* withWorkspaceRemovalLease(
+          fs,
+          path,
           worktreePath,
-          Effect.gen(function* () {
-            const pathReason = yield* worktreePathReason(worktreePath);
-            if (pathReason !== null) return keep(pathReason);
-            const blockedWhileMeasuring = yield* blockedSinceCheck(true);
-            if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
-            if (yield* branchChanged(worktreePath, thread.branch, mergedHead))
-              return keep("repository or branch changed since check");
-            if (
-              (yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" })).commitSha !==
-              head.commitSha
-            )
-              return keep("commit changed since check");
-            const gitlinks: Gitlink[] = [];
-            const finalChanges = yield* localChangesReason(
-              worktreePath,
-              settings,
-              undefined,
-              gitlinks,
-            );
-            if (finalChanges !== null) return keep(finalChanges);
-            if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
-            const submodules = yield* submoduleRemoval(worktreePath, settings, gitlinks);
-            if (submodules.reason !== null) return keep(submodules.reason);
-            if (submodules.force) {
-              const changes = yield* localChangesReason(worktreePath, settings);
-              if (changes !== null) return keep(changes);
-            }
-            const repository = yield* worktreeRepository(worktreePath);
-            const adminDir = yield* worktreeAdminDir(worktreePath);
-            yield* removeLinkedWorktree({
-              operation: "StorageCleanup.cleanupGit",
-              cwd: repository,
-              worktreePath,
-              // Git requires force for submodules; recursive checks above cannot make removal atomic.
-              force: submodules.force,
-              allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
-              execute: git.execute,
-              run: cleanupGit,
-            }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
-            entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
-            yield* gitManager.invalidateStatus(project.workspaceRoot);
-            // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
-            yield* Effect.logInfo("storage cleanup removed worktree", { threadId: thread.id });
-          }),
+          Effect.scoped(
+            Effect.gen(function* () {
+              if (!(yield* nativeDesktop.reserveWorktreeCleanup))
+                return keep(waitForStop("desktop command is active"));
+              const idle = yield* withIdleWorkspaceTransfers(
+                Effect.gen(function* () {
+                  const pathReason = yield* worktreePathReason(worktreePath);
+                  if (pathReason !== null) return keep(pathReason);
+                  const blockedWhileMeasuring = yield* blockedSinceCheck(true);
+                  if (blockedWhileMeasuring !== null) return keep(blockedWhileMeasuring);
+                  if (yield* branchChanged(worktreePath, thread.branch, mergedHead))
+                    return keep("repository or branch changed since check");
+                  if (
+                    (yield* git.resolveCommit({ cwd: worktreePath, revision: "HEAD" }))
+                      .commitSha !== head.commitSha
+                  )
+                    return keep("commit changed since check");
+                  const gitlinks: Gitlink[] = [];
+                  const finalChanges = yield* localChangesReason(
+                    worktreePath,
+                    settings,
+                    undefined,
+                    gitlinks,
+                  );
+                  if (finalChanges !== null) return keep(finalChanges);
+                  if (yield* settingsChangedSinceCheck) return keep("settings changed since check");
+                  const submodules = yield* submoduleRemoval(worktreePath, settings, gitlinks);
+                  if (submodules.reason !== null) return keep(submodules.reason);
+                  if (submodules.force) {
+                    const changes = yield* localChangesReason(worktreePath, settings);
+                    if (changes !== null) return keep(changes);
+                  }
+                  const repository = yield* worktreeRepository(worktreePath);
+                  const adminDir = yield* worktreeAdminDir(worktreePath);
+                  yield* removeLinkedWorktree({
+                    operation: "StorageCleanup.cleanupGit",
+                    cwd: repository,
+                    worktreePath,
+                    // Git requires force for submodules; recursive checks above cannot make removal atomic.
+                    force: submodules.force,
+                    allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
+                    execute: git.execute,
+                    run: cleanupGit,
+                  }).pipe(Effect.tapError(() => noteLeftover(adminDir, entry)));
+                  entries.push({
+                    ...entry,
+                    outcome: "removed",
+                    reason: sentence(removalReason),
+                    bytes,
+                  });
+                  yield* gitManager.invalidateStatus(project.workspaceRoot);
+                  // Preserve branch/path so ProviderTurnStartService can recreate the checkout on resume.
+                  yield* Effect.logInfo("storage cleanup removed worktree", {
+                    threadId: thread.id,
+                  });
+                }),
+              );
+              if (!idle) return keep(waitForStop("desktop transfer is active"));
+            }),
+          ),
         );
       }).pipe(
         Effect.catch((error) =>

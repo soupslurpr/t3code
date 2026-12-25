@@ -1,6 +1,12 @@
 import * as NodeSqlite from "node:sqlite";
 
 import type * as Electron from "electron";
+import { DesktopExecution } from "../process/DesktopExecution.ts";
+import { DesktopExecutionAuthorizationHost } from "../process/DesktopExecutionAuthorizationHost.ts";
+import * as DesktopScreenPermissions from "../computer/DesktopScreenPermissions.ts";
+import * as UserDesktopIdentity from "../computer/UserDesktopIdentity.ts";
+import * as DesktopGrants from "../computer/DesktopGrants.ts";
+import * as ComputerUseCoordinator from "../computer/ComputerUseCoordinator.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -228,6 +234,40 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
             current: () => undefined,
             start: Effect.void,
           }),
+          Layer.mock(ComputerUseCoordinator.ComputerUseCoordinator)({}),
+          Layer.mock(DesktopExecution)({}),
+          Layer.mock(DesktopGrants.DesktopGrants)({
+            now: () => 0,
+            list: () => [],
+            select: () => undefined,
+            source: () => undefined,
+            generation: () => undefined,
+            connect: () => true,
+            disconnect: () => {},
+            invalidate: () => {},
+            references: () => [],
+            publicationUncertain: () => false,
+            withPermit: (effect) => effect,
+            retain: () => {},
+            releaseReference: () => {},
+            changes: Stream.empty,
+          }),
+          Layer.succeed(UserDesktopIdentity.UserDesktopIdentity, {
+            registration: {
+              desktopId: "test-desktop",
+              protocolVersion: 1,
+              platform: "linux",
+              capabilities: [],
+              defaultLabel: "Test desktop",
+            },
+          }),
+          Layer.mock(DesktopScreenPermissions.DesktopScreenPermissions)({
+            has: () => false,
+            grants: () => [],
+            authorization: () => undefined,
+            retain: () => {},
+            release: () => {},
+          }),
           Layer.mock(BrowserImport.BrowserImport, {}),
           Layer.mock(ChildProcessSpawner.ChildProcessSpawner, {}),
           Layer.mock(DesktopBackendConfiguration.DesktopBackendConfiguration, {}),
@@ -252,6 +292,9 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           Layer.succeed(DesktopClockFormat.DesktopClockFormat, { hourCycle: undefined }),
           Layer.mock(DesktopSshEnvironment.DesktopSshEnvironment, {}),
           Layer.mock(DesktopSshPasswordPrompts.DesktopSshPasswordPrompts, {}),
+          Layer.mock(DesktopExecutionAuthorizationHost)({
+            open: Effect.die("Unexpected authorization pipe in this fixture"),
+          }),
           Layer.mock(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {}),
           Layer.mock(DesktopWebLinks.DesktopWebLinks, {}),
           Layer.mock(DesktopWslEnvironment.DesktopWslEnvironment, {}),

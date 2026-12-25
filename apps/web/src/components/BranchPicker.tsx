@@ -110,6 +110,7 @@ export function BranchPicker({
       <ComboboxPopup {...popupProps}>
         <ComboboxSearchInput
           dir="ltr"
+          aria-label={gt`Search refs`}
           pending={isLoadingRefs || isFetchingNextPage}
           placeholder={gt`Search refs...`}
           value={query}

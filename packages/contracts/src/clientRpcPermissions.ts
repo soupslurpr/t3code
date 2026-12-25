@@ -3,6 +3,7 @@ import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./gi
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -26,6 +27,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.mcpGatewaySignInComplete]: AuthProvidersManageScope,
   [WS_METHODS.mcpGatewaySignOut]: AuthProvidersManageScope,
   [WS_METHODS.providerMcpSignInComplete]: AuthProvidersManageScope,
+  [WS_METHODS.previewAutomationConnect]: AuthPreviewOperateScope,
+  [WS_METHODS.previewAutomationRespond]: AuthPreviewOperateScope,
+  [WS_METHODS.previewAutomationFocusHost]: AuthPreviewOperateScope,
+  [WS_METHODS.userDesktopHumanInvoke]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
@@ -77,6 +82,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.gitRunStackedAction]: AuthSourceControlWriteScope,
   [WS_METHODS.gitPreparePullRequestThread]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsCreateWorktree]: AuthSourceControlWriteScope,
+  [WS_METHODS.threadWorktreeRemove]: AuthSourceControlWriteScope,
+  [WS_METHODS.threadWorktreeDetach]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsRemoveWorktree]: AuthSourceControlWriteScope,
   [WS_METHODS.workspaceAddTaskFolderRepository]: AuthSourceControlWriteScope,
   // The server runs an approved layout command: approving one is running code there, as a terminal does.
@@ -87,6 +94,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
 
   // Starts an agent session on this environment that can read its logs and database.
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentDesktopHumanInvoke]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadMonitorsInspectWatch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadMonitorsUpdateWatch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.threadMonitorsCancel]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,
@@ -129,6 +140,43 @@ export function clientRpcRequiredScopes(
   method: string,
   input: unknown,
 ): readonly AuthEnvironmentScope[] {
+  if (
+    method === WS_METHODS.threadMonitorsInspectWatch ||
+    method === WS_METHODS.threadMonitorsUpdateWatch
+  )
+    return [AuthOrchestrationOperateScope, AuthPreviewOperateScope];
+  if (
+    method === WS_METHODS.userDesktopHumanInvoke ||
+    method === WS_METHODS.agentDesktopHumanInvoke
+  ) {
+    const op =
+      typeof input === "object" &&
+      input !== null &&
+      "request" in input &&
+      typeof input.request === "object" &&
+      input.request !== null &&
+      "operation" in input.request
+        ? input.request.operation
+        : undefined;
+    if (method === WS_METHODS.userDesktopHumanInvoke && op === "execution")
+      return [AuthOrchestrationOperateScope, AuthTerminalOperateScope];
+    if (method === WS_METHODS.userDesktopHumanInvoke && op === "screen-permission")
+      return [AuthOrchestrationOperateScope, AuthPreviewOperateScope, AuthTerminalOperateScope];
+    if (method === WS_METHODS.userDesktopHumanInvoke && op === "transfers")
+      return [AuthOrchestrationOperateScope, AuthPreviewOperateScope, AuthFilesystemReadScope];
+    if (
+      method === WS_METHODS.agentDesktopHumanInvoke &&
+      (op === "setup" ||
+        op === "manage" ||
+        op === "update" ||
+        op === "create-route" ||
+        op === "remove-route")
+    )
+      return [AuthOrchestrationOperateScope, AuthPreviewOperateScope, AuthEnvironmentMaintainScope];
+    return [AuthOrchestrationOperateScope, AuthPreviewOperateScope];
+  }
+  if (method === WS_METHODS.threadWorktreeDetach)
+    return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
   if (method === WS_METHODS.gitPreparePullRequestThread && input !== undefined) {
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)

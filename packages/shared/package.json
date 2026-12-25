@@ -217,7 +217,13 @@
     "./threadFindBlockTags": "./src/threadFindBlockTags.ts",
     "./assistantInsights": "./src/assistantInsights.ts",
     "./hostRequest": "./src/hostRequest.ts",
-    "./turnFoldReplies": "./src/turnFoldReplies.ts"
+    "./turnFoldReplies": "./src/turnFoldReplies.ts",
+    "./forkBuildIdentity": "./src/forkBuildIdentity.ts",
+    "./forkUpdates": "./src/forkUpdates.ts",
+    "./computerAutomationFailure": "./src/computerAutomationFailure.ts",
+    "./computerTemporalCapture": "./src/computerTemporalCapture.ts",
+    "./desktopJobs": "./src/desktopJobs/index.ts",
+    "./desktopTransfer": "./src/desktopTransfer/index.ts"
   },
   "dependencies": {
     "@noble/curves": "catalog:",
@@ -249,7 +255,9 @@
     "remark-rehype": "catalog:",
     "unicode-segmenter": "0.17.3",
     "unified": "catalog:",
-    "yaml": "catalog:"
+    "yaml": "catalog:",
+    "koffi": "3.3.6",
+    "node-pty": "catalog:"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
@@ -259,7 +267,6 @@
     "@types/mdast": "^4.0.4",
     "@types/node": "catalog:",
     "hast-util-to-html": "^9.0.5",
-    "koffi": "3.3.6",
     "micromark-util-types": "catalog:",
     "vite-plus": "catalog:"
   }

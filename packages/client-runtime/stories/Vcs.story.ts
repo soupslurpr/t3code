@@ -2,6 +2,7 @@ import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { describe, it } from "@effect/vitest";
 
+import { vcsRefPageInput } from "../src/state/vcsRef.ts";
 import * as Story from "../testkit/story/Story.ts";
 
 const { Client, Host, Vcs } = Story;
@@ -435,6 +436,26 @@ describe("Spec: VCS Subscriptions, Cached Refs, and Stacked Actions", () => {
           expectActionState: "empty",
         }),
         Vcs.expectRefs(box, { revision: 3, clears: 3, cacheSize: 0 }),
+      );
+    },
+  );
+
+  it.effect(
+    "refreshes only picker openings while search and later pages reuse the snapshot",
+    () => {
+      const box = Vcs.box("vcs-picker-opening-refresh");
+
+      return Story.make({ name: "vcs-picker-opening-refresh", hosts: [box] })(
+        Vcs.open(box, { refsServer: {} }),
+        Vcs.mountListRefs(box, "opening", vcsRefPageInput("/repo", "", undefined, 100)),
+        Vcs.expectListRefsRequest(box, { cwd: "/repo", refresh: true, limit: 100 }),
+        Vcs.awaitListRefsSuccess(box, "opening"),
+        Vcs.mountListRefs(box, "search", vcsRefPageInput("/repo", "release", undefined, 100)),
+        Vcs.expectListRefsRequest(box, { cwd: "/repo", query: "release", limit: 100 }),
+        Vcs.awaitListRefsSuccess(box, "search"),
+        Vcs.mountListRefs(box, "later-page", vcsRefPageInput("/repo", "", 100, 100)),
+        Vcs.expectListRefsRequest(box, { cwd: "/repo", cursor: 100, limit: 100 }),
+        Vcs.awaitListRefsSuccess(box, "later-page"),
       );
     },
   );

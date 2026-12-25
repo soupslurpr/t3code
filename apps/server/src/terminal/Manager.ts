@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- an aborted executable probe must not wait for the child to exit a stalled mount.
 import * as NodeChildProcess from "node:child_process";
 
-import { withTerminalLease } from "../workspace/workspaceLease.ts";
+import { withTerminalLease, withTurnStartReservation } from "../workspace/workspaceLease.ts";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ResourceMonitorProcessTableEntry } from "@t3tools/contracts/resourceTelemetry";
 import { ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
@@ -4239,14 +4239,21 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const openLocked = (
     input: TerminalOpenInput & LaunchEnvironmentUnset,
     supportsSnapshotSequenceState?: boolean,
-  ) =>
-    withTerminalLease(
-      path.resolve(input.worktreePath ?? input.cwd),
+  ) => {
+    const rawLeaseTarget = input.worktreePath ?? input.cwd;
+    const leaseTarget = path.resolve(rawLeaseTarget);
+    const leased = withTerminalLease(
+      leaseTarget,
       openWithWorkspaceLease(input).pipe(
         Effect.scoped,
         Effect.map((session) => snapshot(session, supportsSnapshotSequenceState)),
       ),
     );
+    const reserved = withTurnStartReservation(fileSystem, path, rawLeaseTarget, leased);
+    return input.cwd === rawLeaseTarget
+      ? reserved
+      : withTurnStartReservation(fileSystem, path, input.cwd, reserved);
+  };
 
   const open: TerminalManager["Service"]["open"] = (input, options) =>
     withThreadLock(

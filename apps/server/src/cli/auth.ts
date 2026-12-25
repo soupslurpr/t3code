@@ -2,8 +2,11 @@ import {
   AuthAccessWriteScope,
   AuthRevokePairingLinkInput,
   AuthStandardClientScopes,
+  AuthUserDesktopHostScopes,
+  pairingCredentialScopes,
 } from "@t3tools/contracts/auth";
 import { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import { UserDesktopId } from "@t3tools/contracts/userDesktop";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,11 +14,13 @@ import * as Option from "effect/Option";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Argument from "effect/cli/Argument";
+import * as CliError from "effect/cli/CliError";
 import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { attachedDesktopSubject } from "../auth/DesktopHostAuthority.ts";
 
 import {
   formatConnectDeviceList,
@@ -105,9 +110,18 @@ const tokenOnlyFlag = Flag.Boolean("token-only").pipe(
 
 const pairingCreateCommand = Command.make("create", {
   ...authLocationFlags,
-  scopes: authScopesFlag(AuthStandardClientScopes),
+  scopes: authScopesFlag([]).pipe(
+    Flag.withDescription(
+      "Repeat --scope to replace the default grants. Desktop hosts receive preview and orchestration access. Other clients receive standard client scopes.",
+    ),
+  ),
   ttl: ttlFlag,
   label: labelFlag,
+  userDesktopId: Flag.String("user-desktop-id").pipe(
+    Flag.withSchema(UserDesktopId),
+    Flag.withDescription("Authorize the paired desktop to host this exact User desktop ID."),
+    Flag.optional,
+  ),
   baseUrl: baseUrlFlag,
   json: jsonFlag,
 }).pipe(
@@ -117,9 +131,21 @@ const pairingCreateCommand = Command.make("create", {
       flags,
       (environmentAuth) =>
         Effect.gen(function* () {
+          const desktopId = Option.getOrUndefined(flags.userDesktopId);
+          const host =
+            desktopId === undefined
+              ? undefined
+              : { purpose: "user-desktop-host" as const, userDesktopId: desktopId };
+          const scopes = flags.scopes.length > 0 ? flags.scopes : pairingCredentialScopes(host);
+          if (host && !AuthUserDesktopHostScopes.every((scope) => scopes.includes(scope))) {
+            return yield* new CliError.UserError({
+              cause: "invalid_scope",
+              userMessage: `Desktop host pairing requires ${AuthUserDesktopHostScopes.join(", ")}.`,
+            });
+          }
           const issued = yield* environmentAuth.createPairingLink({
-            scopes: flags.scopes,
-            subject: "one-time-token",
+            scopes,
+            subject: host ? attachedDesktopSubject(host.userDesktopId) : "one-time-token",
             ...(Option.isSome(flags.ttl) ? { ttl: flags.ttl.value } : {}),
             ...(Option.isSome(flags.label) ? { label: flags.label.value } : {}),
           });

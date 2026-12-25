@@ -1,5 +1,6 @@
 import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts/desktopBootstrap";
 import * as NetService from "@t3tools/shared/Net";
+import { DesktopExecutionAuthorizationHost } from "../process/DesktopExecutionAuthorizationHost.ts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -183,6 +184,9 @@ function layerPool(
               discardSession: Effect.void,
             } satisfies DesktopObservability.DesktopBackendOutputLogShape),
         } satisfies DesktopObservability.DesktopBackendOutputLogFactory["Service"]),
+        Layer.mock(DesktopExecutionAuthorizationHost)({
+          open: Effect.die("Unexpected authorization pipe in this fixture"),
+        }),
         Layer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher, {
           latest: Effect.succeedNone,
           changes: Stream.empty,

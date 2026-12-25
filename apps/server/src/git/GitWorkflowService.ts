@@ -1,3 +1,4 @@
+import { makePrunableWorktreeProbe, makeWorktreeMembershipProbe } from "./linkedWorktree.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -43,6 +44,8 @@ export interface GitWorkflowCheckoutOptions {
 export class GitWorkflowService extends Context.Service<
   GitWorkflowService,
   {
+    readonly isPrunableWorktree: ReturnType<typeof makePrunableWorktreeProbe>;
+    readonly worktreeMembership: ReturnType<typeof makeWorktreeMembershipProbe>;
     readonly repositoryRoot: (cwd: string) => Effect.Effect<string | null, GitManagerServiceError>;
     readonly hasCommit: (input: {
       readonly cwd: string;
@@ -59,6 +62,7 @@ export class GitWorkflowService extends Context.Service<
       input: VcsStatusInput,
       options?: GitManager.GitLocalStatusOptions,
     ) => Effect.Effect<VcsStatusLocalResult, GitManagerServiceError>;
+    readonly hasStrictWorkingTreeChanges: (cwd: string) => Effect.Effect<boolean, GitCommandError>;
     readonly currentBranch: (cwd: string) => Effect.Effect<string | null, GitManagerServiceError>;
     readonly upstreamDivergence: (cwd: string) => Effect.Effect<
       {
@@ -340,7 +344,10 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
     (input: Input) =>
       ensureGit(operation, input.cwd).pipe(Effect.andThen(run(input)));
 
+  const isPrunableWorktree = makePrunableWorktreeProbe(git, fileSystem);
   return GitWorkflowService.of({
+    isPrunableWorktree,
+    worktreeMembership: makeWorktreeMembershipProbe(git, fileSystem),
     repositoryRoot: Effect.fn("GitWorkflowService.repositoryRoot")(function (cwd) {
       return registry.detect({ cwd }).pipe(
         Effect.map((handle) => (handle?.kind === "git" ? handle.repository.rootPath : null)),
@@ -404,6 +411,31 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         ),
       );
     }),
+    hasStrictWorkingTreeChanges: Effect.fn("GitWorkflowService.hasStrictWorkingTreeChanges")(
+      function* (cwd) {
+        const result = yield* ensureGitCommand(
+          "GitWorkflowService.hasStrictWorkingTreeChanges",
+          cwd,
+        ).pipe(
+          Effect.andThen(
+            git.execute({
+              operation: "GitWorkflowService.hasStrictWorkingTreeChanges",
+              cwd,
+              args: [
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--ignore-submodules=none",
+                "--untracked-files=all",
+              ],
+              maxOutputBytes: 4_096,
+              appendTruncationMarker: true,
+            }),
+          ),
+        );
+        return result.stdoutTruncated || result.stdout.length > 0;
+      },
+    ),
     currentBranch: Effect.fn("GitWorkflowService.currentBranch")(function* (cwd) {
       if (!(yield* detectGitRepositoryForStatus("GitWorkflowService.currentBranch", cwd))) {
         return null;
@@ -538,10 +570,16 @@ const makeWithGitManager = Effect.fn("GitWorkflowService.makeWithGitManager")(fu
         ),
       );
     }),
-    createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function (input, options) {
-      return ensureGitCommand("GitWorkflowService.createWorktree", input.cwd).pipe(
-        Effect.andThen(gitManager.createWorktree(input, options)),
-      );
+    createWorktree: Effect.fn("GitWorkflowService.createWorktree")(function* (input, options) {
+      yield* ensureGitCommand("GitWorkflowService.createWorktree", input.cwd);
+      if (options?.recoverPrunableRegistration) {
+        const registered = input.path != null && (yield* isPrunableWorktree(input.cwd, input.path));
+        return yield* gitManager.createWorktree(input, {
+          ...options,
+          recoverPrunableRegistration: registered,
+        });
+      }
+      return yield* gitManager.createWorktree(input, options);
     }),
     prepareWorktreeCheckout: gitManager.prepareWorktreeCheckout,
     updateWorktreeSubmodules: Effect.fn("GitWorkflowService.updateWorktreeSubmodules")(

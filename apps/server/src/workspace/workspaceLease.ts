@@ -4,9 +4,11 @@ import * as NodePath from "node:path";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Quiescence from "@t3tools/shared/Quiescence";
+import { isWslSharePath } from "@t3tools/shared/path";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
+import type * as PlatformError from "effect/PlatformError";
 import type * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
@@ -186,7 +188,8 @@ export const withTerminalLease = <A, E, R>(
 // Kept apart from withWorkspaceLease because that lease is non-reentrant and
 // restores call Git work that leases the project root.
 interface Reservation {
-  readonly cwd: string;
+  readonly targets: ReadonlyArray<string>;
+  readonly traversedPaths: ReadonlyArray<string>;
   readonly kind: "restore" | "turn-start";
 }
 
@@ -203,9 +206,26 @@ const contains = (path: Path.Path, parent: string, child: string) => {
   );
 };
 
-const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
-  (a.kind === "restore" || b.kind === "restore") &&
-  (contains(path, a.cwd, b.cwd) || contains(path, b.cwd, a.cwd));
+const conflicts = (path: Path.Path, a: Reservation, b: Reservation) => {
+  if (a.kind !== "restore" && b.kind !== "restore") return false;
+  if (
+    a.targets.some((left) =>
+      b.targets.some((right) => contains(path, left, right) || contains(path, right, left)),
+    )
+  )
+    return true;
+  if (
+    a.kind === "restore" &&
+    a.targets.some((root) => b.traversedPaths.some((entry) => contains(path, root, entry)))
+  )
+    return true;
+  if (
+    b.kind === "restore" &&
+    b.targets.some((root) => a.traversedPaths.some((entry) => contains(path, root, entry)))
+  )
+    return true;
+  return false;
+};
 
 const reserve = (
   path: Path.Path,
@@ -235,22 +255,87 @@ const release = (reservation: Reservation) =>
 // A worktree removed by storage cleanup is recreated inside the reserved
 // section, so resolve its nearest existing ancestor: a symlink alias above it
 // must still canonicalize the same on both sides. Walks at most the path depth.
-const canonicalize = (
+export const resolveWorkspacePath = (
   fileSystem: FileSystem.FileSystem,
   path: Path.Path,
   target: string,
-): Effect.Effect<string> =>
+): Effect.Effect<string, PlatformError.PlatformError> =>
   fileSystem.realPath(target).pipe(
     Effect.catchReason("PlatformError", "NotFound", () => {
       const parent = path.dirname(target);
       return parent === target
         ? Effect.succeed(target)
-        : canonicalize(fileSystem, path, parent).pipe(
+        : resolveWorkspacePath(fileSystem, path, parent).pipe(
             Effect.map((resolved) => path.join(resolved, path.basename(target))),
           );
     }),
-    Effect.orElseSucceed(() => target),
   );
+
+const MAX_SYMLINK_HOPS = 40;
+
+const splitPathSegments = (path: Path.Path, remainder: string): string[] =>
+  (path.sep === "\\" ? remainder.split(/[\\/]+/) : remainder.split(path.sep)).filter(
+    (segment) => segment.length > 0 && segment !== ".",
+  );
+
+// Walk component-by-component like POSIX path lookup (without collapsing `..` before dereferencing
+// symlinks) so we capture both the final canonical target (matching OS chdir, unlike Node's
+// fs.realpath which lexically collapses `..` first) and every symlink/directory traversed along
+// the way within Linux's 40-hop SYMLOOP_MAX budget.
+export const traceWorkspacePath = Effect.fnUntraced(function* (
+  fileSystem: FileSystem.FileSystem,
+  path: Path.Path,
+  rawPath: string,
+) {
+  if (isWslSharePath(rawPath)) {
+    return { resolved: rawPath, targets: [rawPath], traversedPaths: [] };
+  }
+  const absoluteRaw = path.isAbsolute(rawPath)
+    ? rawPath
+    : `${path.resolve(".")}${path.sep}${rawPath}`;
+  const root = path.parse(absoluteRaw).root;
+  const queue = splitPathSegments(path, absoluteRaw.slice(root.length));
+  let resolved = root;
+  let hops = 0;
+  const traversedPaths = new Set<string>();
+
+  while (queue.length > 0) {
+    const segment = queue.shift()!;
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      // Stepping out of a directory still requires that directory to exist during lookup.
+      traversedPaths.add(resolved);
+      resolved = path.dirname(resolved);
+      continue;
+    }
+    const candidate = path.join(resolved, segment);
+    const linkTarget =
+      typeof fileSystem.readLink === "function"
+        ? yield* fileSystem.readLink(candidate).pipe(Effect.orElseSucceed(() => null))
+        : null;
+    if (linkTarget !== null && hops < MAX_SYMLINK_HOPS) {
+      hops++;
+      traversedPaths.add(candidate);
+      if (path.isAbsolute(linkTarget)) {
+        const linkRoot = path.parse(linkTarget).root;
+        resolved = linkRoot;
+        queue.unshift(...splitPathSegments(path, linkTarget.slice(linkRoot.length)));
+      } else {
+        queue.unshift(...splitPathSegments(path, linkTarget));
+      }
+      continue;
+    }
+    resolved = candidate;
+  }
+
+  // Also run resolveWorkspacePath (which uses realPath) so mocks that only stub realPath
+  // continue to report canonical targets.
+  const realTarget = yield* resolveWorkspacePath(fileSystem, path, resolved).pipe(
+    Effect.orElseSucceed(() => resolved),
+  );
+  const targets = realTarget === resolved ? [resolved] : [resolved, realTarget];
+  return { resolved: realTarget, targets, traversedPaths: [...traversedPaths] };
+});
 
 const withReservation =
   (kind: Reservation["kind"]) =>
@@ -260,9 +345,9 @@ const withReservation =
     cwd: string,
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> =>
-    canonicalize(fileSystem, path, cwd).pipe(
-      Effect.flatMap((canonical) => {
-        const reservation: Reservation = { cwd: canonical, kind };
+    traceWorkspacePath(fileSystem, path, cwd).pipe(
+      Effect.flatMap(({ targets, traversedPaths }) => {
+        const reservation: Reservation = { targets, traversedPaths, kind };
         return Quiescence.Quiescence.pipe(
           Effect.flatMap((tracker) => reserve(path, reservation, tracker)),
           Effect.andThen(effect),
@@ -276,3 +361,63 @@ export const withCheckpointRestoreReservation = withReservation("restore");
 
 /** Waits out overlapping restores; turn startups never wait on each other. */
 export const withTurnStartReservation = withReservation("turn-start");
+
+export const canonicalWorkspaceLease =
+  (fs: FileSystem.FileSystem, path: Path.Path) =>
+  <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
+    withCanonicalWorkspaceLeases(fs, path, [cwd], effect);
+
+/** Acquire deduplicated canonical workspace leases in deterministic sorted order. */
+export const withCanonicalWorkspaceLeases = <A, E, R>(
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  cwds: ReadonlyArray<string>,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.forEach(
+    cwds,
+    (cwd) =>
+      resolveWorkspacePath(fs, path, cwd).pipe(
+        Effect.orElseSucceed(() => cwd),
+        Effect.map((resolved) => (resolved === cwd ? [resolved] : [resolved, cwd])),
+      ),
+    { concurrency: 8 },
+  ).pipe(
+    Effect.flatMap((lists) =>
+      Effect.forEach(
+        [...new Set(lists.flat())],
+        (candidate) => withCanonicalKey(candidate, Effect.succeed),
+        { concurrency: 8 },
+      ),
+    ),
+    Effect.flatMap((keys) =>
+      [...new Set(keys)]
+        .toSorted()
+        .reduceRight<Effect.Effect<A, E, R>>(
+          (inner, key) => workspaceLease(key, EXCLUSIVE, inner),
+          effect,
+        ),
+    ),
+  );
+
+export const withWorkspaceBindingLease = <A, E, R>(
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+) => withTurnStartReservation(fs, path, cwd, canonicalWorkspaceLease(fs, path)(cwd, effect));
+
+/** Exclusive over every overlapping workspace while removing a worktree or scratch directory. */
+export const withWorkspaceRemovalLease = <A, E, R>(
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+  extraLeasePaths: ReadonlyArray<string> = [],
+) =>
+  withCheckpointRestoreReservation(
+    fs,
+    path,
+    cwd,
+    withCanonicalWorkspaceLeases(fs, path, [cwd, ...extraLeasePaths], effect),
+  );

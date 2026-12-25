@@ -136,7 +136,6 @@ it("advertises null for t3_queue beforeRunId, which moves a queued message to th
     anyOf: [{ type: "string" }, { type: "null" }],
   });
 });
-
 it("advertises null for the nested model selection ids t3_thread_import accepts as null", () => {
   expect(
     advertisedOptions(ProjectToolkit.tools.t3_thread_import, ["modelSelection"]),
@@ -147,5 +146,64 @@ it("advertises null for the nested model selection ids t3_thread_import accepts 
       model: { type: "string" },
     },
     required: ["model"],
+  });
+});
+
+it("preserves null on optional fields annotated with advertiseNull at any nesting depth", () => {
+  const tool = Tool.make("nullable_example", {
+    parameters: Schema.Struct({
+      label: Schema.optional(Schema.String),
+      deadlineAt: Schema.optional(Schema.NullOr(Schema.String)).annotateKey({
+        advertiseNull: true,
+      }),
+      nested: Schema.optional(
+        Schema.Struct({
+          resettable: Schema.optional(Schema.NullOr(Schema.Int))
+            .annotate({ description: "Can be cleared with null." })
+            .annotateKey({ advertiseNull: true }),
+          plain: Schema.optional(Schema.NullOr(Schema.Int)),
+        }),
+      ),
+      target: Schema.optional(
+        Schema.NullOr(
+          Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("a"), a: Schema.String }),
+            Schema.Struct({ kind: Schema.Literal("b"), b: Schema.Int }),
+          ]),
+        ),
+      ).annotateKey({ advertiseNull: true }),
+    }),
+  });
+
+  expect(advertisedJsonSchema(tool)).toEqual({
+    type: "object",
+    properties: {
+      label: { type: "string" },
+      deadlineAt: { anyOf: [{ type: "string" }, { type: "null" }] },
+      nested: {
+        type: "object",
+        properties: {
+          resettable: {
+            description: "Can be cleared with null.",
+            anyOf: [{ type: "integer" }, { type: "null" }],
+          },
+          plain: { type: "integer" },
+        },
+      },
+      target: {
+        anyOf: [
+          {
+            type: "object",
+            properties: {
+              kind: { type: "string", enum: ["a", "b"] },
+              a: { type: "string" },
+              b: { type: "integer" },
+            },
+            required: ["kind"],
+          },
+          { type: "null" },
+        ],
+      },
+    },
   });
 });

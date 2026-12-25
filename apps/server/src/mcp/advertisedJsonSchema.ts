@@ -1,5 +1,5 @@
 import * as Predicate from "effect/Predicate";
-import * as SchemaAST from "effect/SchemaAST";
+import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 
 declare module "effect/Schema" {
@@ -101,31 +101,44 @@ const preferObjectMapOverItemArray = (branches: ReadonlyArray<Json>): JsonObject
   return objectMap && itemArray ? objectMap : undefined;
 };
 
-const compact = (
-  schema: Json,
-  optional: boolean,
-  keepsNull: ReadonlySet<string> = new Set(),
-  path = "",
-): Json => {
+const hasAdvertiseNull = (schema: Json): boolean => {
+  if (!Predicate.isObject(schema)) return false;
+  if (schema.advertiseNull === true) return true;
+  return (
+    Array.isArray(schema.allOf) &&
+    schema.allOf.some((branch) => Predicate.isObject(branch) && branch.advertiseNull === true)
+  );
+};
+
+const stripAdvertiseNullFromAllOf = (value: ReadonlyArray<Json>): Array<Json> =>
+  value.flatMap((branch) => {
+    if (!Predicate.isObject(branch) || !("advertiseNull" in branch)) return [branch];
+    const { advertiseNull: _advertiseNull, ...rest } = branch;
+    return Object.keys(rest).length === 0 ? [] : [rest];
+  });
+
+const compact = (schema: Json, optional: boolean): Json => {
   if (Array.isArray(schema)) return schema.map((item) => compact(item, false));
   if (!Predicate.isObject(schema)) return schema;
   const required = new Set(Array.isArray(schema.required) ? schema.required : []);
   let result: JsonObject = {};
   for (const [key, value] of Object.entries(schema)) {
+    if (key === "advertiseNull") continue;
     if (key === "additionalProperties" && value === true) continue;
     if (SAFE_INTEGER_BOUNDS[key] === value) continue;
     if (isNonStringEnum(key, value)) continue;
+    if (key === "allOf" && Array.isArray(value)) {
+      const cleaned = stripAdvertiseNullFromAllOf(value);
+      if (cleaned.length === 0) continue;
+      result[key] = cleaned.map((item) => compact(item, false));
+      continue;
+    }
     result[key] =
       key === "properties" && Predicate.isObject(value)
         ? Object.fromEntries(
             Object.entries(value).map(([name, property]) => [
               name,
-              compact(
-                property,
-                !required.has(name) && !keepsNull.has(`${path}/${name}`),
-                keepsNull,
-                `${path}/${name}`,
-              ),
+              compact(property, !required.has(name) && !hasAdvertiseNull(property)),
             ]),
           )
         : compact(value, false);
@@ -139,36 +152,34 @@ const compact = (
           all.findIndex((other) => JSON.stringify(other) === JSON.stringify(branch)) === index,
       );
     const { anyOf: _anyOf, ...rest } = result;
-    const only =
-      branches.length === 1
-        ? branches[0]
-        : (mergeTaggedObjects(branches) ?? preferObjectMapOverItemArray(branches));
-    result = Predicate.isObject(only) ? { ...only, ...rest } : { ...rest, anyOf: branches };
+    const nonNull = branches.filter((branch) => !isNullSchema(branch));
+    const hasNull = nonNull.length < branches.length;
+    const merged =
+      nonNull.length === 1
+        ? nonNull[0]
+        : (mergeTaggedObjects(nonNull) ?? preferObjectMapOverItemArray(nonNull));
+    if (Predicate.isObject(merged)) {
+      result = hasNull ? { ...rest, anyOf: [merged, { type: "null" }] } : { ...merged, ...rest };
+    } else {
+      result = { ...rest, anyOf: branches };
+    }
   }
   return result;
 };
 
-/** Paths of the properties annotated `advertiseNull`, through objects nested directly in objects. */
-const advertiseNullPaths = (ast: SchemaAST.AST, path = ""): ReadonlyArray<string> => {
-  const encoded = SchemaAST.toEncoded(ast);
-  if (!SchemaAST.isObjects(encoded)) return [];
-  return encoded.propertySignatures.flatMap(({ name, type }) => {
-    const propertyPath = `${path}/${String(name)}`;
-    return [
-      ...(type.context?.annotations?.advertiseNull === true ? [propertyPath] : []),
-      ...advertiseNullPaths(type, propertyPath),
-    ];
+const rawToolJsonSchema = (tool: Tool.Any): Json => {
+  if (Tool.isDynamic(tool) && tool.jsonSchema !== undefined) return tool.jsonSchema;
+  const document = Schema.toJsonSchemaDocument(tool.parametersSchema, {
+    includeAnnotationKey: (key) => key === "advertiseNull",
   });
+  return Object.keys(document.definitions).length > 0
+    ? { ...document.schema, $defs: document.definitions }
+    : document.schema;
 };
-
 /**
  * The input schema T3 advertises for a tool, without JSON noise every thread pays for. Optional
  * properties lose their `null` branch unless annotated `advertiseNull`. Tagged unions become one
  * object, array-or-object maps the object map. Decoding still uses the full schema.
  */
-export const advertisedJsonSchema = (tool: Tool.Any) => {
-  const keepsNull = new Set(advertiseNullPaths(tool.parametersSchema.ast));
-  return compact(Tool.getJsonSchema(tool), false, keepsNull) as ReturnType<
-    typeof Tool.getJsonSchema
-  >;
-};
+export const advertisedJsonSchema = (tool: Tool.Any) =>
+  compact(rawToolJsonSchema(tool), false) as ReturnType<typeof Tool.getJsonSchema>;

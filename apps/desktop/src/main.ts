@@ -1,3 +1,5 @@
+import * as DesktopExecution from "./process/DesktopExecution.ts";
+import * as NativeDesktopAuthorization from "./process/DesktopExecutionAuthorizationHost.ts";
 import * as MacPermissions from "./permissions/MacPermissions.ts";
 import { handleStdioError } from "./app/stdioErrors.ts";
 
@@ -48,6 +50,11 @@ import * as DesktopClockFormat from "./app/DesktopClockFormat.ts";
 import * as DesktopNetworkCost from "./app/DesktopNetworkCost.ts";
 import * as DesktopPrimaryPaste from "./app/DesktopPrimaryPaste.ts";
 import * as DesktopAlwaysOn from "./backend/DesktopAlwaysOn.ts";
+import * as ComputerHostTransport from "./computer/ComputerHostTransport.ts";
+import * as ComputerUseCoordinator from "./computer/ComputerUseCoordinator.ts";
+import * as DesktopGrants from "./computer/DesktopGrants.ts";
+import * as DesktopScreenPermissions from "./computer/DesktopScreenPermissions.ts";
+import * as UserDesktopIdentity from "./computer/UserDesktopIdentity.ts";
 import * as DesktopBackendConfiguration from "./backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
@@ -142,6 +149,7 @@ const layerElectron = Layer.mergeAll(
   ElectronDialog.layer,
   ElectronMenu.layer,
   ElectronPowerMonitor.layer,
+  UserDesktopIdentity.layer,
   ElectronProtocol.layer,
   ElectronSafeStorage.layer,
   ElectronShell.layer,
@@ -187,7 +195,16 @@ const layerDesktopPreview = PreviewManager.layer.pipe(
   Layer.provideMerge(layerDesktopFoundation),
 );
 
+const layerDesktopGrants = DesktopGrants.layer.pipe(Layer.provideMerge(layerDesktopFoundation));
+const layerDesktopComputer = DesktopExecution.layer.pipe(
+  Layer.provideMerge(ComputerUseCoordinator.layer),
+  Layer.provideMerge(DesktopScreenPermissions.layer),
+  Layer.provideMerge(ComputerHostTransport.layer),
+  Layer.provideMerge(layerDesktopGrants),
+);
+
 const layerDesktopWindow = DesktopWindow.layer.pipe(
+  Layer.provideMerge(layerDesktopComputer),
   Layer.provideMerge(layerDesktopServerExposure),
   Layer.provideMerge(layerDesktopPreview),
 );
@@ -224,6 +241,7 @@ const layerDesktopWslEnvironment = DesktopWslEnvironment.layer.pipe(
 );
 
 const layerDesktopBackend = DesktopBackendPool.layer.pipe(
+  Layer.provideMerge(NativeDesktopAuthorization.layer),
   Layer.provideMerge(DesktopAppIdentity.layer),
   Layer.provideMerge(DesktopBackendConfiguration.layer),
   Layer.provideMerge(layerDesktopWslEnvironment),

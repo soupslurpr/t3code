@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { UserDesktopHostRegistration } from "./userDesktop.ts";
 
 import { PortSchema, PositiveInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
@@ -17,6 +18,7 @@ export const DesktopBackendBootstrap = Schema.Struct({
   t3Home: Schema.optional(Schema.String),
   host: Schema.String,
   desktopBootstrapToken: Schema.String,
+  environmentHost: Schema.optionalKey(UserDesktopHostRegistration),
   // Derives rotating tokens instead of trusting desktopBootstrapToken indefinitely; see @t3tools/shared/desktopBootstrapToken.
   desktopBootstrapSecret: Schema.optionalKey(Schema.String),
   // Fresh per launch. A backend without a control channel proves it holds this before it counts as ready; see @t3tools/shared/desktopReadinessProof.
@@ -34,6 +36,10 @@ export const DesktopBackendBootstrap = Schema.Struct({
   desktopAppUpdate: Schema.optionalKey(Schema.Boolean),
   desktopBrowserFd: Schema.optionalKey(PositiveInt),
   desktopBrowserControlFd: Schema.optionalKey(PositiveInt),
+  /** Native same-account execution authorization replies, never delivered to WSL or renderers. */
+  desktopAuthorizationFd: Schema.optionalKey(PositiveInt),
+  /** Authenticated human decisions from the bound native backend. */
+  desktopAuthorizationControlFd: Schema.optionalKey(PositiveInt),
   resourceMonitorPath: Schema.optionalKey(TrimmedNonEmptyString),
 });
 

@@ -33,7 +33,11 @@ import {
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
 import { type AtomCommand, followStreamInEnvironment, runAtomCommand } from "./runtime.ts";
-import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
+import {
+  vcsCommandConcurrency,
+  vcsCommandScheduler,
+  vcsRefreshCommandConcurrency,
+} from "./vcsCommandScheduler.ts";
 import {
   invalidateCachedVcsRefs,
   invalidateCachedVcsRefsIfChanged,
@@ -315,7 +319,8 @@ export function createVcsEnvironmentAtoms<R, E>(
   const listRefs = (target: {
     readonly environmentId: EnvironmentId;
     readonly input: VcsListRefsInput;
-  }) => listRefsFamily(JSON.stringify([target.environmentId, target.input]));
+    readonly cacheKey?: string;
+  }) => listRefsFamily(JSON.stringify([target.environmentId, target.input, target.cacheKey]));
   // One shared stream per checkout, so a reader in another mode shows its last status at once.
   const checkoutStatus = Atom.family((key: string) => {
     const [environmentId, cwd] = JSON.parse(key) as [EnvironmentId, string];
@@ -432,7 +437,7 @@ export function createVcsEnvironmentAtoms<R, E>(
       label: "environment-data:vcs:refresh-status",
       tag: WS_METHODS.vcsRefreshStatus,
       scheduler: vcsCommandScheduler,
-      concurrency: vcsCommandConcurrency,
+      concurrency: vcsRefreshCommandConcurrency,
       ...refreshStatusInvalidation,
     }),
     // Outside the serial queue: it only reads status, and a checkout picked right after opening
@@ -469,6 +474,14 @@ export function createVcsEnvironmentAtoms<R, E>(
     cancelWorktreeSetup: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:cancel-worktree-setup",
       tag: WS_METHODS.worktreeSetupCancel,
+    }),
+    removeThreadWorktree: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-worktree:remove",
+      tag: WS_METHODS.threadWorktreeRemove,
+    }),
+    detachThreadWorktree: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-worktree:detach",
+      tag: WS_METHODS.threadWorktreeDetach,
     }),
     removeWorktree: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vcs:remove-worktree",

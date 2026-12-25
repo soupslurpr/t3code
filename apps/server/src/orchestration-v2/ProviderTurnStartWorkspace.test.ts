@@ -40,9 +40,8 @@ const layerRestore = WorktreeRestore.layerThreadWorktreeRestore.pipe(
   Layer.provideMerge(RuntimeLayer.layerProjectService.pipe(Layer.provide(layerProjectMetadata))),
   Layer.provideMerge(
     TaskFolders.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(TaskFolderStore.layer, ProjectionStore.layer, LayoutCommandApprovals.layer),
-      ),
+      Layer.provideMerge(TaskFolderStore.layer),
+      Layer.provide(Layer.mergeAll(ProjectionStore.layer, LayoutCommandApprovals.layer)),
       Layer.provide(ManagedPolicy.layerTest()),
     ),
   ),
@@ -115,7 +114,7 @@ const fixture = Effect.gen(function* () {
 });
 
 it.effect(
-  "recovers the local or newest pushed thread tip, else the current branch, remote default, or detached HEAD",
+  "recovers the local or newest pushed thread tip, and detaches when the branch no longer exists",
   () =>
     Effect.gen(function* () {
       const {
@@ -166,11 +165,21 @@ it.effect(
       yield* git(workspaceRoot, ["tag", "project-current", threadTip]);
       yield* git(workspaceRoot, ["tag", "origin/feature/restore", threadTip]);
 
-      const expectedTips = {
+      const expectedTips: Record<
+        string,
+        | { readonly detached: true }
+        | {
+            readonly detached?: false;
+            readonly tip: string;
+            readonly file: string | null;
+            readonly upstream: string | null;
+            readonly base: string;
+          }
+      > = {
         retained: { tip: threadTip, file: "thread.txt", upstream: null, base: "" },
         // A failed removal can leave the folder behind with only dependencies inside.
         leftover: { tip: threadTip, file: "thread.txt", upstream: null, base: "" },
-        deleted: { tip: projectTip, file: "project.txt", upstream: null, base: "project-current" },
+        deleted: { detached: true },
         "pushed-push-remote": {
           tip: threadTip,
           file: "thread.txt",
@@ -208,10 +217,9 @@ it.effect(
           upstream: "refs/remotes/upstream/feature/restore",
           base: "",
         },
-        detached: { tip: baseTip, file: null, upstream: null, base: "main" },
-        // An orphan branch has no commit to start from, so the remote default wins.
-        unborn: { tip: baseTip, file: null, upstream: null, base: "main" },
-        "detached-no-remote": { tip: projectTip, file: "project.txt", upstream: null, base: "" },
+        detached: { detached: true },
+        unborn: { detached: true },
+        "detached-no-remote": { detached: true },
       };
       // Reuse the workflow across turns so recovery cannot select a cached project branch.
       for (const [scenario, expected] of Object.entries(expectedTips)) {
@@ -256,7 +264,7 @@ it.effect(
           yield* git(workspaceRoot, ["switch", "--detach", "project-current"]);
           yield* git(workspaceRoot, ["remote", "remove", "origin"]);
         }
-        yield* fileSystem.remove(worktreePath, { recursive: true });
+        yield* fileSystem.remove(worktreePath, { recursive: true, force: true });
         if (scenario === "leftover") {
           yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules"), {
             recursive: true,
@@ -264,9 +272,13 @@ it.effect(
         }
         if (scenario !== "retained" && scenario !== "leftover") {
           yield* git(workspaceRoot, ["worktree", "prune"]);
-          yield* git(workspaceRoot, ["branch", "-D", "feature/restore"]);
+          yield* git(workspaceRoot, ["branch", "-D", "feature/restore"]).pipe(Effect.ignore);
         }
         yield* restore.restore(thread);
+        if (expected.detached) {
+          assert.isFalse(yield* fileSystem.exists(worktreePath), scenario);
+          continue;
+        }
         assert.equal(
           yield* git(worktreePath, ["branch", "--show-current"]),
           "feature/restore",
@@ -306,7 +318,8 @@ it.effect("leaves a managed non-Git directory with user files intact", () =>
     const notes = path.join(worktreePath, "notes.md");
     yield* fs.writeFileString(notes, "keep me");
     assert.isTrue(Option.isNone(yield* findRemovedWorktree(thread)));
-    yield* restore.restore(thread);
+    const failed = yield* Effect.flip(restore.restore(thread));
+    assert.equal(failed._tag, "WorktreeRecreateError");
     assert.equal(yield* fs.readFileString(notes), "keep me");
     assert.isFalse(yield* fs.exists(path.join(worktreePath, ".git")));
     assert.isUndefined(yield* restore.pendingSetup(thread));
@@ -317,7 +330,9 @@ it.effect(
   "only recreates missing worktrees one repository and branch deep inside the managed root",
   () =>
     Effect.gen(function* () {
-      const { fs, path, baseDir, worktreesDir, workspaceRoot, restore, thread } = yield* fixture;
+      const { fs, path, baseDir, worktreesDir, workspaceRoot, git, restore, thread } =
+        yield* fixture;
+      yield* git(workspaceRoot, ["branch", thread.branch]);
       const outside = path.join(baseDir, "outside");
       yield* fs.makeDirectory(outside);
       yield* fs.makeDirectory(worktreesDir, { recursive: true });
@@ -359,6 +374,63 @@ it.effect("recreates missing Scratch folders only in the Scratch root", () =>
     const outside = path.join(workspaceRoot, "notes");
     yield* restore.restore({ ...thread, worktreePath: outside, branch: null });
     assert.isFalse(yield* fs.exists(outside));
+    const link = path.join(scratch, "link");
+    yield* fs.symlink(workspaceRoot, link);
+    const linked = { ...thread, projectId, worktreePath: link, branch: null };
+    assert.equal((yield* Effect.flip(restore.restore(linked)))._tag, "WorktreeRecreateError");
+    const taskFolderStore = yield* TaskFolderStore.TaskFolderStore;
+    const realWorkspaceRoot = yield* fs.realPath(workspaceRoot);
+    yield* taskFolderStore.put({
+      root: realWorkspaceRoot,
+      projectId: thread.projectId,
+      projectRoot: realWorkspaceRoot,
+      anchor: "project",
+      projectPath: realWorkspaceRoot,
+      projectIsWorktree: false,
+      repositories: [],
+    });
+    assert.equal(
+      (yield* Effect.flip(restore.restore({ ...linked, branch: "main" })))._tag,
+      "WorktreeRecreateError",
+    );
+    yield* fs.remove(link);
+    yield* fs.symlink(outside, link);
+    assert.equal(
+      (yield* Effect.flip(restore.restore({ ...linked, branch: "main" })))._tag,
+      "WorktreeRecreateError",
+    );
+    assert.isFalse(yield* fs.exists(outside));
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("keeps a Scratch folder usable after git init records its branch", () =>
+  Effect.gen(function* () {
+    const { fs, path, baseDir, git, restore, thread } = yield* fixture;
+    const scratch = path.join(baseDir, "scratch");
+    const worktreePath = path.join(scratch, "notes");
+    yield* fs.makeDirectory(worktreePath, { recursive: true });
+    const projectId = yield* registerProject(scratch);
+    const binding = { ...thread, projectId, worktreePath, branch: "main" };
+    yield* git(worktreePath, ["init", "-b", binding.branch]);
+    const notes = path.join(worktreePath, "notes.md");
+    yield* fs.writeFileString(notes, "keep me");
+
+    yield* restore.restore(binding);
+    assert.equal(yield* git(worktreePath, ["symbolic-ref", "HEAD"]), "refs/heads/main");
+    assert.isUndefined(yield* restore.pendingSetup(binding));
+    const foreign = yield* Effect.flip(
+      restore.restore({ ...binding, projectId: thread.projectId }),
+    );
+    assert.equal(foreign.message, "A foreign folder occupies this worktree path.");
+    assert.equal(yield* fs.readFileString(notes), "keep me");
+
+    yield* fs.remove(path.join(worktreePath, ".git"), { recursive: true });
+    yield* restore.restore(binding);
+    assert.equal(yield* fs.readFileString(notes), "keep me");
+    yield* fs.remove(worktreePath, { recursive: true });
+    yield* restore.restore(binding);
+    assert.deepEqual(yield* fs.readDirectory(worktreePath), []);
+    assert.isUndefined(yield* restore.pendingSetup(binding));
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -366,7 +438,8 @@ it.effect(
   "serializes recreation under the workspace lease and leaves setup pending across rebuilds",
   () =>
     Effect.gen(function* () {
-      const { fs, path, worktreePath, restore, thread } = yield* fixture;
+      const { fs, path, workspaceRoot, worktreePath, git, restore, thread } = yield* fixture;
+      yield* git(workspaceRoot, ["branch", thread.branch]);
       const entered = yield* Deferred.make<void>();
       const started = yield* withTurnStartLease(
         worktreePath,
@@ -512,7 +585,7 @@ it.effect.each([
       const { fs, path, git, workspaceRoot, worktreePath, restore, thread } = yield* fixture;
       const hooks = path.join(workspaceRoot, ".git", "hooks");
       const hook = path.join(hooks, "post-checkout");
-      if (scenario !== "restart") yield* git(workspaceRoot, ["branch", thread.branch]);
+      yield* git(workspaceRoot, ["branch", thread.branch]);
       yield* fs.makeDirectory(hooks, { recursive: true });
       yield* fs.writeFileString(hook, "#!/bin/sh\nexit 1\n");
       yield* fs.chmod(hook, 0o755);

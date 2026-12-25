@@ -305,7 +305,12 @@
     "./composer-editor/inline-context-references": "./src/composerEditor/inlineContextReferences.ts",
     "./composer-editor/selection": "./src/composerEditor/selection.ts",
     "./composer-editor/attachment-insertion": "./src/composerEditor/attachmentInsertion.ts",
-    "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts"
+    "./composer-editor/markdown-math": "./src/composerEditor/markdownMath.ts",
+    "./state/computer": "./src/state/computer.ts",
+    "./computer/viewerKeys": "./src/computer/viewerKeys.ts",
+    "./computer/viewer": "./src/computer/viewer.ts",
+    "./computer/grantRequest": "./src/computer/grantRequest.ts",
+    "./computer/worktree": "./src/computer/worktree.ts"
   },
   "dependencies": {
     "@pierre/diffs": "catalog:",
