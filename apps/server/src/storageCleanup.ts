@@ -63,6 +63,7 @@ import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.t
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
 import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/usageLimitRecovery.ts";
+import { isTrialSafeMode } from "./trialSafeMode.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
 import * as Settings from "./serverSettings.ts";
@@ -3550,6 +3551,10 @@ const make = Effect.gen(function* () {
   });
 
   const start = Effect.fn("StorageCleanup.start")(function* () {
+    if (yield* isTrialSafeMode) {
+      yield* Effect.logInfo("Trial safe mode active: skipping automatic storage cleanup");
+      return;
+    }
     const changes = yield* settingsService.subscribeChanges;
     const events = engine.streamReactorEvents("lifecycle");
     let lastSettings = yield* settingsService.getSettings.pipe(Effect.orDie);

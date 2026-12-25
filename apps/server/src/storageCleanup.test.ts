@@ -4610,4 +4610,28 @@ describe("settled worktree rechecks", () => {
         }),
       ),
   );
+
+  it.effect("skips automatic startup and periodic sweeps when T3CODE_TRIAL_SAFE_MODE=1", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture({
+          ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+          worktreeSettledAfterDays: 0,
+        });
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: fixture.worktree,
+            settledAt: at(0),
+          }),
+        ]);
+        yield* fixture.activate(Stream.empty);
+        yield* TestClock.adjust("2 hours");
+        expect(fixture.snapshotReads()).toBe(0);
+        expect(fixture.gitInspections()).toBe(0);
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+      }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_TRIAL_SAFE_MODE: "1" })),
+    ),
+  );
 });

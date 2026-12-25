@@ -557,6 +557,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
+  const trialSafeMode = yield* isTrialSafeMode;
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
@@ -572,21 +573,35 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
-      yield* providerRuntimeRecovery.prepareForShutdown.pipe(
-        Effect.ensuring(providerSessions.shutdown),
-      );
-      // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
-      const [reconciliation] = yield* Effect.all(
-        [
-          providerRuntimeRecovery.reconcile("shutdown"),
-          devices.stopLocalHelpers.pipe(
-            Effect.withSpan("server.shutdown.deviceHelpers"),
-            Effect.ignoreCause({ log: true }),
-          ),
-        ],
-        { concurrency: 2 },
-      );
-      yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
+      if (trialSafeMode) {
+        yield* Effect.all(
+          [
+            providerSessions.shutdown,
+            devices.stopLocalHelpers.pipe(
+              Effect.withSpan("server.shutdown.deviceHelpers"),
+              Effect.ignoreCause({ log: true }),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+        yield* Effect.logInfo("Trial safe mode active: skipping shutdown reconciliation");
+      } else {
+        yield* providerRuntimeRecovery.prepareForShutdown.pipe(
+          Effect.ensuring(providerSessions.shutdown),
+        );
+        // Provider sessions no longer need the device helpers. Keep the database alive for reconciliation.
+        const [reconciliation] = yield* Effect.all(
+          [
+            providerRuntimeRecovery.reconcile("shutdown"),
+            devices.stopLocalHelpers.pipe(
+              Effect.withSpan("server.shutdown.deviceHelpers"),
+              Effect.ignoreCause({ log: true }),
+            ),
+          ],
+          { concurrency: 2 },
+        );
+        yield* Effect.logInfo("V2 orchestration shutdown reconciliation completed", reconciliation);
+      }
     }).pipe(
       Effect.withSpan("server.shutdown"),
       Effect.catchCause((cause) =>
@@ -641,7 +656,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         },
       });
     }
-    const trialSafeMode = yield* isTrialSafeMode;
     const { recovery, bootstrap: bootstrapTargets } = yield* runOrderedV2StartupPhases({
       importLegacyShells: runStartupPhase(
         "orchestration-v2.legacy-v1.import-shells",
@@ -653,7 +667,17 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       ),
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
+      recover: trialSafeMode
+        ? Effect.logInfo("Trial safe mode active: skipping provider runtime recovery").pipe(
+            Effect.as({
+              terminalizedRuns: 0,
+              stoppedSessions: 0,
+              closedRequests: 0,
+              retiredEffects: 0,
+              requeuedEffects: 0,
+            }),
+          )
+        : runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
       recoverDelegatedTasks: trialSafeMode
         ? Effect.logInfo("Trial safe mode active: skipping delegated task recovery")
         : runStartupPhase(

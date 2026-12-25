@@ -745,15 +745,33 @@ const layerOrchestrationApplication = Layer.merge(
 ).pipe(Layer.provideMerge(layerCheckpointStore), Layer.provideMerge(layerOrchestrationV2Runtime));
 
 const layerThreadSettlementWorker = Layer.effectDiscard(
-  ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
+  Effect.gen(function* () {
+    if (yield* isTrialSafeMode) {
+      yield* Effect.logInfo("Trial safe mode active: skipping thread settlement worker");
+      return;
+    }
+    const service = yield* ThreadSettlementService.make;
+    yield* service.start();
+  }),
 ).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
-  IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
+  Effect.gen(function* () {
+    if (yield* isTrialSafeMode) {
+      yield* Effect.logInfo("Trial safe mode active: skipping idle compaction worker");
+      return;
+    }
+    const service = yield* IdleCompactionService.make;
+    yield* service.start();
+  }),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
 const layerBackgroundCompactionWorker = Layer.effectDiscard(
   Effect.gen(function* () {
+    if (yield* isTrialSafeMode) {
+      yield* Effect.logInfo("Trial safe mode active: skipping background compaction worker");
+      return;
+    }
     const orchestrator = yield* OrchestratorV2;
     const service = yield* BackgroundCompactionService.make;
     yield* service.start(orchestrator.streamReactorEvents("withTurnItems"));
@@ -761,7 +779,14 @@ const layerBackgroundCompactionWorker = Layer.effectDiscard(
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
 const layerThreadPullRequestWorker = Layer.effectDiscard(
-  ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
+  Effect.gen(function* () {
+    if (yield* isTrialSafeMode) {
+      yield* Effect.logInfo("Trial safe mode active: skipping thread PR worker");
+      return;
+    }
+    const service = yield* ThreadPullRequestService.make;
+    yield* service.start();
+  }),
 ).pipe(Layer.provide(layerPullRequestService));
 
 const layerProviderInstallationRefresh = Layer.effectDiscard(
@@ -813,7 +838,9 @@ const layerServerRestart = Layer.effect(
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
-  HeldHooksWaker.layer,
+  Layer.unwrap(
+    isTrialSafeMode.pipe(Effect.map((safe) => (safe ? Layer.empty : HeldHooksWaker.layer))),
+  ),
   HostTimeZone.layer,
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
@@ -837,6 +864,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(
     Effect.gen(function* () {
+      if (yield* isTrialSafeMode) {
+        yield* Effect.logInfo("Trial safe mode active: skipping PR sync reactor");
+        return;
+      }
       const service = yield* PullRequestSyncReactor.PullRequestSyncReactor;
       yield* service.start();
     }),
@@ -847,6 +878,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      if (yield* isTrialSafeMode) {
+        yield* Effect.logInfo("Trial safe mode active: skipping PR watch reactor");
+        return;
+      }
       const service = yield* PullRequestWatchReactor.PullRequestWatchReactor;
       yield* service.start();
     }),
@@ -858,20 +893,40 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      if (yield* isTrialSafeMode) {
+        yield* Effect.logInfo("Trial safe mode active: skipping delegated task question reactor");
+        return;
+      }
       const service = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      if (yield* isTrialSafeMode) {
+        yield* Effect.logInfo("Trial safe mode active: skipping orchestration milestones worker");
+        return;
+      }
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
-  ProviderUsageLimitsIngestion.layer,
+  Layer.unwrap(
+    isTrialSafeMode.pipe(
+      Effect.map((safe) => (safe ? Layer.empty : ProviderUsageLimitsIngestion.layer)),
+    ),
+  ),
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
-  Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      if (yield* isTrialSafeMode) {
+        yield* Effect.logInfo("Trial safe mode active: skipping project settings override sweep");
+        return;
+      }
+      yield* ProjectSettingsOverrideSweep.sweep;
+    }),
+  ),
   Layer.effectDiscard(
     Effect.gen(function* () {
       const settings = yield* ServerSettings.ServerSettingsService;
@@ -1519,7 +1574,10 @@ export const layerApplication = Layer.unwrap(
     const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
       activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
       abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
-      awaitTailscaleServePublished: Deferred.await(tailscaleServePublished),
+      awaitTailscaleServePublished:
+        config.tailscaleServeEnabled && !trialSafeMode
+          ? Deferred.await(tailscaleServePublished)
+          : Effect.succeed(false),
       awaitAuxiliaryParked: Effect.all(
         [
           Deferred.await(runtimeStateParked),
