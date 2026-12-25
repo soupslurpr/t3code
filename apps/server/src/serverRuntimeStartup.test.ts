@@ -74,6 +74,8 @@ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import * as ThreadMonitorTestkit from "./threadMonitor/ThreadMonitor.testkit.ts";
+import { ThreadMonitorService } from "./threadMonitor/ThreadMonitorService.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import { layerTestAnalytics } from "../testkit/AnalyticsFixtures.ts";
@@ -298,6 +300,7 @@ const layerStartupDependencies = (options: {
           ThreadWorktreeRestore.of({
             restore: () => Effect.void,
             restoreLeased: () => Effect.void,
+            withBindingLease: (_worktreePath, use) => use(true),
             markSetupPending: () => Effect.void,
             pendingSetup: () => Effect.undefined,
             setupDone: () => Effect.void,
@@ -371,6 +374,11 @@ const layerStartupDependencies = (options: {
     layerAuth,
     layerServerEnvironment,
     ServerLifecycleEvents.layer,
+    // Fresh: the monitor's runtime shares layer references with layerCoreBase, and a shared
+    // memo map would build one of the two graphs with the other's dependencies.
+    Layer.effect(ThreadMonitorService, Effect.service(ThreadMonitorService)).pipe(
+      Layer.provide(Layer.fresh(ThreadMonitorTestkit.makeLayer())),
+    ),
     layerGit,
     layerWorkflow,
     Keybindings.layer.pipe(Layer.provide(layerCoreBase)),

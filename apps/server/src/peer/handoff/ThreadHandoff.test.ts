@@ -9,6 +9,7 @@ import {
   MessageId,
   ProjectId,
   ThreadId,
+  ThreadMonitorId,
 } from "@t3tools/contracts/baseSchemas";
 import {
   linkOriginIsFenced,
@@ -56,6 +57,7 @@ import {
 import * as McpToolkitSupport from "../../../testkit/McpToolkitSupport.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import * as ThreadMonitors from "../../persistence/ThreadMonitors.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
@@ -192,6 +194,7 @@ const layerOrchestration = (
     layerDatabase,
     EventStore.layer.pipe(Layer.provideMerge(layerDatabase)),
     ProjectionStore.layer.pipe(Layer.provideMerge(layerDatabase)),
+    ThreadMonitors.layer.pipe(Layer.provideMerge(layerDatabase)),
   );
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     {
@@ -437,6 +440,7 @@ const makeLaptop = (
       sink: Context.get(core, EventSink.EventSinkV2),
       orchestrator: Context.get(core, Orchestrator.OrchestratorV2),
       threads: Context.get(core, ThreadManagement.ThreadManagementService),
+      monitors: Context.get(core, ThreadMonitors.ThreadMonitorRepository),
       handoff: Context.get(here, ThreadHandoff.ThreadHandoff),
     };
   });
@@ -1853,6 +1857,159 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
       expect(
         woken.messages.find((message) => message.notification?.outcome === "failed")?.text,
       ).toContain(lastError);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("refuses moving a thread while a monitor is active", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo, boxRepo } = yield* makeRepos;
+      const stateDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+        prefix: "t3-handoff-monitor-box-",
+      });
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, stateDir, turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b);
+      yield* seedThread(a, laptopRepo);
+
+      yield* a.monitors.upsert({
+        id: ThreadMonitorId.make("mon:handoff-block"),
+        threadId,
+        label: "Wait for CI",
+        condition: { type: "time", at: "2099-01-01T00:00:00.000Z" },
+        continuation: { mode: "resume-thread" },
+        status: "active",
+        trigger: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z",
+        triggeredAt: null,
+        deliveredAt: null,
+        cancelledAt: null,
+        lastError: null,
+        deliveryAttempts: 0,
+        deliveryGroupId: null,
+        deliveryRetryAt: null,
+        deliveryFailureCount: 0,
+      });
+
+      const failed = yield* Effect.flip(
+        a.handoff.start({ threadId, environmentId: box.environmentId }),
+      );
+      expect(failed.reason).toBe("refused");
+      expect(failed.message).toContain("monitors");
+      const after = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(after.thread.handoff).toBeUndefined();
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("guards handoff updates by handoffId and preserves actionable refusal reasons", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* seedThread(a, laptopRepo);
+
+      // Install a newer pending handoff directly, then verify an older move's failure cannot overwrite it.
+      const currentPending = {
+        state: "pending" as const,
+        handoffId: "move-new",
+        environmentId: box.environmentId,
+        label: "Box",
+        projectId: ProjectId.make("project:box"),
+        acceptedAt: "2099-01-01T00:00:00.000Z",
+      };
+      yield* a.orchestrator.dispatch({
+        type: "thread.handoff.update",
+        commandId: CommandId.make("command:handoff:new-pending"),
+        threadId,
+        expected: null,
+        handoff: currentPending,
+      });
+      const staleRejected = yield* Effect.flip(
+        a.orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: CommandId.make("command:handoff:stale-failed"),
+          threadId,
+          expected: "pending",
+          expectedHandoffId: "move-old",
+          handoff: {
+            state: "failed",
+            handoffId: "move-old",
+            environmentId: box.environmentId,
+            label: "Box",
+            lastError: "stale failure",
+          },
+        }),
+      );
+      expect(staleRejected).toMatchObject({
+        cause: "This thread's move has already been replaced.",
+      });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toMatchObject({
+        state: "pending",
+        handoffId: "move-new",
+      });
+
+      // Pre-reject the move's departing command (simulating a concurrent monitor commit between
+      // precheck and dispatch), then verify settle marks it failed with the refusal reason.
+      const raceMonitor = {
+        id: ThreadMonitorId.make("mon:handoff-race"),
+        threadId,
+        label: "Race monitor",
+        condition: { type: "time" as const, at: "2099-01-01T00:00:00.000Z" },
+        continuation: { mode: "resume-thread" as const },
+        status: "active" as const,
+        trigger: null,
+        createdAt: "2026-10-01T00:00:00.000Z",
+        updatedAt: "2026-10-01T00:00:00.000Z",
+        triggeredAt: null,
+        deliveredAt: null,
+        cancelledAt: null,
+        lastError: null,
+        deliveryAttempts: 0,
+        deliveryGroupId: null,
+        deliveryRetryAt: null,
+        deliveryFailureCount: 0,
+      };
+      yield* a.monitors.upsert(raceMonitor);
+      const departingCommandId = CommandId.make(`command:handoff:${threadId}:move-new:departing`);
+      yield* Effect.flip(
+        a.orchestrator.dispatch({
+          type: "thread.handoff.update",
+          commandId: departingCommandId,
+          threadId,
+          expected: "pending",
+          expectedHandoffId: "move-new",
+          handoff: {
+            state: "departing",
+            handoffId: "move-new",
+            environmentId: box.environmentId,
+            label: "Box",
+            projectId: ProjectId.make("project:box"),
+          },
+        }),
+      );
+      // Cancel the monitor so settle passes its precheck and hits the persisted rejection.
+      yield* a.monitors.upsert({
+        ...raceMonitor,
+        status: "cancelled",
+        updatedAt: "2026-10-01T00:00:01.000Z",
+        cancelledAt: "2026-10-01T00:00:01.000Z",
+      });
+
+      yield* a.handoff.settle(threadId);
+      const settled = (yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff;
+      expect(settled).toMatchObject({
+        state: "failed",
+        handoffId: "move-new",
+      });
+      if (settled?.state === "failed") {
+        expect(settled.lastError).toContain("Active monitors are still waiting");
+        expect(settled.lastError).not.toContain("Failed to dispatch orchestration command");
+      }
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );

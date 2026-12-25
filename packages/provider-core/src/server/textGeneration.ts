@@ -1,5 +1,6 @@
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import type { ComputerAutomationScreenshotMimeType } from "@t3tools/contracts/computerCaptureOptions";
 import type { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
@@ -111,6 +112,43 @@ export type ReviewGuideGenerationResult = Omit<
   "headSha" | "generatedAt" | "modelSelection"
 >;
 
+export interface ImageConditionEvaluationInput {
+  cwd: string;
+  criterion: string;
+  images: ReadonlyArray<{
+    id: string;
+    purpose?: string | undefined;
+    current: {
+      mimeType: ComputerAutomationScreenshotMimeType;
+      dataBase64: string;
+    };
+    baseline?:
+      | {
+          mimeType: ComputerAutomationScreenshotMimeType;
+          dataBase64: string;
+        }
+      | undefined;
+  }>;
+  /** What model and provider instance to use for evaluation. */
+  modelSelection: ModelSelection;
+}
+
+export interface ImageConditionEvaluationResult {
+  verdict: "matched" | "not-matched" | "uncertain";
+  summary: string;
+  visibleFacts: ReadonlyArray<string>;
+  evidence: ReadonlyArray<{
+    readonly imageId: string;
+    readonly description: string;
+  }>;
+  usage: {
+    readonly inputTokens: number | null;
+    readonly cachedInputTokens: number | null;
+    readonly cacheWriteInputTokens: number | null;
+    readonly outputTokens: number | null;
+  };
+}
+
 export interface TranscriptionPostProcessingInput {
   cwd: string;
   prompt: string;
@@ -145,4 +183,12 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  /** Evaluates a read-only screen condition when the provider supports images. */
+  readonly evaluateImageCondition?: (
+    input: ImageConditionEvaluationInput,
+  ) => Effect.Effect<ImageConditionEvaluationResult, TextGenerationError>;
+
+  /** Declares whether image-condition evaluation reports exact token counts. */
+  readonly imageConditionTokenUsage?: "exact";
 }

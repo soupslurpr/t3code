@@ -1238,6 +1238,7 @@ function makeLocalCommandHarness(input: {
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,
               updateWorktreeSubmodules,
+              repositoryRoot: () => Effect.succeed(null),
             })
           : Layer.succeed(GitWorkflow.GitWorkflowService, input.gitWorkflow),
         Layer.mock(ProjectService.ProjectService)({
@@ -1248,6 +1249,12 @@ function makeLocalCommandHarness(input: {
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getHandoffItems: (id) =>
             Effect.succeed(id === parentThreadId ? parentRecords.turnItems : projection.turnItems),
+          getProviderSwitchHistory: (id, runIds) =>
+            Effect.succeed(
+              (id === parentThreadId ? parentRecords.turnItems : projection.turnItems).filter(
+                (item) => runIds === undefined || runIds.includes(item.runId),
+              ),
+            ),
           getForkSourceRunIds: () => Effect.succeed(parentRecords.runs.map((run) => run.id)),
           getThreadRecords,
           getTurnStartContext,

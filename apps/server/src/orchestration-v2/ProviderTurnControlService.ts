@@ -1,3 +1,4 @@
+import { formatMonitorSystemEventForProvider } from "../threadMonitor/ThreadMonitorContinuation.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import {
@@ -36,6 +37,7 @@ export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnCon
     providerTurnId: ProviderTurnId,
     turnCompleted: Schema.optional(Schema.Boolean),
     steerDeclined: Schema.optional(Schema.Boolean),
+    monitorDeliveryDeferred: Schema.optional(Schema.Boolean),
     /** The provider never confirmed the stop; Force stop is the way out. */
     unresponsive: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
@@ -420,7 +422,31 @@ export const layer: Layer.Layer<
             )
               return;
           }
-          const loaded = yield* load({ ...input, operation: "steer" });
+          const wake = context.message?.notification?.systemEvent;
+          if (wake !== undefined) {
+            if (context.message?.notificationDelivery !== "pending") return;
+            if (
+              !(yield* projections.canDeliverMonitorWake(input.threadId, input.messageId, wake))
+            ) {
+              return yield* new ProviderTurnControlError({
+                threadId: input.threadId,
+                operation: "steer",
+                providerTurnId: input.providerTurnId,
+                monitorDeliveryDeferred: true,
+                cause: "The monitor wake is no longer ready for delivery.",
+              });
+            }
+          }
+          const loaded = yield* load({ ...input, operation: "steer" }).pipe(
+            Effect.catchTags({
+              ProviderTurnControlError: (cause) =>
+                Effect.fail(
+                  wake === undefined
+                    ? cause
+                    : new ProviderTurnControlError({ ...cause, steerDeclined: true }),
+                ),
+            }),
+          );
           if (Option.isNone(loaded.session)) return;
           const { message: storedMessage, run } = loaded.context;
           if (storedMessage === undefined || run === undefined) {
@@ -432,6 +458,19 @@ export const layer: Layer.Layer<
             });
           }
           const message = withMessageReferences(storedMessage, loaded.session.value, false);
+          if (
+            wake === undefined &&
+            message.notification?.source.kind === "monitor" &&
+            (yield* projections.getThreadShell(input.threadId))?.pendingRuntimeRequest != null
+          ) {
+            return yield* new ProviderTurnControlError({
+              threadId: input.threadId,
+              operation: "steer",
+              providerTurnId: input.providerTurnId,
+              monitorDeliveryDeferred: true,
+              cause: "Monitor delivery is waiting for a pending user request.",
+            });
+          }
           const appContext = yield* McpAppModelContext.forProvider(
             mcpAppModelContext,
             input.threadId,
@@ -449,19 +488,25 @@ export const layer: Layer.Layer<
               ...(isLaunchCompletion(storedMessage) ? { requeuedIfUnread: true } : {}),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text:
+                  message.notification?.systemEvent === undefined
+                    ? withMessageSenderNote(
+                        message,
+                        projectComposerContextForProvider({
+                          text: message.text,
+                          records: message.context?.records ?? [],
+                        }),
+                      )
+                    : formatMonitorSystemEventForProvider(message.notification.systemEvent),
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
                 ...(message.delegatedCompletion === undefined
                   ? {}
                   : { delegatedCompletion: message.delegatedCompletion }),
+                ...(message.notification?.systemEvent === undefined
+                  ? {}
+                  : { inputSource: "harness" as const }),
                 ...(message.scheduledTaskId === undefined
                   ? {}
                   : { scheduledTaskId: message.scheduledTaskId }),
@@ -486,6 +531,14 @@ export const layer: Layer.Layer<
               Effect.catch((cause) =>
                 Effect.gen(function* () {
                   if (isProviderTurnControlError(cause)) return yield* cause;
+                  // A terminal event racing a lost acknowledgement cannot prove the monitor was refused.
+                  if (wake !== undefined)
+                    return yield* new ProviderTurnControlError({
+                      threadId: input.threadId,
+                      operation: "steer",
+                      providerTurnId: input.providerTurnId,
+                      cause,
+                    });
                   const current = yield* projections.getProviderControlContext(
                     input.threadId,
                     input,

@@ -39,6 +39,8 @@ export class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateEr
   }
 }
 
+const PROJECT_UNAVAILABLE = "The thread project is unavailable.";
+
 class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoBaseError>()(
   "WorktreeRecreateNoBaseError",
   { worktreePath: Schema.String, branch: Schema.String },
@@ -432,7 +434,7 @@ export const makeRestoreMissingWorktree = Effect.fn("makeRestoreMissingWorktree"
         // Nothing to verify the folder against or recreate it from, so a real folder that is there runs.
         if ((yield* lstatIfPresent(worktreePath))?.type === "Directory")
           return { status: "present" } as const;
-        return yield* Effect.fail("The thread project is unavailable.");
+        return yield* Effect.fail(PROJECT_UNAVAILABLE);
       }
       const cwd = project.workspaceRoot;
       const exists = yield* fileSystem.exists(worktreePath);
@@ -510,6 +512,12 @@ type RestoreError =
   | WorktreeRecreateError
   | WorktreeRecreateNoBaseError
   | TaskFolders.TaskFolderCheckoutBlockedError;
+
+/** The folder and its project are both gone, so trying again cannot help. */
+export const isThreadProjectUnavailable = (error: {
+  readonly _tag: string;
+  readonly cause?: unknown;
+}) => error._tag === "WorktreeRecreateError" && error.cause === PROJECT_UNAVAILABLE;
 
 export class ThreadWorktreeRestore extends Context.Service<
   ThreadWorktreeRestore,

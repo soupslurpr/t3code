@@ -19,6 +19,7 @@ import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
+  CODEX_NO_HOOK_ARGS,
   codexExecLaunchArgs,
   codexMcpListLaunchArgs,
   resolveCodexLaunchArgs,
@@ -34,14 +35,24 @@ import {
   getModelSelectionStringOptionValue,
   readCustomModelEntries,
 } from "@t3tools/shared/model";
-import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
+import {
+  getCodexServiceTierOptionValue,
+  selectedCodexAccessProgram,
+  codexCyberAccess,
+} from "../codexModelOptions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { makeCodexImageConditionEvaluator } from "./CodexImageConditionEvaluator.ts";
 
 const CODEX_TIMEOUT_MS = 180_000;
 const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
+const CODEX_CLI_ACCESS_PROGRAMS = {
+  standard: "standard",
+  daybreakBlue: "daybreak_blue",
+  daybreakRed: "daybreak_red",
+} as const;
 // Plugins/apps add MCP servers; use trailing config overrides because --disable loses to user -c flags.
 // Codex also reads the legacy connectors key for apps.
-const CODEX_NO_PLUGIN_ARGS = [
+export const CODEX_NO_PLUGIN_ARGS = [
   "--config",
   "features.connectors=false",
   "--config",
@@ -52,15 +63,15 @@ const CODEX_NO_PLUGIN_ARGS = [
 const CodexMcpServers = Schema.fromJsonString(
   Schema.Array(Schema.Struct({ name: Schema.String, enabled: Schema.Boolean })),
 );
-const decodeCodexMcpServers = Schema.decodeEffect(CodexMcpServers);
+export const decodeCodexMcpServers = Schema.decodeEffect(CodexMcpServers);
 
 // mcp_servers={} merges instead of replacing; disable named entries and quote dotted names.
-const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
+export const codexMcpServersOff = (names: ReadonlyArray<string>): string | null =>
   names.length === 0
     ? null
     : `mcp_servers={${names.map((name) => `${JSON.stringify(name)}={enabled=false}`).join(",")}}`;
 // Codex splits -c keys at the first "=" and on every dot, so only those names take a dotted flag.
-const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
+export const codexMcpServerOffFlags = (names: ReadonlyArray<string>) =>
   names.flatMap((name) =>
     name.includes(".") || name.includes("=")
       ? []
@@ -108,6 +119,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
   const commandSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverConfig = yield* Effect.service(ServerConfig.ServerConfig);
   const resolvedEnvironment = environment ?? process.env;
+  const evaluateImageCondition = yield* makeCodexImageConditionEvaluator(
+    codexConfig,
+    resolvedEnvironment,
+    Effect.map(getSnapshot, (snapshot) => snapshot.models),
+    resolveRuntime,
+  );
 
   const readStreamAsString = <E>(
     operation: string,
@@ -321,6 +338,15 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
       const serviceTier =
         resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      const cyberAccessProgram = yield* selectedCodexAccessProgram(
+        modelSelection,
+        fellBack ? undefined : codexCyberAccess(models, model),
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({ operation, detail: "Invalid Codex access program.", cause }),
+        ),
+      );
       const binary = effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),
@@ -377,13 +403,12 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           model,
           "--config",
           `model_reasoning_effort="${reasoningEffort}"`,
-          // Current Codex gives hooks precedence over the historical codex_hooks alias.
-          "--config",
-          "features.codex_hooks=false",
-          "--config",
-          "features.hooks=false",
+          ...CODEX_NO_HOOK_ARGS,
           ...(disableDaybreak ? ["--config", "daybreak=false"] : []),
           ...(serviceTier ? ["--config", `service_tier="${serviceTier}"`] : []),
+          ...(cyberAccessProgram
+            ? ["--cyber-access-program", CODEX_CLI_ACCESS_PROGRAMS[cyberAccessProgram]]
+            : []),
           "--output-schema",
           schemaPath,
           "--output-last-message",
@@ -483,7 +508,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     }).pipe(Effect.ensuring(cleanup));
   });
 
-  return TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
-    enforcesOutputSchema: true,
-  });
+  return {
+    ...TextGenerationOperations.fromRunner("CodexTextGeneration", runCodexJson, {
+      enforcesOutputSchema: true,
+    }),
+    evaluateImageCondition,
+    imageConditionTokenUsage: "exact" as const,
+  };
 });

@@ -2499,6 +2499,68 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         ]);
       }),
     );
+
+    it.effect("lists all current antigravity models beyond the large-catalog cap", () =>
+      Effect.gen(function* () {
+        const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+        const antigravityCurrentSlugs = [
+          "gemini-4-neon",
+          "gemini-4-carbon",
+          "gemini-4-argon",
+          "gemini-4-hydrogen",
+          "gemini-pro-orchestrator-neon",
+          "gemini-pro-orchestrator",
+          "gemini-pro-orchestrator-argon",
+          "gemini-3.8-flash",
+          "claude-opus-5-5",
+          "claude-sonnet-5-5",
+          "gpt-oss-120b-medium",
+        ];
+        const antigravityCatalog: ReadonlyArray<ServerProvider> = [
+          {
+            ...providerSnapshot({
+              instanceId: antigravityInstanceId,
+              driver: ProviderDriverKind.make("antigravity"),
+            }),
+            displayName: "Antigravity",
+            models: [
+              ...antigravityCurrentSlugs.map((slug) => model(slug)),
+              model("gemini-2.5-legacy", { isLegacy: true }),
+            ],
+          },
+        ];
+        const capabilities = yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* service.capabilities(scope, {});
+        }).pipe(
+          Effect.provide(
+            layerOrchestratorMcp({
+              settings: {},
+              providers: antigravityCatalog,
+              adapterInstanceIds: [antigravityInstanceId],
+              wrapThreads: (real) =>
+                ThreadManagementService.ThreadManagementService.of({
+                  ...real,
+                  getThreadRecords: () =>
+                    Effect.succeed(
+                      parentProjection([], {
+                        instanceId: antigravityInstanceId,
+                        model: "gemini-4-neon",
+                      }),
+                    ),
+                }),
+            }),
+          ),
+        );
+        assert.deepEqual(listing(capabilities), [
+          {
+            id: antigravityInstanceId,
+            models: antigravityCurrentSlugs,
+            omitted: 1,
+          },
+        ]);
+      }),
+    );
   });
 
   it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(

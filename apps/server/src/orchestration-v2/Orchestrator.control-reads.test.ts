@@ -4628,6 +4628,13 @@ it.effect.each<{
         '1969-01-01T00:00:00.000Z', '{"obsolete":true}'),
         ('rolled-back-run', ${threadId}, -1, 'codex', 'rolled_back', '1969-01-01T00:00:00.000Z',
         '1969-01-01T00:00:00.000Z', '{"obsolete":true}')`;
+      // A side chat keeps its parent's history from the start, so it reads the runs behind it.
+      if (scenario.sideChat)
+        yield* sql`UPDATE orchestration_v2_projection_runs
+        SET payload_json = json_set(
+          (SELECT payload_json FROM orchestration_v2_projection_runs WHERE run_id = ${run.id}),
+          '$.id', run_id, '$.ordinal', 1, '$.status', status)
+        WHERE run_id IN ('obsolete-run', 'rolled-back-run')`;
       yield* sql`INSERT INTO orchestration_v2_projection_run_attempts
       (attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider,
         provider_thread_id, status, payload_json)
