@@ -59,7 +59,16 @@ export const layer = (
           guard && !guard(current) ? current : applyServerSettingsPatch(current, patch),
         );
       const host = SourceControlHost.SourceControlHost.of({
-        settings: { get: Ref.get(settings), getWithSecrets: () => Ref.get(settings), update },
+        settings: {
+          get: Ref.get(settings),
+          getWithSecrets: () => Ref.get(settings),
+          update,
+          updateWith: (transform) =>
+            Ref.updateAndGet(settings, (current) => {
+              const patch = transform(current);
+              return patch === undefined ? current : applyServerSettingsPatch(current, patch);
+            }),
+        },
         process: {
           run:
             options.process?.run ??

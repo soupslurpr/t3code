@@ -438,6 +438,7 @@ export const make = (
       if (listingBytes > LISTING_MAX_BYTES) return undefined;
       const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
       let pending = "";
+      const untrackedPaths: string[] = [];
       while (chunks.length > 0) {
         let part = pending;
         while (chunks.length > 0 && part.length < LISTING_PART_BYTES) {
@@ -455,7 +456,7 @@ export const make = (
             fields[field]!.slice(1).split(" ");
           const entryPath = fields[field + 1]!;
           // U+FFFD marks a name that is not UTF-8 and so cannot be fed back to Git from here.
-          if (entryPath.includes("�")) return undefined;
+          if (entryPath.includes("\uFFFD")) return undefined;
           if (
             !staged(entryPath) ||
             oldMode === "000000" ||
@@ -491,6 +492,7 @@ export const make = (
             if (dropped.has(entry.path) || renamed.has(entry.path)) {
               updates.push(`0 ${entry.oid}\t${entry.path}`);
             } else {
+              untrackedPaths.push(entry.path.slice(input.prefix.length));
               kept.add(entry.oid);
             }
           }
@@ -527,7 +529,7 @@ export const make = (
       }
       // A record without its end is a cut listing; the paths after it were never checked.
       if (pending + decoder.decode() !== "") return undefined;
-      return { tree: meta.tree, checksum: meta.checksum };
+      return { tree: meta.tree, checksum: meta.checksum, untrackedPaths };
     },
     (effect, input) =>
       effect.pipe(

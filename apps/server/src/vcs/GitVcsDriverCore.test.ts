@@ -5900,6 +5900,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         }
         yield* git(cwd, ["add", "."]);
         yield* git(cwd, ["update-index", "--chmod=+x", "mode-only.sh"]);
+        if ((yield* HostProcess.Platform) !== "win32") {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          // The preview compares the merge base with the working tree, including its mode.
+          yield* fileSystem.chmod(path.join(cwd, "mode-only.sh"), 0o755);
+        }
         yield* git(cwd, ["commit", "-m", "rename and add files"]);
         const preview = yield* driver.getReviewDiffPreview({
           cwd,
@@ -5910,6 +5916,10 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
 
         for (const path of ["renamed.md", "[literal].txt", " leading.txt", "mode-only.sh"]) {
           const stat = branch.files!.find((file) => file.path === path)!;
+          assert.isDefined(
+            stat,
+            `Missing ${JSON.stringify(path)} in ${JSON.stringify(branch.files)}`,
+          );
           const request = yield* decodeReviewDiffPreviewInput({
             cwd,
             baseRef: initialBranch,
@@ -10038,6 +10048,7 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           path: pathService.join(worktreesRoot, "never-registered"),
         });
 
+        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), stalePath);
         yield* driver.pruneWorktrees({ cwd, path: livePath, branch: "feature/stale" });
 
         // Windows cannot delete a folder an agent has open, so an emptied one is used as it is.
@@ -10055,6 +10066,36 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         assert.isTrue(NodeFS.existsSync(livePath));
         yield* fileSystem.rename(`${awayPath}-unmounted`, awayPath);
         assert.equal(yield* git(awayPath, ["status", "--porcelain"]), "");
+      }),
+    );
+
+    it.effect("removes only the selected registration when a worktree is already gone", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const worktreesRoot = yield* makeTmpDir("git-worktrees-");
+        const stalePath = pathService.join(worktreesRoot, "stale");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        yield* driver.createWorktree({
+          cwd,
+          path: stalePath,
+          refName: initialBranch,
+          newRefName: "feature/stale-remove",
+        });
+        yield* fileSystem.remove(stalePath, { recursive: true });
+
+        yield* driver.removeWorktree({
+          cwd,
+          path: pathService.join(worktreesRoot, "never-registered"),
+        });
+
+        const registered = () => git(cwd, ["worktree", "list", "--porcelain"]);
+        assert.include(yield* registered(), stalePath);
+        yield* driver.removeWorktree({ cwd, path: stalePath });
+        assert.notInclude(yield* registered(), stalePath);
       }),
     );
 

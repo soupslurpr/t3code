@@ -1,5 +1,6 @@
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ExecutionEnvironmentCapabilities } from "@t3tools/contracts/environment";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -792,6 +793,19 @@ export function applyServerSettingsPatch(
     ...nextWithReplacements,
     textGenerationModelSelection: createModelSelection(instanceId, model, options),
   };
+}
+
+/** Older servers decode missing preference fields as null and ignore their patches. */
+export function supportsServerModelPreferences(
+  settings: Pick<ServerSettings, "favorites" | "providerModelPreferences"> | null | undefined,
+  capabilities?: Pick<ExecutionEnvironmentCapabilities, "modelPreferences">,
+): boolean {
+  if (!settings) return false;
+  return (
+    capabilities?.modelPreferences ??
+    // Upstream servers shipped persisted preferences before this capability.
+    (settings.favorites !== null || settings.providerModelPreferences !== null)
+  );
 }
 
 export function resolveModelPreferences(

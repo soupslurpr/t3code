@@ -11,6 +11,7 @@ import {
 import {
   ClientSettingsSchema,
   ClaudeSettings,
+  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   requiredScopesForProjectMutation,
   resolveIdleCompaction,
@@ -47,7 +48,7 @@ describe("storage cleanup settings", () => {
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
-      worktreeKeepWhen: "uncommitted-changes",
+      worktreeKeepWhen: "any-local-files",
       browserArtifactsAfterDays: null,
       logsAfterDays: null,
     });
@@ -66,7 +67,7 @@ describe("storage cleanup settings", () => {
       },
     });
     expect(settings.worktreeCleanup).toMatchObject({
-      rules: { worktreeKeepWhen: "uncommitted-changes" },
+      rules: { worktreeKeepWhen: "any-local-files" },
     });
     expect(
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "tracked-changes" } }),
@@ -74,6 +75,18 @@ describe("storage cleanup settings", () => {
     expect(() =>
       decodeServerSettingsPatch({ storageCleanup: { worktreeKeepWhen: "unknown" } }),
     ).toThrow();
+  });
+});
+
+describe("ClientSettings math rendering", () => {
+  it("enables math rendering by default and preserves explicit preferences", () => {
+    expect(DEFAULT_CLIENT_SETTINGS.mathRenderingEnabled).toBe(true);
+    expect(decodeClientSettings({}).mathRenderingEnabled).toBe(true);
+    for (const mathRenderingEnabled of [true, false]) {
+      const preference = { mathRenderingEnabled };
+      expect(encodeClientSettings(decodeClientSettings(preference))).toMatchObject(preference);
+    }
+    expect(() => decodeClientSettings({ mathRenderingEnabled: "yes" })).toThrow();
   });
 });
 
@@ -403,3 +416,19 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("usage-limit recovery defaults", () => {
+  it.each([undefined, false, true])(
+    "preserves explicit choices through stored settings: %s",
+    (value) => {
+      const settings = decodeServerSettings(
+        value === undefined ? {} : { autoResumeLimitedThreads: value },
+      );
+      expect(settings.autoResumeLimitedThreads).toBe(value ?? true);
+      expect(decodeServerSettings(encodeServerSettings(settings)).autoResumeLimitedThreads).toBe(
+        value ?? true,
+      );
+      expect(settings.snoozeLimitedThreads).toBe(false);
+    },
+  );
+});

@@ -18,6 +18,7 @@ import {
   modelPreferencesMigrationPatch,
   resolveModelFavoriteSlug,
   resolveModelPreferences,
+  supportsServerModelPreferences,
 } from "@t3tools/shared/serverSettings";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -93,7 +94,7 @@ import { useSelectedThreadWorktree } from "../../state/use-selected-thread-workt
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
 import { threadAllowsProviderSwitch } from "../../state/thread-provider-switching";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
-import { mobilePreferencesAtom } from "../../state/preferences";
+import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useNewTaskFlow } from "./new-task-flow-provider";
 import { ScreenContent } from "../../components/ui/ScreenContent";
@@ -355,6 +356,14 @@ function ThreadSettingsSessionProvider(
     props.environmentId ? environmentCatalog.stateAtom(props.environmentId) : null,
   ).data;
   const connectionGeneration = connection?.phase === "connected" ? connection.generation : null;
+  const serverModelPreferences = supportsServerModelPreferences(
+    settings,
+    config?.environment.capabilities,
+  );
+  const saveLocalPreferences = useAtomCommand(
+    saveMobilePreferences,
+    "local model favorites update",
+  );
   const pendingFavorites = useRef(
     new Map<string, { favorite: boolean; settings: ServerSettings; pending: boolean }>(),
   );
@@ -389,6 +398,7 @@ function ThreadSettingsSessionProvider(
     if (
       !props.environmentId ||
       !settings ||
+      !serverModelPreferences ||
       !AsyncResult.isSuccess(preferences) ||
       connectionGeneration === null ||
       attemptedMigrationGenerations.get(props.environmentId) === connectionGeneration
@@ -405,6 +415,7 @@ function ThreadSettingsSessionProvider(
     props.environmentId,
     saveSettings,
     settings,
+    serverModelPreferences,
   ]);
   // A favorite saved under an alias sits on its catalog row, in the catalog the rows come from.
   const catalogProviders = serverConfigForCwd(config, props.cwd)?.providers ?? [];
@@ -430,6 +441,27 @@ function ThreadSettingsSessionProvider(
     const currentConfig = registry.get(environmentServerConfigsAtom).get(environmentId);
     const currentSettings = currentConfig?.settings;
     if (!currentSettings) return;
+    if (!supportsServerModelPreferences(currentSettings, currentConfig?.environment.capabilities)) {
+      void Haptics.selectionAsync();
+      void saveLocalPreferences({
+        transform: (current) => {
+          const favorites = current.modelFavorites ?? [];
+          const provider = option.selection.instanceId;
+          const model = option.selection.model;
+          const exists = favorites.some(
+            (favorite) => favorite.provider === provider && favorite.model === model,
+          );
+          return {
+            modelFavorites: exists
+              ? favorites.filter(
+                  (favorite) => favorite.provider !== provider || favorite.model !== model,
+                )
+              : [...favorites, { provider, model }],
+          };
+        },
+      });
+      return;
+    }
     const providers = serverConfigForCwd(currentConfig, props.cwd)?.providers ?? [];
     const row = { provider: option.selection.instanceId, model: option.slug };
     const favorites = resolveModelPreferences(currentSettings, {
