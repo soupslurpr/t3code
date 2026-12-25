@@ -4,9 +4,13 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EnvironmentId,
+  MessageId,
   ProjectId,
+  ScheduledTaskId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { GitCommandError } from "@t3tools/contracts/git";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
@@ -47,11 +51,15 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as McpSessionRegistryTestkit from "./mcp/McpSessionRegistry.testkit.ts";
+import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "./orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as RuntimePolicy from "./orchestration-v2/RuntimePolicy.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
@@ -74,6 +82,7 @@ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
+import { TRIAL_SAFE_MODE_ENV } from "./trialSafeMode.ts";
 import * as ThreadMonitorTestkit from "./threadMonitor/ThreadMonitor.testkit.ts";
 import { ThreadMonitorService } from "./threadMonitor/ThreadMonitorService.ts";
 import * as ServerSettings from "./serverSettings.ts";
@@ -199,6 +208,7 @@ const layerStartupDependencies = (options: {
   ) => Effect.Effect<ProjectService.ProjectService["Service"]>;
   readonly launchThread?: ThreadLaunch.ThreadLaunchService["Service"]["launch"];
   readonly launcherClient?: ServiceLauncherClient.ServiceLauncherClient["Service"];
+  readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
 }) => {
   const layerDatabase = Sqlite.layerMemory;
   const layerConfig = Layer.effect(
@@ -271,7 +281,7 @@ const layerStartupDependencies = (options: {
     Layer.provideMerge(
       Layer.mergeAll(
         ProjectionStore.layer,
-        ProviderAdapterRegistry.layerFromAdapters([]),
+        ProviderAdapterRegistry.layerFromAdapters(options.adapters ?? []),
         ProviderContinuationRequests.layer,
         McpProviderSessions.layer,
         McpSessionRegistryTestkit.layer,
@@ -879,4 +889,111 @@ it.effect("automatic pull only updates enabled, behind, clean default-branch che
     ).pipe(Effect.provide([git, workflow]));
     assert.deepStrictEqual(pulled, ["/inherited"]);
   }),
+);
+
+it.effect(
+  "preserves in-flight runs and pending effects across startup and shutdown when T3CODE_TRIAL_SAFE_MODE=1",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-trial-lifecycle-" });
+      const instanceId = ProviderInstanceId.make("codex");
+      const threadId = ThreadId.make("thread:trial-lifecycle");
+      const codexAdapter = {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+        openSession: () => Effect.die("Trial safe mode must not launch a provider"),
+      } as ProviderAdapter.ProviderAdapter["Service"];
+      const dependencies = layerStartupDependencies({
+        cwd,
+        adapters: [codexAdapter],
+        settings: {
+          providerInstances: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              config: {},
+            },
+          },
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        let sessionShutdownCalls = 0;
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("trial-create-thread"),
+          threadId,
+          projectId: ProjectId.make("trial-project"),
+          title: "Trial lifecycle thread",
+          modelSelection: { instanceId, model: "gpt-5.6-codex" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const dispatchCommandId = CommandId.make("trial-start-turn");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: dispatchCommandId,
+          threadId,
+          messageId: MessageId.make("trial-msg-1"),
+          text: "Scheduled check",
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "server",
+          scheduledTaskId: ScheduledTaskId.make("trial-sched-1"),
+          dispatchMode: { type: "start_immediately" },
+        });
+
+        const beforeRuns = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+        const beforeEffects = yield* outbox.listByCommandId(dispatchCommandId);
+        assert.lengthOf(beforeRuns, 1);
+        assert.equal(beforeRuns[0]?.status, "starting");
+        assert.lengthOf(beforeEffects, 1);
+        assert.equal(beforeEffects[0]?.status, "pending");
+
+        // Boot ServerRuntimeStartup inside an inner scope, reach readiness, then shut down cleanly.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
+            yield* startup.markHttpListening;
+            yield* startup.awaitCommandReady;
+            const readyRuns = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+            const readyEffects = yield* outbox.listByCommandId(dispatchCommandId);
+            assert.equal(readyRuns[0]?.status, "starting");
+            assert.equal(readyEffects[0]?.status, "pending");
+          }).pipe(
+            Effect.provide(ServerRuntimeStartup.layerWithOptions()),
+            Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
+              ...sessions,
+              shutdown: Effect.sync(() => {
+                sessionShutdownCalls += 1;
+              }).pipe(Effect.andThen(sessions.shutdown)),
+            }),
+            Effect.provideService(ServerActivation, Effect.void),
+            Effect.provideService(HostProcess.Environment, { [TRIAL_SAFE_MODE_ENV]: "1" }),
+          ),
+        );
+
+        // Resource cleanup ran, while startup and shutdown reconciliation left DB runs/effects untouched.
+        assert.equal(sessionShutdownCalls, 1);
+        const afterRuns = (yield* projections.getThreadRecords(threadId, ["runs"])).runs;
+        const afterEffects = yield* outbox.listByCommandId(dispatchCommandId);
+        assert.lengthOf(afterRuns, 1);
+        assert.equal(afterRuns[0]?.status, "starting");
+        assert.lengthOf(afterEffects, 1);
+        assert.equal(afterEffects[0]?.status, "pending");
+      }).pipe(Effect.provide(dependencies));
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

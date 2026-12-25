@@ -4628,6 +4628,7 @@ describe("settled worktree rechecks", () => {
         ]);
         yield* fixture.activate(Stream.empty);
         yield* TestClock.adjust("2 hours");
+        yield* fixture.service.drain;
         expect(fixture.snapshotReads()).toBe(0);
         expect(fixture.gitInspections()).toBe(0);
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
