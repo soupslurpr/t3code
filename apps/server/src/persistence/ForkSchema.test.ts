@@ -414,7 +414,7 @@ it.effect("rolls back if an incremental fork migration omits a declared schema o
 
     const exit = yield* Effect.exit(runMigrations({ forkMigrations: migrations }));
     assert.isTrue(Exit.isFailure(exit));
-    assert.include(String(exit), "did not create idx_missing_index");
+    assert.include(String(exit), "unexpected or missing schema for idx_missing_index");
     assert.lengthOf((yield* ledgers).fork, 16);
     const sql = yield* SqlClient.SqlClient;
     assert.deepStrictEqual(
@@ -422,6 +422,92 @@ it.effect("rolls back if an incremental fork migration omits a declared schema o
       [],
     );
   }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect(
+  "rolls back an incremental migration that creates undeclared, premature, or damaging schema changes and permits a corrected retry",
+  () =>
+    Effect.gen(function* () {
+      yield* releasedFork;
+      const sql = yield* SqlClient.SqlClient;
+
+      // Case 1: undeclared index on an incremental table rolls back cleanly.
+      const withUndeclaredIndex: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY, target_id TEXT NOT NULL)`;
+            yield* sql`CREATE INDEX idx_sample_follows_undeclared ON sample_follows(target_id)`;
+          }),
+        },
+      ];
+      const undeclaredExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withUndeclaredIndex }),
+      );
+      assert.isTrue(Exit.isFailure(undeclaredExit));
+      assert.include(String(undeclaredExit), "idx_sample_follows_undeclared");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.deepStrictEqual(
+        yield* sql`SELECT name FROM sqlite_schema WHERE name IN ('sample_follows', 'idx_sample_follows_undeclared')`,
+        [],
+      );
+
+      // Case 2: premature creation of a future migration's table rolls back cleanly.
+      const withPrematureFuture: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`CREATE TABLE sample_aliases (alias TEXT PRIMARY KEY)`;
+          }),
+        },
+        {
+          id: 18,
+          name: "SampleAliases",
+          objects: ["sample_aliases"],
+          up: sql`CREATE TABLE sample_aliases (alias TEXT PRIMARY KEY)`.pipe(Effect.asVoid),
+        },
+      ];
+      const prematureExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withPrematureFuture }),
+      );
+      assert.isTrue(Exit.isFailure(prematureExit));
+      assert.include(String(prematureExit), "sample_aliases");
+      assert.lengthOf((yield* ledgers).fork, 16);
+
+      // Case 3: damaging an existing baseline index rolls back cleanly.
+      const withBaselineDamage: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`DROP INDEX idx_thread_monitors_cancellation_requested`;
+          }),
+        },
+      ];
+      const damageExit = yield* Effect.exit(runMigrations({ forkMigrations: withBaselineDamage }));
+      assert.isTrue(Exit.isFailure(damageExit));
+      assert.include(String(damageExit), "idx_thread_monitors_cancellation_requested");
+      assert.lengthOf((yield* ledgers).fork, 16);
+
+      // Corrected retry succeeds and validates cleanly on the next startup.
+      const repaired = yield* runMigrations({ forkMigrations: sampleIncrementalMigrations });
+      assert.deepStrictEqual(repaired, [
+        [17, "SampleFollows"],
+        [18, "SampleAliases"],
+      ]);
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(
+        yield* runMigrations({ forkMigrations: sampleIncrementalMigrations }),
+        [],
+      );
+    }).pipe(Effect.provide([memory, NodeServices.layer])),
 );
 
 it.effect("refuses non-consecutive incremental fork migration definitions", () =>

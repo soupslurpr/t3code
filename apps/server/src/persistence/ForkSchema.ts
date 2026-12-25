@@ -339,19 +339,10 @@ export const applyForkMigration = Effect.fn("applyForkMigration")(function* (
         );
       }
       yield* migration.up;
-      if (migration.objects && migration.objects.length > 0) {
-        const created = yield* sql<{ name: string }>`
-          SELECT name FROM sqlite_schema WHERE sql IS NOT NULL AND name COLLATE NOCASE IN ${sql.in(migration.objects)}`;
-        const createdLower = new Set(created.map((row) => row.name.toLowerCase()));
-        for (const objectName of migration.objects) {
-          if (!createdLower.has(objectName.toLowerCase())) {
-            return yield* invalid(
-              `incremental fork migration ${migration.id}_${migration.name} did not create ${objectName}`,
-            );
-          }
-        }
-      }
       yield* sql`INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (${migration.id}, ${migration.name})`;
+      // Validate the entire resulting schema inside the transaction so undeclared objects,
+      // missing declared objects, or accidental baseline mutations roll back atomically.
+      yield* inspectForkSchema(manifest, incremental);
       return [[migration.id, migration.name] as const];
     }),
   );
