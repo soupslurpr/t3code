@@ -314,6 +314,16 @@ export const bootstrapForkSchema = Effect.fn("bootstrapForkSchema")(function* (
   );
 });
 
+const snapshotSchemaObjects = Effect.fn("ForkSchema.snapshotSchemaObjects")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly type: string; readonly name: string }>`
+    SELECT type, name FROM sqlite_master
+    WHERE type IN ('table', 'index', 'trigger', 'view') AND name NOT LIKE 'sqlite_%'
+    ORDER BY type, name
+  `;
+  return new Map(rows.map((row) => [`${row.type}:${row.name}`, row] as const));
+});
+
 export const applyForkMigration = Effect.fn("applyForkMigration")(function* (
   manifest: Manifest,
   migration: ForkIncrementalMigration,
@@ -338,11 +348,39 @@ export const applyForkMigration = Effect.fn("applyForkMigration")(function* (
           `out-of-order incremental fork migration ${migration.id}_${migration.name}`,
         );
       }
+      const beforeObjects = yield* snapshotSchemaObjects();
       yield* migration.up;
       yield* sql`INSERT INTO effect_sql_fork_migrations (migration_id, name) VALUES (${migration.id}, ${migration.name})`;
-      // Validate the entire resulting schema inside the transaction so undeclared objects,
-      // missing declared objects, or accidental baseline mutations roll back atomically.
-      yield* inspectForkSchema(manifest, incremental);
+      // Compare the full SQLite catalog before/after and re-validate the complete schema + upstream
+      // ledger inside the transaction so undeclared tables/indexes, accidental drops, or ledger
+      // mutations roll back atomically.
+      const afterObjects = yield* snapshotSchemaObjects();
+      const declaredNames = new Set(migration.objects ?? []);
+      for (const [key, row] of afterObjects) {
+        if (!beforeObjects.has(key) && !declaredNames.has(row.name)) {
+          return yield* invalid(
+            `unexpected schema object added by fork migration ${migration.id}_${migration.name}: ${row.type} ${row.name}`,
+          );
+        }
+      }
+      for (const [key, row] of beforeObjects) {
+        if (!afterObjects.has(key)) {
+          return yield* invalid(
+            `schema object removed by fork migration ${migration.id}_${migration.name}: ${row.type} ${row.name}`,
+          );
+        }
+      }
+      const postState = yield* inspectForkSchema(manifest, incremental);
+      if (
+        !postState.installed ||
+        postState.upstream.length !== manifest.length ||
+        postState.preview ||
+        postState.pendingForkMigrations.some((entry) => entry.id === migration.id)
+      ) {
+        return yield* invalid(
+          `fork migration ${migration.id}_${migration.name} left upstream or fork ledger inconsistent`,
+        );
+      }
       return [[migration.id, migration.name] as const];
     }),
   );

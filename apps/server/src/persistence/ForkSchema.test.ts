@@ -496,6 +496,70 @@ it.effect(
       assert.include(String(damageExit), "idx_thread_monitors_cancellation_requested");
       assert.lengthOf((yield* ledgers).fork, 16);
 
+      // Case 4: adding an undeclared standalone table rolls back cleanly.
+      const withUndeclaredTable: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`CREATE TABLE undeclared_side_table (id TEXT PRIMARY KEY)`;
+          }),
+        },
+      ];
+      const undeclaredTableExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withUndeclaredTable }),
+      );
+      assert.isTrue(Exit.isFailure(undeclaredTableExit));
+      assert.include(String(undeclaredTableExit), "undeclared_side_table");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.isEmpty(
+        yield* sql`SELECT name FROM sqlite_master WHERE name = 'undeclared_side_table'`,
+      );
+
+      // Case 5: adding an undeclared index on an upstream table rolls back cleanly.
+      const withUndeclaredUpstreamIndex: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`CREATE INDEX idx_undeclared_upstream_msg ON projection_thread_messages(message_id)`;
+          }),
+        },
+      ];
+      const undeclaredIndexExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withUndeclaredUpstreamIndex }),
+      );
+      assert.isTrue(Exit.isFailure(undeclaredIndexExit));
+      assert.include(String(undeclaredIndexExit), "idx_undeclared_upstream_msg");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.isEmpty(
+        yield* sql`SELECT name FROM sqlite_master WHERE name = 'idx_undeclared_upstream_msg'`,
+      );
+
+      // Case 6: deleting an upstream migration ledger row rolls back cleanly.
+      const withUpstreamLedgerDelete: ReadonlyArray<ForkIncrementalMigration> = [
+        {
+          id: 17,
+          name: "SampleFollows",
+          objects: ["sample_follows"],
+          up: Effect.gen(function* () {
+            yield* sql`CREATE TABLE sample_follows (follower_id TEXT PRIMARY KEY)`;
+            yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = (SELECT MAX(migration_id) FROM effect_sql_migrations)`;
+          }),
+        },
+      ];
+      const ledgerDeleteExit = yield* Effect.exit(
+        runMigrations({ forkMigrations: withUpstreamLedgerDelete }),
+      );
+      assert.isTrue(Exit.isFailure(ledgerDeleteExit));
+      assert.include(String(ledgerDeleteExit), "upstream or fork ledger inconsistent");
+      assert.lengthOf((yield* ledgers).fork, 16);
+      assert.strictEqual((yield* ledgers).upstream.length, 182);
+
       // Corrected retry succeeds and validates cleanly on the next startup.
       const repaired = yield* runMigrations({ forkMigrations: sampleIncrementalMigrations });
       assert.deepStrictEqual(repaired, [
