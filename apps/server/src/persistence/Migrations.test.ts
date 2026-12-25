@@ -17,7 +17,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { forkMigrationManifest } from "./ForkSchema.ts";
+import { forkIncrementalMigrations, forkMigrationManifest } from "./ForkSchema.ts";
 import { BUILD_MIGRATION_HEAD, migrationManifest, runMigrations } from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
@@ -110,10 +110,13 @@ describe("runMigrations", () => {
       );
       assert.deepStrictEqual(
         steps.map((step) => step && { current: step.current, total: step.total }),
-        Array.from({ length: v2Migrations.length + 1 }, (_, index) => ({
-          current: index + 1,
-          total: v2Migrations.length + 1,
-        })),
+        Array.from(
+          { length: v2Migrations.length + 1 + forkIncrementalMigrations.length },
+          (_, index) => ({
+            current: index + 1,
+            total: v2Migrations.length + 1 + forkIncrementalMigrations.length,
+          }),
+        ),
       );
       assert.isTrue(steps.some((step) => step?.long));
       assert.deepStrictEqual(loggedSteps, steps);
@@ -164,7 +167,13 @@ describe("runMigrations", () => {
         ),
         [...forkMigrationManifest],
       );
-      assert.deepStrictEqual(steps, [{ current: 1, total: 1 }]);
+      assert.deepStrictEqual(
+        steps,
+        Array.from({ length: 1 + forkIncrementalMigrations.length }, (_, index) => ({
+          current: index + 1,
+          total: 1 + forkIncrementalMigrations.length,
+        })),
+      );
       assert.deepStrictEqual(loggedSteps, steps);
       assert.isNull(yield* Ref.get(current));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

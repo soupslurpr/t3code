@@ -10,7 +10,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Tracer from "effect/Tracer";
 
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
-import { type ForkIncrementalMigration, forkBaselineManifest } from "./ForkSchema.ts";
+import {
+  type ForkIncrementalMigration,
+  forkBaselineManifest,
+  forkMigrationManifest,
+} from "./ForkSchema.ts";
 import { migrationManifest, runMigrations } from "./Migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 
@@ -58,7 +62,7 @@ it.effect.each([false, true])(
         const sql = yield* SqlClient.SqlClient;
         yield* sql`ALTER TABLE projection_thread_messages ADD COLUMN system_event_json TEXT`;
       }
-      yield* runMigrations();
+      yield* runMigrations({ forkMigrations: [] });
       assert.deepStrictEqual(yield* catalog, expected[0]);
       const { upstream: main, fork } = yield* ledgers;
       assert.deepStrictEqual(
@@ -78,10 +82,10 @@ it.effect("rolls back every fork object when bootstrap fails, then retries", () 
     const sql = yield* SqlClient.SqlClient;
     yield* sql`ALTER TABLE projection_thread_messages RENAME TO parked_messages`;
     const before = yield* catalog;
-    assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations())));
+    assert.isTrue(Exit.isFailure(yield* Effect.exit(runMigrations({ forkMigrations: [] }))));
     assert.deepStrictEqual(yield* catalog, before);
     yield* sql`ALTER TABLE parked_messages RENAME TO projection_thread_messages`;
-    yield* runMigrations();
+    yield* runMigrations({ forkMigrations: [] });
     assert.lengthOf((yield* ledgers).fork, 16);
   }).pipe(Effect.provide(memory)),
 );
@@ -130,7 +134,10 @@ it.effect("adopts a populated released database without reading saved images or 
       },
     });
     yield* sql`PRAGMA query_only = ON`;
-    assert.deepStrictEqual(yield* runMigrations().pipe(Effect.withTracer(tracer)), []);
+    assert.deepStrictEqual(
+      yield* runMigrations({ forkMigrations: [] }).pipe(Effect.withTracer(tracer)),
+      [],
+    );
     assert.isTrue(queries.some((query) => query.includes("effect_sql_fork_migrations")));
     assert.isFalse(
       queries.some((query) =>
@@ -431,4 +438,18 @@ it.effect("refuses non-consecutive incremental fork migration definitions", () =
     assert.isTrue(Exit.isFailure(exit));
     assert.include(String(exit), "expected id 17");
   }).pipe(Effect.provide([memory, NodeServices.layer])),
+);
+
+it.effect(
+  "upgrades a released F16 fixture through the active default fork manifest and stays read-only after",
+  () =>
+    Effect.gen(function* () {
+      yield* releasedFork;
+      const sql = yield* SqlClient.SqlClient;
+      const expectedIncremental = forkMigrationManifest.slice(forkBaselineManifest.length);
+      assert.deepStrictEqual(yield* runMigrations(), expectedIncremental);
+      assert.lengthOf((yield* ledgers).fork, forkMigrationManifest.length);
+      yield* sql`PRAGMA query_only = ON`;
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide([memory, NodeServices.layer])),
 );
