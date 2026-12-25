@@ -10,6 +10,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as RcMap from "effect/RcMap";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -62,6 +63,7 @@ import {
   type CodexResetCreditsSummary,
 } from "./codexUsageLimits.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { codexAccessProgramOptionDescriptors } from "../codexModelOptions.ts";
 import packageJson from "../../package.json" with { type: "json" };
 const isCodexAppServerSpawnError = Schema.is(CodexErrors.CodexAppServerSpawnError);
 
@@ -172,6 +174,7 @@ export interface CodexAppServerProviderSnapshot {
   /** Undefined when `config/read` failed, so T3 cannot know Codex's default program. */
   readonly daybreakEnabled?: boolean | undefined;
   readonly cyberAccessProgramsUnavailable?: boolean | undefined;
+  readonly config?: CodexSchema.V2Config | undefined;
   readonly skills: ReadonlyArray<ServerProviderSkill>;
   readonly supportedRuntimeModes?: ReadonlyArray<RuntimeMode> | undefined;
 }
@@ -208,15 +211,19 @@ const REASONING_EFFORT_LABELS: Readonly<Record<string, string>> = {
 };
 
 const DEFAULT_SERVICE_TIER_ID = "default";
+// https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime
+const CODEX_PROMPT_CACHE_MINIMUM_LIFETIME_MS = 30 * 60 * 1_000;
+/** Matches the documented GPT-5.6-and-later minimum, leaving other model families unknown. */
+function hasDocumentedPromptCacheMinimum(model: string): boolean {
+  const version = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/u.exec(codexModelFamily(model));
+  if (version === null) return false;
+  const major = Number(version[1]);
+  const minor = Number(version[2] ?? 0);
+  return major > 5 || (major === 5 && minor >= 6);
+}
 
 const SERVICE_TIER_DESCRIPTIONS: Readonly<Record<string, string>> = {
   ultrafast: "Even faster, more expensive",
-};
-
-const CYBER_ACCESS_PROGRAM_LABELS: Readonly<Record<string, string>> = {
-  standard: "Standard",
-  daybreakBlue: "Daybreak Blue",
-  daybreakRed: "Daybreak Red",
 };
 
 function reasoningEffortLabel(reasoningEffort: string): string {
@@ -346,28 +353,20 @@ export function mapCodexModelCapabilities(model: CodexSchema.V2Model): ModelCapa
       currentValue: defaultServiceTier,
     });
   }
-  const cyberAccessPrograms = model.availableAccessPrograms?.cyber ?? [];
-  if (cyberAccessPrograms.length > 0) {
-    const hasStandard = cyberAccessPrograms.includes("standard");
-    const defaultProgram = hasStandard ? "standard" : cyberAccessPrograms[0];
-    optionDescriptors.push({
-      id: "cyberAccessProgram",
-      label: "Cyber Access",
-      type: "select",
-      // Standard stays selectable as an opt-out; Codex rejects it visibly when the login cannot use it.
-      options: (hasStandard ? cyberAccessPrograms : ["standard", ...cyberAccessPrograms]).map(
-        (program) => ({
-          id: program,
-          label: CYBER_ACCESS_PROGRAM_LABELS[program] ?? program,
-          ...(program === defaultProgram ? { isDefault: true } : {}),
-        }),
-      ),
-      ...(defaultProgram === undefined ? {} : { currentValue: defaultProgram }),
-    });
-  }
+  optionDescriptors.push(
+    ...codexAccessProgramOptionDescriptors(model.availableAccessPrograms?.cyber),
+  );
 
   return createModelCapabilities({
     optionDescriptors,
+    ...(hasDocumentedPromptCacheMinimum(model.model)
+      ? {
+          promptCache: {
+            minimumLifetimeMs: CODEX_PROMPT_CACHE_MINIMUM_LIFETIME_MS,
+            source: "provider-documented" as const,
+          },
+        }
+      : {}),
   });
 }
 
@@ -486,11 +485,12 @@ function applyConfiguredCodexCyberAccess(
       ];
     }),
   );
-  if (snapshot.daybreakEnabled !== true) return offered;
+  if (snapshot.daybreakEnabled === undefined) return offered;
   return withConfiguredSelectDefault(offered, "cyberAccessProgram", (options) =>
-    ["daybreakBlue", "daybreakRed"].find((program) =>
-      options.some((option) => option.id === program),
-    ),
+    (snapshot.daybreakEnabled
+      ? ["daybreakBlue", "daybreakRed", "standard"]
+      : ["standard", "daybreakBlue", "daybreakRed"]
+    ).find((program) => options.some((option) => option.id === program)),
   );
 }
 
@@ -503,7 +503,15 @@ function appendCustomCodexModels(
   models: ReadonlyArray<ServerProviderModel>,
   customModels: ReadonlyArray<CustomModelSetting>,
 ): ReadonlyArray<ServerProviderModel> {
-  const fallbackCapabilities = models.find((model) => model.capabilities)?.capabilities ?? null;
+  const fallbackModelCapabilities = models.find((model) => model.capabilities)?.capabilities;
+  const fallbackCapabilities = fallbackModelCapabilities
+    ? createModelCapabilities({
+        // Access programs are advertised per model and cannot be inferred for custom slugs.
+        optionDescriptors: (fallbackModelCapabilities.optionDescriptors ?? []).filter(
+          (descriptor) => descriptor.id !== "cyberAccessProgram",
+        ),
+      })
+    : null;
   return providerModelsFromSettings(models, customModels, fallbackCapabilities);
 }
 
@@ -904,6 +912,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
     ...(rateLimits ? { rateLimits } : {}),
     version,
     models,
+    config,
     serviceTier: config?.service_tier ?? undefined,
     daybreakEnabled: config === undefined ? undefined : cyberAccess?.daybreak === true,
     // An unread config cannot rule out an API key with the programs turned off.
@@ -1255,6 +1264,48 @@ function accountProbeStatus(
   return { status: "ready", auth };
 }
 
+function hasOpenAiCacheProvenance(
+  snapshot: CodexAppServerProviderSnapshot,
+  environment: NodeJS.ProcessEnv,
+  managed: boolean,
+): boolean {
+  const config = snapshot.config;
+  if (!config || environment.OPENAI_BASE_URL?.trim() || config.chatgpt_base_url != null)
+    return false;
+  const provider = config.model_provider ?? "openai";
+  if (managed && provider === "openai_token_sharing") {
+    const providers = config.model_providers;
+    if (!Predicate.isObject(providers)) return false;
+    const definition = providers.openai_token_sharing;
+    return (
+      Predicate.isObject(definition) &&
+      definition.base_url === "https://api.openai.com/v1" &&
+      definition.wire_api === "responses"
+    );
+  }
+  const account = snapshot.account.account;
+  return (
+    provider === "openai" &&
+    routesToNativeOpenai(config) &&
+    (account?.type === "apiKey" || account?.type === "chatgpt")
+  );
+}
+
+export function codexModelsWithVerifiedCacheTiming(
+  snapshot: CodexAppServerProviderSnapshot,
+  environment: NodeJS.ProcessEnv,
+  managed: boolean,
+): ReadonlyArray<ServerProviderModel> {
+  const models = snapshot.models ?? [];
+  if (hasOpenAiCacheProvenance(snapshot, environment, managed)) return models;
+  // Catalog model names do not establish a gateway's documented cache contract.
+  return models.map((model) => {
+    if (model.capabilities?.promptCache?.source !== "provider-documented") return model;
+    const { promptCache: _promptCache, ...capabilities } = model.capabilities;
+    return { ...model, capabilities };
+  });
+}
+
 export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(function* (
   codexSettings: CodexSettings,
   probe: (input: {
@@ -1406,7 +1457,14 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     enabled: codexSettings.enabled,
     checkedAt,
     models: Function.pipe(
-      appendCustomCodexModels(snapshot.models ?? [], codexSettings.customModels),
+      appendCustomCodexModels(
+        codexModelsWithVerifiedCacheTiming(
+          snapshot,
+          resolvedEnvironment,
+          managedAuth !== undefined,
+        ),
+        codexSettings.customModels,
+      ),
       applyPreferredCodexDefaultModel,
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
       (models) => applyConfiguredCodexCyberAccess(models, snapshot),

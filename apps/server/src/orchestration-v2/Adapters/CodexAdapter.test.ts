@@ -230,6 +230,56 @@ describe("CodexAdapter assistant message streaming", () => {
 });
 
 describe("CodexAdapter runtime policy", () => {
+  it.effect.each(["default", "plan"] as const)(
+    "requests explicit cyber access programs and restores automatic behavior in %s mode",
+    (interactionMode) =>
+      Effect.gen(function* () {
+        for (const program of ["daybreakBlue", "standard", "daybreakRed", "automatic", undefined]) {
+          const params = yield* CodexAdapter.buildCodexTurnStartParams({
+            nativeThreadId: "cyber-access-thread",
+            cyberAccess: { defaultProgram: undefined },
+            codexInput: [{ type: "text", text: "Review this patch" }],
+            runtimePolicy: { runtimeMode: "auto", interactionMode, cwd: null },
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6-sol",
+              options: program === undefined ? [] : [{ id: "cyberAccessProgram", value: program }],
+            },
+            subscriptionSharing: true,
+          });
+          assert.equal(params.model, "gpt-6-sol");
+          if (program === "automatic" || program === undefined)
+            assert.notProperty(params, "cyberAccessProgram");
+          else assert.equal(params.cyberAccessProgram, program);
+        }
+      }),
+  );
+
+  it.effect.each(
+    (["default", "plan"] as const).flatMap((interactionMode) =>
+      ["invalid-program", true, false].map((value) => ({ interactionMode, value })),
+    ),
+  )(
+    "rejects invalid cyber access program $value in $interactionMode mode",
+    ({ interactionMode, value }) =>
+      Effect.gen(function* () {
+        const error = yield* Effect.flip(
+          CodexAdapter.buildCodexTurnStartParams({
+            nativeThreadId: "cyber-access-thread",
+            cyberAccess: { defaultProgram: undefined },
+            codexInput: [],
+            runtimePolicy: { runtimeMode: "auto", interactionMode, cwd: null },
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.1-sol",
+              options: [{ id: "cyberAccessProgram", value }],
+            },
+          }),
+        );
+        assert.equal(error._tag, "SchemaError");
+      }),
+  );
+
   it.effect.each([false, true])(
     "selects native collaboration modes without prompt overrides with hasT3Mcp=%s",
     (hasT3Mcp) =>
@@ -8338,5 +8388,137 @@ describe("CodexAdapter file-change approval paths", () => {
         assert.equal(seen[0]?.kind, "file-change");
         assert.equal(seen[4]?.kind, "file-read");
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["old-cli", "refused", "invalid-response"] as const)(
+    "classifies a Codex monitor steer after %s",
+    (result) =>
+      Effect.gen(function* () {
+        const release = yield* Deferred.make<void>();
+        const { harness, thread, controller } = yield* openCodexHarness({
+          scenario: `monitor-${result}`,
+          client: {
+            ...(result === "old-cli" ? { userAgent: "T3 Code/0.150.0" } : {}),
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Deferred.await(release).pipe(
+                Effect.andThen(controller.completeTurn({ threadId, turnId, status: "completed" })),
+              ),
+            onRequest: (method, params, ctrl, fallback) => {
+              if (
+                method === "turn/start" &&
+                (params as Record<string, unknown>).toolOutput !== undefined
+              ) {
+                const threadId = String((params as Record<string, unknown>).threadId);
+                return ctrl.emitTurnStarted({ threadId, turnId: "independent-successor" }).pipe(
+                  Effect.andThen(
+                    result === "refused"
+                      ? Effect.fail(
+                          new CodexError.CodexAppServerRequestError({
+                            code: -32602,
+                            errorMessage: "Unsupported tool output",
+                            method,
+                            operation: "receive-response",
+                          }),
+                        )
+                      : Effect.fail(
+                          CodexError.CodexAppServerRequestError.unexpectedPayload(
+                            method,
+                            "decode-payload",
+                            { turn: null },
+                          ),
+                        ),
+                  ),
+                );
+              }
+              return fallback();
+            },
+          },
+        });
+        const turn = yield* thread.startTurn("Work.");
+        const started = yield* turn.awaitStarted();
+        const failure = yield* harness.session
+          .steerTurn({
+            threadId: thread.threadId,
+            runId: turn.runId,
+            providerThread: thread.currentProviderThread(),
+            providerTurnId: started.id,
+            message: {
+              ...AdapterHarness.turnMessage("Wake"),
+              inputSource: "harness",
+            },
+          })
+          .pipe(Effect.flip);
+        assert.equal(
+          failure._tag,
+          result === "invalid-response"
+            ? "ProviderAdapterSteerRunError"
+            : "ProviderAdapterSteerDeclinedError",
+        );
+        const monitorRequest = controller
+          .requests()
+          .find(
+            (request) =>
+              request.method === "turn/start" &&
+              (request.params as Record<string, unknown> | undefined)?.toolOutput !== undefined,
+          );
+        if (result === "old-cli") {
+          assert.isUndefined(monitorRequest);
+        } else {
+          const monitorParams = monitorRequest?.params as Record<string, unknown> | undefined;
+          assert.equal(
+            monitorParams?.threadId,
+            thread.currentProviderThread().nativeThreadRef?.nativeId,
+          );
+          assert.deepEqual(monitorParams?.input, []);
+          assert.deepEqual(monitorParams?.toolOutput, {
+            namespace: "t3_code",
+            name: "monitor",
+            output: [{ type: "input_text", text: "Wake" }],
+          });
+        }
+        yield* Deferred.succeed(release, undefined);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("starts a queued Codex monitor turn with empty input and toolOutput", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "queued-monitor-turn",
+      });
+      const first = yield* thread.turn("Work.");
+      const monitorRunId = RunId.make("run:queued-monitor-wake");
+      yield* harness.session.startTurn({
+        appThread: thread.appThread,
+        threadId: thread.threadId,
+        runId: monitorRunId,
+        runOrdinal: 2,
+        providerTurnOrdinal: 2,
+        attemptId: RunAttemptId.make("attempt:queued-monitor-wake"),
+        rootNodeId: NodeId.make("node:queued-monitor-wake"),
+        providerThread: thread.currentProviderThread(),
+        message: {
+          ...AdapterHarness.turnMessage("Wake", {
+            messageId: MessageId.make("message:queued-monitor-wake"),
+          }),
+          inputSource: "harness",
+        },
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: harness.defaultRuntimePolicy,
+      });
+      const terminal = yield* harness.awaitEventOf(
+        "turn.terminal",
+        (event) => event.providerTurnId !== first.terminal.providerTurnId,
+      );
+      assert.equal(terminal.status, "completed");
+      const turnStarts = controller.requests().filter((request) => request.method === "turn/start");
+      assert.equal(turnStarts.length, 2);
+      const wakeParams = turnStarts[1]?.params as Record<string, unknown> | undefined;
+      assert.deepEqual(wakeParams?.input, []);
+      assert.deepEqual(wakeParams?.toolOutput, {
+        namespace: "t3_code",
+        name: "monitor",
+        output: [{ type: "input_text", text: "Wake" }],
+      });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 });

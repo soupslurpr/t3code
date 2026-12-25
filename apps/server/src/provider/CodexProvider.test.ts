@@ -19,6 +19,7 @@ import {
   applyPreferredCodexDefaultModel,
   checkCodexProviderStatus,
   codexCustomEndpoint,
+  codexModelsWithVerifiedCacheTiming,
   codexRoutesSpendNativeQuota,
   codexSupportedRuntimeModes,
   makeCodexSkillsProbe,
@@ -339,13 +340,19 @@ it("maps current Codex model capability fields", () => {
     },
     {
       id: "cyberAccessProgram",
-      label: "Cyber Access",
+      label: "Access program",
       type: "select",
       options: [
-        { id: "standard", label: "Standard", isDefault: true },
+        {
+          id: "automatic",
+          label: "Automatic",
+          description: "Let Codex choose based on your account and model.",
+          isDefault: true,
+        },
+        { id: "standard", label: "Standard" },
         { id: "daybreakBlue", label: "Daybreak Blue" },
       ],
-      currentValue: "standard",
+      currentValue: "automatic",
     },
   ]);
 });
@@ -445,6 +452,139 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
+});
+
+it.each([
+  { programs: undefined, expected: [] },
+  { programs: null, expected: [] },
+  { programs: { cyber: [] }, expected: [] },
+  { programs: { cyber: ["standard"] }, expected: ["automatic", "standard"] },
+  {
+    programs: { cyber: ["standard", "daybreakBlue"] },
+    expected: ["automatic", "standard", "daybreakBlue"],
+  },
+  { programs: { cyber: ["daybreakBlue"] }, expected: ["automatic", "daybreakBlue"] },
+  {
+    programs: { cyber: ["standard", "daybreakRed"] },
+    expected: ["automatic", "standard", "daybreakRed"],
+  },
+] as const)(
+  "exposes only the account's advertised cyber access programs: $expected",
+  ({ programs, expected }) => {
+    const capabilities = mapCodexModelCapabilities({
+      id: "model-with-access-programs",
+      model: "model-with-access-programs",
+      displayName: "Model with access programs",
+      description: "Test model",
+      hidden: false,
+      isDefault: false,
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: [],
+      ...(programs === undefined ? {} : { availableAccessPrograms: programs }),
+    });
+    const descriptor = capabilities.optionDescriptors?.find(
+      (option) => option.id === "cyberAccessProgram",
+    );
+    assert.deepEqual(
+      descriptor?.type === "select" ? descriptor.options.map((option) => option.id) : [],
+      [...expected],
+    );
+    if (expected.length > 0) assert.equal(descriptor?.currentValue, "automatic");
+  },
+);
+
+it("attaches documented promptCache timing only to verified OpenAI GPT-5.6+ models", () => {
+  const gpt56 = mapCodexModelCapabilities({
+    id: "gpt-5.6-codex",
+    model: "gpt-5.6-codex",
+    displayName: "GPT-5.6 Codex",
+    description: "Test",
+    hidden: false,
+    isDefault: false,
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: [],
+  });
+  const gpt55 = mapCodexModelCapabilities({
+    id: "gpt-5.5-codex",
+    model: "gpt-5.5-codex",
+    displayName: "GPT-5.5 Codex",
+    description: "Test",
+    hidden: false,
+    isDefault: false,
+    defaultReasoningEffort: "medium",
+    supportedReasoningEfforts: [],
+  });
+  assert.deepEqual(gpt56.promptCache, {
+    minimumLifetimeMs: 30 * 60_000,
+    source: "provider-documented",
+  });
+  assert.isUndefined(gpt55.promptCache);
+
+  const models = [
+    {
+      slug: "gpt-5.6-codex",
+      name: "GPT-5.6 Codex",
+      isCustom: false,
+      capabilities: gpt56,
+    },
+  ];
+  const openAi = codexModelsWithVerifiedCacheTiming(
+    {
+      account: {
+        account: { type: "chatgpt", email: "user@example.com", planType: "pro" },
+        requiresOpenaiAuth: true,
+      },
+      config: {},
+      version: "0.151.0",
+      models,
+      skills: [],
+    },
+    {},
+    false,
+  );
+  assert.deepEqual(openAi[0]?.capabilities?.promptCache, gpt56.promptCache);
+
+  const customGateway = codexModelsWithVerifiedCacheTiming(
+    {
+      account: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+      config: { model_provider: "custom-gateway" },
+      version: "0.151.0",
+      models,
+      skills: [],
+    },
+    { OPENAI_BASE_URL: "https://gateway.example.com/v1" },
+    false,
+  );
+  assert.isUndefined(customGateway[0]?.capabilities?.promptCache);
+  const sharing = {
+    model_provider: "openai_token_sharing",
+    model_providers: {
+      openai_token_sharing: { base_url: "https://api.openai.com/v1", wire_api: "responses" },
+    },
+  };
+  for (const [config, managed, verified] of [
+    [{ openai_base_url: "https://proxy.example.com/v1" }, false, false],
+    [{ model_provider: "openai", openai_base_url: "invalid" }, false, false],
+    [{ openai_base_url: "https://api.openai.com/v1" }, false, true],
+    [sharing, true, true],
+    [sharing, false, false],
+  ] as const) {
+    const result = codexModelsWithVerifiedCacheTiming(
+      {
+        account: { account: { type: "apiKey" }, requiresOpenaiAuth: true },
+        config,
+        version: "0.151.0",
+        models,
+        skills: [],
+      },
+      {},
+      managed,
+    );
+    assert.deepEqual(
+      result[0]?.capabilities?.promptCache,
+      verified ? gpt56.promptCache : undefined,
+    );
+  }
 });
 
 it("offers only the modes whose sandbox Codex's managed requirements allow", () => {

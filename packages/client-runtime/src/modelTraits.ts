@@ -4,6 +4,7 @@ import {
   buildProviderOptionSelectionsFromDescriptors,
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
+  getProviderOptionDescriptors,
   isClaudeUltrathinkPrompt,
 } from "@t3tools/shared/model";
 import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
@@ -11,6 +12,30 @@ import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export { selectableProviderOptionChoices } from "@t3tools/shared/model";
+export function getLocalizedProviderOptionDescriptors(
+  input: Parameters<typeof getProviderOptionDescriptors>[0],
+  resolve: M,
+): ReadonlyArray<ProviderOptionDescriptor> {
+  return getProviderOptionDescriptors(input).map((descriptor) => {
+    if (descriptor.id !== "cyberAccessProgram" || descriptor.type !== "select") return descriptor;
+    return {
+      ...descriptor,
+      label: resolve(msg("Access program")),
+      options: descriptor.options.map((option) => {
+        if (option.id === "automatic") {
+          return {
+            ...option,
+            label: resolve(msg({ context: "Codex access program" })`Automatic`),
+            description: resolve(msg("Let Codex choose based on your account and model.")),
+          };
+        }
+        return option.id === "standard"
+          ? { ...option, label: resolve(msg({ context: "Codex access program" })`Standard`) }
+          : option;
+      }),
+    };
+  });
+}
 
 /** The model's reasoning control: a known effort id, or a select its agent marked as reasoning. */
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {

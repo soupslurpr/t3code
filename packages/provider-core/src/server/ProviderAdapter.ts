@@ -129,6 +129,7 @@ export function runtimePolicyEnvironmentAccountKey(
 }
 
 export const ProviderAdapterTurnMessage = Schema.Struct({
+  inputSource: Schema.optional(Schema.Literal("harness")),
   messageId: MessageId,
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
