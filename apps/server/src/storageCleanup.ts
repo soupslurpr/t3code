@@ -2895,7 +2895,9 @@ const make = Effect.gen(function* () {
           stoppedAdminDir !== null &&
           (yield* fs.exists(path.join(stoppedAdminDir, REMOVAL_MARK)))
         )
-          yield* withWorkspaceLease(
+          yield* withWorkspaceRemovalLease(
+            fs,
+            path,
             worktreePath,
             undoStoppedRemoval(worktreePath, stoppedAdminDir),
           );

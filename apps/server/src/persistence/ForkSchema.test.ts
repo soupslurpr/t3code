@@ -558,7 +558,7 @@ it.effect(
       assert.isTrue(Exit.isFailure(ledgerDeleteExit));
       assert.include(String(ledgerDeleteExit), "upstream or fork ledger inconsistent");
       assert.lengthOf((yield* ledgers).fork, 16);
-      assert.strictEqual((yield* ledgers).upstream.length, 182);
+      assert.lengthOf((yield* ledgers).upstream, migrationManifest.length);
 
       // Case 7: prematurely inserting a subsequent fork migration ledger row rolls back cleanly.
       const withPrematureLedgerInsert: ReadonlyArray<ForkIncrementalMigration> = [
