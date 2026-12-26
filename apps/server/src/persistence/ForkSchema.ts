@@ -46,6 +46,25 @@ export const forkIncrementalMigrations: ReadonlyArray<ForkIncrementalMigration> 
     objects: ["thread_follows", "idx_thread_follows_target", "thread_follow_finishes"],
     up: createThreadFollows,
   },
+  {
+    id: 18,
+    name: "ThreadAliases",
+    // Retain the original schema for compatibility with already-migrated 185/18
+    // databases and reversible rollbacks; runtime thread aliases were removed
+    // and any existing rows are left untouched.
+    objects: ["thread_aliases", "idx_thread_aliases_thread"],
+    up: Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE thread_aliases (
+        alias TEXT PRIMARY KEY NOT NULL
+          CHECK(length(alias) BETWEEN 3 AND 64 AND alias GLOB '@[a-z0-9]*'
+                AND substr(alias, 2) NOT GLOB '*[^a-z0-9._/-]*'),
+        thread_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`;
+      yield* sql`CREATE INDEX idx_thread_aliases_thread ON thread_aliases(thread_id, alias)`;
+    }),
+  },
 ];
 
 export const buildForkMigrationManifest = (
