@@ -66,7 +66,7 @@ export function UserInventory(scope: DesktopScope) {
     <Panel title={gt`User desktops`}>
       {!scope.threadId && (
         <Text>
-          {gt`Open T3 Code on the desktop and connect it to this environment. Screen sharing approval appears on that desktop.`}
+          {gt`Open S9 Code on the desktop and connect it to this environment. Screen sharing approval appears on that desktop.`}
         </Text>
       )}
       {!inventory.allowed ? (

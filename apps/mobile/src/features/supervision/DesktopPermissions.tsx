@@ -173,7 +173,7 @@ export function DesktopPermissions({
                 : showLifetime(g)}
             </Text>
             <Text>
-              {g.remembered ? gt`Remembered` : gt`Ends when T3 quits`}
+              {g.remembered ? gt`Remembered` : gt`Ends when S9 quits`}
               {g.suspended ? gt` · Needs fresh approval` : ""}
             </Text>
             <View className="flex-row flex-wrap gap-2">

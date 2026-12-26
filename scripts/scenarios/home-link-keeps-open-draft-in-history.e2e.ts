@@ -13,7 +13,7 @@ test(
     await screen.getByText("First start", { exact: true }).waitFor({ timeout: 60_000 });
     const threadPath = await browser.evaluate(() => location.pathname);
 
-    const home = screen.getByRole("link", "T3 Code home");
+    const home = screen.getByRole("link", "S9 Code home");
     for (let click = 0; click < 4; click++) {
       await home.click();
       await browser.waitForURL(/\/draft\//);

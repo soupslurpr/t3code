@@ -101,7 +101,7 @@ export const buildInitialKiroProviderSnapshot = Effect.fn(
     auth: { status: "unknown" },
     message: settings.enabled
       ? "Checking Kiro CLI availability..."
-      : "Kiro is disabled in T3 Code settings.",
+      : "Kiro is disabled in S9 Code settings.",
   });
 });
 
@@ -363,7 +363,7 @@ export const checkKiroProviderStatus = Effect.fn("checkKiroProviderStatus")(func
       version: null,
       status: "warning",
       auth: { status: "unknown" },
-      message: "Kiro is disabled in T3 Code settings.",
+      message: "Kiro is disabled in S9 Code settings.",
     });
   }
 

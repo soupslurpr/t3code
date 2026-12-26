@@ -189,8 +189,8 @@ function showStarPrompt(environmentId: EnvironmentId, m: M) {
     });
   };
   const id = toastManager.add({
-    title: m(msg("Enjoying T3 Code?")),
-    description: m(msg("Give us a star on GitHub to let us know!")),
+    title: m(msg("Enjoying S9 Code?")),
+    description: m(msg("Star T3 Code on GitHub to support the upstream project.")),
     timeout: 0,
     onClose: () => {
       closed = true;

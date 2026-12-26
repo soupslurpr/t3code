@@ -747,7 +747,7 @@ type ExternalUsageLink = ReturnType<typeof collectExternalUsageLinks>[number];
 function ExternalUsageMessage({ link }: { readonly link: ExternalUsageLink }) {
   return link.url === CHATGPT_USAGE_URL ? (
     <T>
-      T3 Code cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex
+      S9 Code cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex
       CLI subscription login to see limits here.
     </T>
   ) : (

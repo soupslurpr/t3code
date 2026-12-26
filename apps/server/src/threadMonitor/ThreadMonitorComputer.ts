@@ -295,7 +295,7 @@ const make = Effect.gen(function* () {
       if (incompatibleRegion !== undefined) {
         return yield* watchError(
           "computer-watch-check",
-          `Computer watch region '${incompatibleRegion.id}' uses an older screenshot fingerprint. Restart this monitor after upgrading T3 Code.`,
+          `Computer watch region '${incompatibleRegion.id}' uses an older screenshot fingerprint. Restart this monitor after upgrading S9 Code.`,
           "COMPUTER_FINGERPRINT_UNSUPPORTED",
         );
       }

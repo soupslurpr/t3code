@@ -225,8 +225,8 @@ function KeepRunningInTrayRow() {
       devicePreference
       description={
         navigator.platform.toLowerCase().includes("linux")
-          ? gt`Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, closing the window quits T3 Code.`
-          : gt`Closing the window keeps T3 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon.`
+          ? gt`Closing the window keeps S9 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon. If your desktop has no system tray, closing the window quits S9 Code.`
+          : gt`Closing the window keeps S9 Code running in the system tray, so agents and remote connections keep working. Open or quit it from the tray icon.`
       }
       status={permissionMessage}
       control={

@@ -124,6 +124,7 @@ export function renderLocalArchPkgbuild(
     LOCAL_LAUNCHER_COMMAND,
     "launcher path",
   );
+  rendered = replaceExactlyOnce(rendered, /^Name=T3 Code$/m, "Name=S9 Code", "launcher name");
   return rendered;
 }
 

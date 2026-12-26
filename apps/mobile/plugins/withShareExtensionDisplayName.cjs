@@ -79,7 +79,11 @@ function withExtensionDisplayNameBuildSetting(config, displayName) {
 }
 
 module.exports = function withShareExtensionDisplayName(config) {
-  const displayName = config.name;
+  const displayName =
+    typeof config.extra?.appDisplayName === "string" &&
+    config.extra.appDisplayName.trim().length > 0
+      ? config.extra.appDisplayName
+      : config.name;
   return withExtensionDisplayNameBuildSetting(
     withDisplayNamePlist(config, displayName),
     displayName,

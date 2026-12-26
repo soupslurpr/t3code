@@ -167,7 +167,7 @@ export function runServicePreflight(input: {
   const { launcherVersion, lastUpdate, liveBytes } = trial;
   const runLocally = [
     "Nothing was stopped or changed.",
-    `On the server machine, in a terminal outside T3 Code, stop the service, copy ${input.databasePath} and any -wal and -shm files beside it (this way makes no backup), then run \`${trial.updateCommand}\`.`,
+    `On the server machine, in a terminal outside S9 Code, stop the service, copy ${input.databasePath} and any -wal and -shm files beside it (this way makes no backup), then run \`${trial.updateCommand}\`.`,
     "It has no time limit, and the server is down until the upgrade ends.",
     "It also starts a current launcher, which waits while the database upgrades, so later updates can run from the app.",
   ];

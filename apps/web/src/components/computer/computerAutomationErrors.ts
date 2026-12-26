@@ -70,7 +70,7 @@ export class PreviewAutomationComputerControllerRequiredError extends Schema.Tag
   }
 
   override get message(): string {
-    return `Computer request ${this.requestId} has no controller identity. Update the T3 environment server.`;
+    return `Computer request ${this.requestId} has no controller identity. Update the S9 environment server.`;
   }
 }
 

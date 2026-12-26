@@ -459,8 +459,8 @@ it.layer(NodeServices.layer)("boot service install", (it) => {
         yield* fs.remove(plan.unitPath);
         control.task = {
           xml: originalTaskXml.replace(
-            "<Description>T3 Code server</Description>",
-            `<Description>T3 Code server\nEnvironment=T3CODE_HOME=${otherHomeDir}</Description>`,
+            "<Description>S9 Code server</Description>",
+            `<Description>S9 Code server\nEnvironment=T3CODE_HOME=${otherHomeDir}</Description>`,
           ),
           enabled: true,
         };

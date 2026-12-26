@@ -231,7 +231,7 @@ const make = Effect.gen(function* () {
   )(function* (...[context]: Parameters<ComputerUseCoordinatorShape["forceForget"]>) {
     yield* permissions.confirmShared(
       context,
-      m(msg("Remove all T3 screen permissions and remembered operating-system consent?")),
+      m(msg("Remove all S9 Code screen permissions and remembered operating-system consent?")),
     );
     yield* permissions.cancelAll;
     yield* permissions.revokeAll;

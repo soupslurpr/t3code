@@ -69,7 +69,7 @@ async function linuxMountId(binding: Extract<Binding, { kind: "posix" }>, fd: nu
     throw new DesktopTransferError({
       code: "unsupported-entry",
       message:
-        "Cannot identify the transfer mount. Make /proc/self/fdinfo with mount IDs available to the T3 server and retry.",
+        "Cannot identify the transfer mount. Make /proc/self/fdinfo with mount IDs available to the S9 server and retry.",
     });
   return BigInt(mount);
 }

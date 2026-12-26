@@ -1,39 +1,27 @@
-**soupslurpr’s T3 Code fork** adds supervised computer use and a locally
-packaged Arch build. [Computer use](docs/user/computer-use.md) ·
-[Arch installation and updates](docs/operations/local-arch-package.md)
+**S9 Code** is soupslurpr’s unofficial fork of [T3 Code](https://github.com/pingdotgg/t3code). It adds supervised computer use and a locally packaged Arch build. S9 Code is not affiliated with or endorsed by T3 Tools, Inc. [Computer use](docs/user/computer-use.md) · [Arch installation and updates](docs/operations/local-arch-package.md)
 
 <p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
+  <img src="./apps/web/public/s9-icon.svg" width="80" height="80" alt="S9 Code logo" />
 </p>
 
-<h1 align="center">T3 Code</h1>
+<h1 align="center">S9 Code</h1>
 
 <p align="center">The open-source control plane for coding agents.</p>
 
 <p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
+  <a href="./docs/operations/local-arch-package.md"><strong>Install (Arch)</strong></a> ·
   <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
+  <a href="https://t3.codes">Upstream T3 Code</a> ·
+  <a href="https://discord.gg/jn4EGJjrvv">Upstream Discord</a>
 </p>
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+S9 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
-
-It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, S9 Code can control it.
 
 ## What you get
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
+- **Your subscriptions.** S9 Code does not resell tokens. It drives the agents you are already signed in to.
 - **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
 - **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
 - **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
@@ -43,9 +31,25 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 
 ## Install
 
-### Desktop app
+This fork is distributed as a local Arch package and from source. The package-manager and store builds below it install upstream T3 Code, not S9 Code.
 
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
+### Arch Linux (fork build)
+
+Follow [Local Arch operations](./docs/operations/local-arch-package.md) to build, clean-install, update, and audit the fork package (`t3code-soupslurpr-bin`). That page is the exact, ordered procedure; do not improvise around it.
+
+### Build from source
+
+Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works. The server command is still `t3`.
+
+### Sign in to an agent
+
+S9 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
+
+[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS for upstream builds.
+
+### Upstream T3 Code builds
+
+To install the official upstream product instead, use [Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux, the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code) phone apps, [app.t3.codes](https://app.t3.codes), or a package manager:
 
 | Platform       | Command                                                              |
 | -------------- | -------------------------------------------------------------------- |
@@ -55,41 +59,17 @@ It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, M
 | Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
 | Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
 
-If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
-
-### Command line
-
-This installs the `t3` command. Run `t3` to start the server and open the web app.
-
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-irm https://t3.codes/install.ps1 | iex
-```
-
-To try it once without an install, run `npx t3@latest`.
-
-### Phone
-
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
-
-### Sign in to an agent
-
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
-
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
+The upstream command line (`curl -fsSL https://t3.codes/install.sh | sh`, `irm https://t3.codes/install.ps1 | iex` on Windows, or `npx t3@latest`) also installs upstream T3 Code. This fork refuses upstream update feeds; update S9 Code with the Arch procedure above.
 
 ## "Wait, what are you selling me?"
 
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
+Nothing. Upstream built T3 Code because they wanted the best possible development experience with agents. They were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met their bar.
 
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
+They wanted something performant, remote-ready, and truly open. If they ever go the wrong direction, they want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding. S9 Code is one such fork.
 
 ## Documentation
+
+The guides below are inherited from upstream T3 Code and still use that name; they describe the same product behavior in this fork.
 
 - [Install and first run](./docs/user/install.md)
 - [Remote access from a phone or another machine](./docs/user/remote-access.md)
@@ -102,16 +82,16 @@ We wanted something performant, remote-ready, and truly open. If we ever go the 
 
 ## Contributing
 
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
+Upstream has limited review capacity. Small, focused fixes are the most likely to be merged upstream. Features need an approved discussion first.
 
 - Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
+- Put upstream feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas). Report fork-specific issues (supervised computer use, the Arch package, SSH binding, branded builds) on this fork.
+- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout).
+- Get help in the upstream [Discord](https://discord.gg/jn4EGJjrvv).
 
-## License
+## Upstream attribution and license
 
-The source code in this repository is licensed under the [MIT License](./LICENSE).
+S9 Code is an unofficial fork based on the T3 Code source code from [pingdotgg/t3code](https://github.com/pingdotgg/t3code) (T3 Tools, Inc.). The source code in this repository is licensed under the [MIT License](./LICENSE). Retained third-party notices are listed in [CREDITS](./CREDITS).
 
 ## Trademarks and forks
 
@@ -122,6 +102,6 @@ If you fork, redistribute, or build on T3 Code's source code:
 - **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
 - **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
 
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
+Using T3 Tools, Inc.’s name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
 
 See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.

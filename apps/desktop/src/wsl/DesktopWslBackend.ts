@@ -132,7 +132,7 @@ export const layer = Layer.effect(
             recordRefusal(
               m(
                 msg(
-                  "Another T3 Code server is using this distro’s T3 home, or a background service is configured for it. Pair with the running server or stop it first. For a background service, run `t3 service uninstall` inside the distro using the CLI installed with that service. Pass its T3 home with `--base-dir`. Then retry.",
+                  "Another S9 Code server is using this distro’s T3 home, or a background service is configured for it. Pair with the running server or stop it first. For a background service, run `t3 service uninstall` inside the distro using the CLI installed with that service. Pass its T3 home with `--base-dir`. Then retry.",
                 ),
               ),
             ),

@@ -302,7 +302,7 @@ const pairDirectlyConnection = Effect.fn("clientRuntime.connection.onboarding.pa
       }
       if (!supportsDirectPairing(prepared.descriptor)) {
         return yield* directPairingError(
-          msg("Update T3 Code on this environment to pair directly."),
+          msg("Update S9 Code on this environment to pair directly."),
         );
       }
       return yield* executeConnectedEnvironmentHttpRequest({

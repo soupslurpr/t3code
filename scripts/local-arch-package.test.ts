@@ -65,6 +65,9 @@ describe("local Arch package workflow", () => {
       /^#!\/bin\/sh\n[^]*\nexec env APPDIR=\/opt\/t3code-soupslurpr-bin \/opt\/t3code-soupslurpr-bin\/AppRun "\$@"\n$/u,
     );
     expect(recipeFileContents(rendered, "usr/share/applications/t3code.desktop")).toContain(
+      "\nName=S9 Code\n",
+    );
+    expect(recipeFileContents(rendered, "usr/share/applications/t3code.desktop")).toContain(
       "\nExec=t3code %U\n",
     );
     assert.equal(
@@ -74,7 +77,8 @@ describe("local Arch package workflow", () => {
         .replace(
           "exec env APPDIR=/opt/t3code-bin /opt/t3code-bin/AppRun",
           "exec env APPDIR=/opt/t3code-soupslurpr-bin /opt/t3code-soupslurpr-bin/AppRun",
-        ),
+        )
+        .replace("\nName=T3 Code\n", "\nName=S9 Code\n"),
     );
   });
 

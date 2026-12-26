@@ -209,17 +209,17 @@ function formatServiceStatus(
   protection?: ServiceProtection.ServiceProtectionState,
 ): string {
   if (!status.supported) {
-    return "T3 Code service\n  Status: unavailable on this machine\n  Supported on: Linux with systemd, macOS with launchd, Windows with Task Scheduler";
+    return "S9 Code service\n  Status: unavailable on this machine\n  Supported on: Linux with systemd, macOS with launchd, Windows with Task Scheduler";
   }
   const isFork = forkBuildUpdateBlockReason() !== undefined;
   if (!status.installed) {
     return isFork
-      ? "T3 Code service\n  Status: not installed (this fork build does not manage background services)"
-      : `T3 Code service\n  Status: not installed\n  Next: Run \`${commands.install}\`.`;
+      ? "S9 Code service\n  Status: not installed (this fork build does not manage background services)"
+      : `S9 Code service\n  Status: not installed\n  Next: Run \`${commands.install}\`.`;
   }
   if (status.otherBaseDir !== undefined) {
     return [
-      "T3 Code service",
+      "S9 Code service",
       "  Status: installed for another T3 home",
       `  Base dir: ${status.otherBaseDir}`,
       isFork
@@ -237,7 +237,7 @@ function formatServiceStatus(
     compareExactServiceVersions(status.installedVersion, cliVersion) > 0
   ) {
     return [
-      "T3 Code service",
+      "S9 Code service",
       `  Status: installed · t3@${installedVersion} (newer than this t3@${cliVersion} CLI)`,
       `  Unit: ${status.unitPath}`,
       `  Logs: ${status.logPath}`,
@@ -249,7 +249,7 @@ function formatServiceStatus(
     ].join("\n");
   }
   return [
-    "T3 Code service",
+    "S9 Code service",
     `  Status: ${status.current ? `installed · t3@${installedVersion}` : "needs an update or repair"}`,
     `  Unit: ${status.unitPath}`,
     `  Logs: ${status.logPath}`,
@@ -285,7 +285,7 @@ const serviceReconcileFlags = {
 
 const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pipe(
   Command.withDescription(
-    "Install T3 Code as a background service for this user. `t3 up` also chooses how your other devices reach it.",
+    "Install S9 Code as a background service for this user. `t3 up` also chooses how your other devices reach it.",
   ),
   Command.withHandler((flags) =>
     runServiceCommand(
@@ -298,7 +298,7 @@ const serviceInstallCommand = Command.make("install", serviceReconcileFlags).pip
         }).pipe(Effect.ensuring(Effect.sync(progress.finish)));
         if (!result.changed) {
           yield* Console.log(
-            `T3 Code service is already installed with t3@${packageJson.version} (${yield* resolveEntryPath}).`,
+            `S9 Code service is already installed with t3@${packageJson.version} (${yield* resolveEntryPath}).`,
           );
           return;
         }
@@ -326,7 +326,7 @@ const serviceUpdateCommand = Command.make("update", serviceReconcileFlags).pipe(
         const result = yield* reconcileService({ allowDowngrade: flags.allowDowngrade });
         if (!result.changed) {
           yield* Console.log(
-            `T3 Code service is already using t3@${packageJson.version} (${yield* resolveEntryPath}).`,
+            `S9 Code service is already using t3@${packageJson.version} (${yield* resolveEntryPath}).`,
           );
           return;
         }
@@ -356,16 +356,16 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
             : undefined;
         yield* Console.log(
           outcome === "restarted"
-            ? `Restarted the T3 Code service${onVersion}.`
+            ? `Restarted the S9 Code service${onVersion}.`
             : outcome === "queued"
-              ? `Queued a restart of the T3 Code service${onVersion}. This session runs inside the service and disconnects when it goes down.\nLogs: ${status.logPath}`
+              ? `Queued a restart of the S9 Code service${onVersion}. This session runs inside the service and disconnects when it goes down.\nLogs: ${status.logPath}`
               : status.otherBaseDir !== undefined
                 ? otherUninstall !== undefined
-                  ? `The T3 Code service serves ${status.otherBaseDir}, and this fork build does not manage or restart background services. Run \`${otherUninstall}\` to remove it.`
-                  : `The T3 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
+                  ? `The S9 Code service serves ${status.otherBaseDir}, and this fork build does not manage or restart background services. Run \`${otherUninstall}\` to remove it.`
+                  : `The S9 Code service serves ${status.otherBaseDir}, so it was not restarted. Pass \`${BootService.formatBootServiceBaseDirOption(status.otherBaseDir)}\` to restart it.`
                 : status.installed
-                  ? `A T3 Code service definition was found, but its T3 home could not be determined, so it was not restarted. Check ${status.unitPath}.`
-                  : "T3 Code service is not installed.",
+                  ? `An S9 Code service definition was found, but its T3 home could not be determined, so it was not restarted. Check ${status.unitPath}.`
+                  : "S9 Code service is not installed.",
         );
       }),
     ),
@@ -373,7 +373,7 @@ const serviceRestartCommand = Command.make("restart", projectLocationFlags).pipe
 );
 
 const serviceUninstallCommand = Command.make("uninstall", projectLocationFlags).pipe(
-  Command.withDescription("Stop and remove the T3 Code background service."),
+  Command.withDescription("Stop and remove the S9 Code background service."),
   Command.withHandler((flags) =>
     runServiceCommand(
       flags,
@@ -386,13 +386,13 @@ const serviceUninstallCommand = Command.make("uninstall", projectLocationFlags).
         );
         if (otherBaseDir !== undefined) {
           yield* Console.log(
-            `The T3 Code service serves ${otherBaseDir}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(otherBaseDir)}\` to remove it.`,
+            `The S9 Code service serves ${otherBaseDir}, so it was not removed. Pass \`${BootService.formatBootServiceBaseDirOption(otherBaseDir)}\` to remove it.`,
           );
           return;
         }
         const removed = yield* service.uninstall;
         yield* Console.log(
-          removed ? "Removed the T3 Code service." : "T3 Code service is not installed.",
+          removed ? "Removed the S9 Code service." : "S9 Code service is not installed.",
         );
       }),
     ),
@@ -400,7 +400,7 @@ const serviceUninstallCommand = Command.make("uninstall", projectLocationFlags).
 );
 
 const serviceStatusCommand = Command.make("status", projectLocationFlags).pipe(
-  Command.withDescription("Show whether the T3 Code background service is installed."),
+  Command.withDescription("Show whether the S9 Code background service is installed."),
   Command.withHandler((flags) =>
     runServiceCommand(
       flags,
@@ -456,7 +456,7 @@ const serviceProtectCommand = Command.make("protect", {
   ),
 }).pipe(
   Command.withDescription(
-    "Protect the T3 Code server from agents under memory pressure (Linux with systemd). Asks for sudo.",
+    "Protect the S9 Code server from agents under memory pressure (Linux with systemd). Asks for sudo.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -465,7 +465,7 @@ const serviceProtectCommand = Command.make("protect", {
       // Before resolving config, which creates T3 directories that root would then own.
       if ((yield* HostProcess.UserId) === 0) {
         return yield* Console.log(
-          "Run `t3 service protect` as the user that runs T3 Code, without sudo. It asks for sudo when it needs root.",
+          "Run `t3 service protect` as the user that runs S9 Code, without sudo. It asks for sudo when it needs root.",
         );
       }
       return yield* runServiceCommand(
@@ -489,7 +489,7 @@ const serviceProtectCommand = Command.make("protect", {
               }),
             );
             if (installed === undefined) {
-              return yield* Console.log("T3 Code service protection is not set up.");
+              return yield* Console.log("S9 Code service protection is not set up.");
             }
             yield* Console.log(
               [
@@ -500,22 +500,22 @@ const serviceProtectCommand = Command.make("protect", {
                 ),
               ].join("\n"),
             );
-            if (!(yield* confirm(flags.yes, "Remove T3 Code service protection?"))) return;
+            if (!(yield* confirm(flags.yes, "Remove S9 Code service protection?"))) return;
             yield* ServiceProtection.removeProtection(installed);
             return yield* Console.log(
               forkBuildUpdateBlockReason() !== undefined
-                ? "Removed T3 Code service protection drop-ins."
-                : `Removed T3 Code service protection. The server's OOM score returns to normal after \`${restart}\`.`,
+                ? "Removed S9 Code service protection drop-ins."
+                : `Removed S9 Code service protection. The server's OOM score returns to normal after \`${restart}\`.`,
             );
           }
 
           const isFork = forkBuildUpdateBlockReason() !== undefined;
           yield* Console.log(
             [
-              "Keeps T3 Code running when agents fill this machine's memory:",
+              "Keeps S9 Code running when agents fill this machine's memory:",
               isFork
-                ? "  - reserves memory for T3 Code via systemd user-slice drop-ins"
-                : "  - reserves memory for the T3 Code server, so the kernel takes memory from agents first",
+                ? "  - reserves memory for S9 Code via systemd user-slice drop-ins"
+                : "  - reserves memory for the S9 Code server, so the kernel takes memory from agents first",
               isFork
                 ? "  - configures systemd OOM score drop-ins (the per-service score applies only to a systemd `t3code.service` unit, which this fork build does not manage)"
                 : "  - makes the out-of-memory killer pick agents before the server",
@@ -551,11 +551,11 @@ const serviceProtectCommand = Command.make("protect", {
           yield* Console.log(
             memoryController
               ? isFork
-                ? "Protected T3 Code. Systemd slice memory protection applies now; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage). Undo with `t3 service protect --undo`."
-                : `Protected T3 Code. Memory protection applies now; the server takes its OOM score after \`${restart}\`. Undo with \`t3 service protect --undo\`.`
+                ? "Protected S9 Code. Systemd slice memory protection applies now; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage). Undo with `t3 service protect --undo`."
+                : `Protected S9 Code. Memory protection applies now; the server takes its OOM score after \`${restart}\`. Undo with \`t3 service protect --undo\`.`
               : isFork
-                ? "Wrote T3 Code systemd protection drop-ins; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage), and slice memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`."
-                : `Protected T3 Code's OOM score; the server takes it after \`${restart}\`. Memory protection applies once the kernel's memory controller is enabled. Undo with \`t3 service protect --undo\`.`,
+                ? "Wrote S9 Code systemd protection drop-ins; the per-service OOM score only applies to a systemd `t3code.service` unit (which this fork build does not manage), and slice memory protection applies once the kernel's memory controller is enabled. Undo with `t3 service protect --undo`."
+                : `Protected S9 Code's OOM score; the server takes it after \`${restart}\`. Memory protection applies once the kernel's memory controller is enabled. Undo with \`t3 service protect --undo\`.`,
           );
         }).pipe(Effect.provide(ProcessRunner.layer)),
       );
@@ -564,7 +564,7 @@ const serviceProtectCommand = Command.make("protect", {
 );
 
 export const serviceCommand = Command.make("service").pipe(
-  Command.withDescription("Manage the T3 Code background service."),
+  Command.withDescription("Manage the S9 Code background service."),
   Command.withSubcommands([
     serviceInstallCommand,
     serviceRestartCommand,

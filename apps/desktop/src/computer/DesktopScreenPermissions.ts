@@ -88,7 +88,7 @@ const make = Effect.gen(function* () {
             ].join(" · "),
             detail: m(
               msg(
-                "This removes the selected T3 permission. Independent permissions, operating-system consent and availability remain in effect.",
+                "This removes the selected S9 Code permission. Independent permissions, operating-system consent and availability remain in effect.",
               ),
             ),
             buttons: [m(msg("Cancel")), m(msg("Remove permission"))],

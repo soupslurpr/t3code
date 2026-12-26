@@ -123,7 +123,7 @@ export function DesktopEnrollment({ environmentId }: { environmentId: Environmen
           description={
             standard && standard.omitted.length > 0
               ? gt`Standard client permissions your current session can grant, plus desktop hosting.`
-              : gt`Standard T3 Code client access (files, Git, terminals, settings, access) plus desktop hosting.`
+              : gt`Standard S9 Code client access (files, Git, terminals, settings, access) plus desktop hosting.`
           }
           selected={preset === "standard"}
           disabled={action.busy || standard === null}

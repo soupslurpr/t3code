@@ -120,7 +120,7 @@ export function bootRecoveryFor(environment: BootErrorEnvironment, locale = "en"
             href: nightly ? `${DOWNLOAD_URL}?channel=nightly` : DOWNLOAD_URL,
             label: nightly
               ? "Download and reinstall the latest nightly build"
-              : "Download and reinstall T3 Code",
+              : "Download and reinstall S9 Code",
           }
         : null,
   };
@@ -289,7 +289,7 @@ function mountUpdateButton(
           : undefined;
     run?.then(
       (result) => render(result.state),
-      (error: unknown) => console.warn("Could not update T3 Code.", error),
+      (error: unknown) => console.warn("Could not update S9 Code.", error),
     );
   });
   // A pushed state is newer than the initial read, so the read must not overwrite it.
@@ -309,7 +309,7 @@ function mountUpdateButton(
 }
 
 export function showBootError(error: unknown) {
-  console.error("T3 Code failed to start.", error);
+  console.error("S9 Code failed to start.", error);
   const bootShell = document.getElementById("boot-shell");
   if (!bootShell) return;
 
@@ -331,7 +331,7 @@ export function showBootError(error: unknown) {
   };
 
   const message = element("div", {}, [
-    element("h1", { textContent: "T3 Code failed to start" }),
+    element("h1", { textContent: "S9 Code failed to start" }),
     element("p", {
       textContent: offline
         ? "This browser appears to be offline. Check the connection, then reload."
@@ -386,7 +386,7 @@ export function showBootError(error: unknown) {
     element("p", {
       textContent: environment.forkBuild
         ? bootRecoveryText(locale).triage
-        : "Run this on the computer that runs T3 Code. Your agent can check the local logs and help you file a bug report.",
+        : "Run this on the computer that runs S9 Code. Your agent can check the local logs and help you file a bug report.",
     }),
     ...(environment.forkBuild ? [] : [commandRow]),
   ]);
@@ -423,7 +423,7 @@ export function showBootError(error: unknown) {
   const recovery = bootRecoveryFor(environment, locale);
   const issue = new URL(recovery.issueUrl);
   issue.searchParams.set("template", "bug_report.yml");
-  issue.searchParams.set("title", "T3 Code failed to start");
+  issue.searchParams.set("title", "S9 Code failed to start");
   issue.searchParams.set("area", "apps/web");
   issue.searchParams.set("version", `${environment.version} (${environment.channel})`);
   issue.searchParams.set("environment", `${environment.surface}, ${environment.platform}`);

@@ -146,7 +146,7 @@ export async function checkReplacement(
     )
       throw new DesktopTransferError({
         code: "permission-denied",
-        message: `Cannot inspect the destination directory ${JSON.stringify(destination)} for replacement. Choose a different destination or grant the T3 server read and search access to this directory.`,
+        message: `Cannot inspect the destination directory ${JSON.stringify(destination)} for replacement. Choose a different destination or grant the S9 server read and search access to this directory.`,
       });
     throw cause;
   }

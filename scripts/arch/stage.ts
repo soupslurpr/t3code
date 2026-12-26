@@ -299,7 +299,7 @@ export async function publishLocalArchPackage(options: PublishOptions): Promise<
 
   console.log(`published ${publishedPackagePath}`);
   console.log(`sha256 ${packageSha256}`);
-  console.log("install and restart T3 Code:");
+  console.log("install and restart S9 Code:");
   console.log(`  sudo pacman -U ${publishedPackagePath}`);
 }
 
