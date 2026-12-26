@@ -530,6 +530,7 @@ it.effect.each([
 ])("sendToThread with an unrecoverable missing worktree $label", ({ running }) => {
   const projectId = ProjectId.make(`project:worktree-gone:${running}`);
   const threadId = ThreadId.make(`thread:worktree-gone:${running}`);
+  let restores = 0;
   const layer = makeLayer({
     worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
       withBindingLease: (_worktreePath, use) => use(true),
@@ -538,14 +539,16 @@ it.effect.each([
       setupDone: () => Effect.void,
       runSetupOnce: (_worktreePath, setup) => setup,
       restoreLeased: () => Effect.void,
-      restore: () =>
-        Effect.fail(
+      restore: () => {
+        restores++;
+        return Effect.fail(
           new WorktreeRecreateError({
             worktreePath: "/worktrees/gone",
             branch: "t3/gone",
             cause: new Error("branch_checked_out_in_worktree"),
           }),
-        ),
+        );
+      },
     }),
   });
 
@@ -567,6 +570,34 @@ it.effect.each([
       createdBy: "user",
       creationSource: "web",
     });
+
+    // A retry with an existing receipt for another thread cannot touch this checkout.
+    const previous = CommandId.make(`${threadId}:previous`);
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    yield* receipts.insertIfAbsent({
+      commandId: previous,
+      threadId: ThreadId.make("thread:previous-owner"),
+      commandType: "message.dispatch",
+      status: "accepted",
+      acceptedAt: yield* DateTime.now,
+      resultSequence: 1,
+      error: null,
+    });
+    const rejected = yield* Effect.flip(
+      threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: previous,
+        messageId: MessageId.make(previous),
+        text: "Replay",
+        attachments: [],
+        mode: "auto",
+        createdBy: "agent",
+        creationSource: "mcp",
+      }),
+    );
+    expect(rejected._tag).toBe("OrchestratorCommandIdConflictError");
+    expect(restores).toBe(0);
 
     if (running) {
       yield* startRunningTurn(threadId);
@@ -593,6 +624,85 @@ it.effect.each([
       if (result._tag === "Failure") {
         expect(result.failure._tag).toBe("ThreadManagementWorktreeRestoreError");
       }
+      expect(restores).toBe(1);
+    }
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("sendToThread exact retry skips worktree restoration for auto and queue sends", () => {
+  const projectId = ProjectId.make("project:worktree-gone:retry");
+  const threadId = ThreadId.make("thread:worktree-gone:retry");
+  let restores = 0;
+  const layer = makeLayer({
+    worktreeRestore: Layer.succeed(ThreadWorktreeRestore, {
+      withBindingLease: (_worktreePath, use) => use(true),
+      markSetupPending: () => Effect.void,
+      pendingSetup: () => Effect.undefined,
+      setupDone: () => Effect.void,
+      runSetupOnce: (_worktreePath, setup) => setup,
+      restoreLeased: () => Effect.void,
+      restore: () => {
+        restores++;
+        return Effect.fail(
+          new WorktreeRecreateError({
+            worktreePath: "/worktrees/gone",
+            branch: "t3/gone",
+            cause: new Error("branch_checked_out_in_worktree"),
+          }),
+        );
+      },
+    }),
+  });
+
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make(`${threadId}:create`),
+      threadId,
+      projectId,
+      title: "Missing worktree retry",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: "t3/gone",
+      worktreePath: "/worktrees/gone",
+      createdBy: "user",
+      creationSource: "web",
+    });
+
+    const existing = CommandId.make(`${threadId}:existing`);
+    const existingMessageId = MessageId.make(`${threadId}:existing`);
+    const first = yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: existing,
+      threadId,
+      messageId: existingMessageId,
+      text: "Already accepted",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    expect(first.sequence).toBeGreaterThan(0);
+
+    for (const retryMode of ["auto", "queue"] as const) {
+      const replayed = yield* threads.sendToThread({
+        projectId,
+        threadId,
+        commandId: existing,
+        messageId: existingMessageId,
+        text: "Already accepted",
+        attachments: [],
+        mode: retryMode,
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      expect(replayed.message.id).toBe(existingMessageId);
+      expect(replayed.dispatch.sequence).toBe(first.sequence);
+      expect(restores).toBe(0);
     }
   }).pipe(Effect.provide(layer));
 });

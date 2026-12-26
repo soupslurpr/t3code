@@ -809,6 +809,34 @@ const make = Effect.gen(function* () {
       Effect.map(Option.isSome),
     );
 
+  // Check before any workspace changes. Dispatch still checks again under its
+  // lock for concurrent submissions.
+  const priorSendReceipt = Effect.fnUntraced(function* (input: {
+    readonly commandId: CommandId;
+    readonly threadId: ThreadId;
+  }) {
+    const receipt = yield* receipts.getByCommandId(input.commandId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new Orchestrator.OrchestratorDispatchError({
+            commandId: input.commandId,
+            commandType: "message.dispatch",
+            cause,
+          }),
+      ),
+      Effect.map(Option.getOrUndefined),
+    );
+    if (receipt !== undefined && receipt.threadId !== input.threadId) {
+      return yield* new Orchestrator.OrchestratorCommandIdConflictError({
+        commandId: input.commandId,
+        commandType: "message.dispatch",
+        receiptThreadId: receipt.threadId,
+        commandThreadId: input.threadId,
+      });
+    }
+    return receipt;
+  });
+
   const hasAcceptedReceipt: ThreadManagementServiceShape["hasAcceptedReceipt"] = (commandId) =>
     receipts.getByCommandId(commandId).pipe(
       Effect.map((receipt) => Option.isSome(receipt) && receipt.value.status === "accepted"),
@@ -1097,9 +1125,8 @@ const make = Effect.gen(function* () {
     const steerableRun = mode === "queue" ? undefined : latestSteerableRun(target);
     const explicitSteer = mode === "steer" || mode === "restart";
     // A command receipt outlives its target turn. Dispatch validates and replays it.
-    const replaysWithoutTarget =
-      explicitSteer && steerableRun === undefined && (yield* hasReceipt(input.commandId));
-    if (mode === "restart" && steerableRun === undefined && !replaysWithoutTarget) {
+    const replay = (yield* priorSendReceipt(input)) !== undefined;
+    if (mode === "restart" && steerableRun === undefined && !replay) {
       const startingRun = target.runs
         .filter((run) => run.status === "starting")
         .toSorted((left, right) => right.ordinal - left.ordinal)[0];
@@ -1155,9 +1182,9 @@ const make = Effect.gen(function* () {
     }
 
     // Turn start would fail on its own after the send reported success; a replay keeps its answer.
-    // A live steer, a receipt replay without a target turn and a compaction need no workspace.
+    // A live steer, receipt replay or compaction needs no workspace.
     if (
-      !replaysWithoutTarget &&
+      !replay &&
       dispatchMode.type !== "steer_active" &&
       !isCompactionCommandMessage({
         role: "user",
