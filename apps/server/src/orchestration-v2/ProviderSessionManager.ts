@@ -4085,9 +4085,14 @@ export const layerWithOptions = (
                 }
                 existing = (yield* Ref.get(sessions)).get(key);
               }
+              // The check below replaces an exclusive session, unless a turn still uses it.
               const previousCwd =
                 existing && workspaces.get(existing.scope)?.threads.get(input.threadId);
-              if (previousCwd !== undefined && previousCwd !== cwd) {
+              if (
+                existing?.supportsMultipleProviderThreads &&
+                previousCwd !== undefined &&
+                previousCwd !== cwd
+              ) {
                 yield* service.detach({
                   providerSessionId: input.providerSessionId,
                   threadId: input.threadId,
