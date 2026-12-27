@@ -38,7 +38,7 @@ import {
   readAntigravityChildrenAtWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
-  readAntigravityPendingReply,
+  readAntigravityPendingReplyEvidence,
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
@@ -74,6 +74,7 @@ import {
   makeAcpAdapter,
   type AcpAdapterFlavor,
   type AcpAdapterRuntimeInput,
+  type AcpPendingReplyCheck,
 } from "@t3tools/provider-acp/server/adapter";
 
 import { AntigravityProviderCapabilities } from "../../provider/acp/AntigravityConfig.ts";
@@ -538,11 +539,18 @@ export function makeAntigravityAcpAdapterFlavor(
               };
             },
           ),
-          hasPendingReply: (sessionId: string) =>
-            readAntigravityPendingReply({
+          hasPendingReply: (sessionId: string, check?: AcpPendingReplyCheck) =>
+            readAntigravityPendingReplyEvidence({
               profileDirectory,
               sessionId,
-            }),
+              ...(check?.sinceMs === undefined ? {} : { sinceMs: check.sinceMs }),
+              ...(check?.dismissedTokens === undefined
+                ? {}
+                : { dismissedTokens: check.dismissedTokens }),
+              ...(check?.knownHistoricalInboxFiles === undefined
+                ? {}
+                : { knownHistoricalNames: check.knownHistoricalInboxFiles }),
+            }).pipe(Effect.map((token) => token ?? false)),
           readPromptBackgroundActivity: (sessionId: string, agentStartedAt: number) =>
             readAntigravityPromptBackgroundActivity({
               profileDirectory,

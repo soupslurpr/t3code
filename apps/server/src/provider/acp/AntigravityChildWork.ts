@@ -1728,15 +1728,26 @@ const decodeInboxPriorityMessage = Schema.decodeUnknownOption(
     Schema.Struct({
       id: Schema.optional(Schema.String),
       priority: Schema.optional(Schema.String),
+      timestamp: Schema.optional(Schema.String),
     }),
   ),
 );
 
-/** Whether a high-priority message waits unread; `undefined` when the inbox cannot be read in full. */
+interface UnreadWakingInboxOptions {
+  readonly sinceMs?: number;
+  readonly dismissedTokens?: ReadonlySet<string>;
+  readonly knownHistoricalNames?: Set<string>;
+}
+
+/**
+ * Returns `"inbox:<name>"` when a high-priority message waits unread, `false` when none does, or
+ * `undefined` when the inbox cannot be verified in full.
+ */
 async function readUnreadWakingInboxMessage(
   profileRoot: string,
   sessionId: string,
-): Promise<boolean | undefined> {
+  options?: UnreadWakingInboxOptions,
+): Promise<string | false | undefined> {
   const directory = ["antigravity-acp", "brain", sessionId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
   if (inbox === undefined) return false;
@@ -1753,34 +1764,74 @@ async function readUnreadWakingInboxMessage(
     if (Option.isNone(decodedReceipts)) return undefined;
     readReceipts = decodedReceipts.value;
   }
-  const unreadNames = messageNames.filter((name) => readReceipts[name.slice(0, -5)] !== true);
+  const sinceMs = options?.sinceMs;
+  const dismissedTokens = options?.dismissedTokens;
+  const knownHistoricalNames = options?.knownHistoricalNames;
+  const unreadNames = messageNames.filter(
+    (name) =>
+      readReceipts[name.slice(0, -5)] !== true &&
+      !knownHistoricalNames?.has(name) &&
+      !dismissedTokens?.has(`inbox:${name}`),
+  );
   if (unreadNames.length === 0) return false;
-  if (unreadNames.length > MAX_MESSAGE_FILES) return undefined;
   let unreadable = false;
-  for (const name of unreadNames) {
-    const raw = await readManagedChildFile(inbox.path, name);
-    const decoded = raw === undefined ? Option.none() : decodeInboxPriorityMessage(raw);
-    if (Option.isNone(decoded)) {
-      unreadable = true;
-      continue;
+  for (let offset = 0; offset < unreadNames.length; offset += INBOX_READ_CONCURRENCY) {
+    const batch = await Promise.all(
+      unreadNames.slice(offset, offset + INBOX_READ_CONCURRENCY).map(async (name) => {
+        const raw = await readManagedChildFile(inbox.path, name);
+        const decoded = raw === undefined ? Option.none() : decodeInboxPriorityMessage(raw);
+        if (Option.isNone(decoded)) return { _tag: "unreadable" as const };
+        if (decoded.value.id !== undefined && readReceipts[decoded.value.id] === true) {
+          return { _tag: "historical" as const, name };
+        }
+        if (decoded.value.priority !== HIGH_PRIORITY_MESSAGE) {
+          return { _tag: "historical" as const, name };
+        }
+        if (sinceMs !== undefined) {
+          const ts = decoded.value.timestamp;
+          if (ts !== undefined) {
+            const messageAt = Date.parse(ts);
+            if (Number.isNaN(messageAt)) return { _tag: "unreadable" as const };
+            if (messageAt < sinceMs) return { _tag: "historical" as const, name };
+          } else {
+            const info = await NodeFSP.lstat(NodePath.join(inbox.path, name)).catch(
+              () => undefined,
+            );
+            if (info === undefined || info.isSymbolicLink() || !info.isFile()) {
+              return { _tag: "unreadable" as const };
+            }
+            if (info.mtimeMs < sinceMs) {
+              return { _tag: "skip" as const };
+            }
+          }
+        }
+        return { _tag: "waking" as const, token: `inbox:${name}` };
+      }),
+    );
+    let wakingToken: string | undefined;
+    for (const outcome of batch) {
+      if (outcome._tag === "historical") {
+        if (
+          knownHistoricalNames !== undefined &&
+          knownHistoricalNames.size < MAX_INBOX_DIRECTORY_FILES
+        ) {
+          knownHistoricalNames.add(outcome.name);
+        }
+      } else if (outcome._tag === "unreadable") {
+        unreadable = true;
+      } else if (outcome._tag === "waking" && wakingToken === undefined) {
+        wakingToken = outcome.token;
+      }
     }
-    if (decoded.value.id !== undefined && readReceipts[decoded.value.id] === true) continue;
-    if (decoded.value.priority === HIGH_PRIORITY_MESSAGE) return true;
+    if (wakingToken !== undefined) return wakingToken;
   }
   return unreadable ? undefined : false;
 }
 
-async function hasUnreadWakingInboxMessage(
+async function readLastTranscriptTail(
   profileRoot: string,
   sessionId: string,
-): Promise<boolean> {
-  return (await readUnreadWakingInboxMessage(profileRoot, sessionId)) === true;
-}
-
-async function readLastTranscriptLine(
-  profileRoot: string,
-  sessionId: string,
-): Promise<typeof TranscriptLine.Type | undefined> {
+): Promise<{ readonly step: typeof TranscriptLine.Type; readonly mtimeMs: number } | undefined> {
   const transcript = await antigravityManagedPath(
     profileRoot,
     ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"],
@@ -1810,12 +1861,20 @@ async function readLastTranscriptLine(
       const lastNewline = trimmed.lastIndexOf(0x0a);
       if (lastNewline === -1 && start > 0) continue;
       const line = trimmed.toString("utf8", lastNewline + 1);
-      return Option.getOrUndefined(decodeTranscriptLine(line));
+      const step = Option.getOrUndefined(decodeTranscriptLine(line));
+      return step === undefined ? undefined : { step, mtimeMs: stat.mtimeMs };
     }
     return undefined;
   } finally {
     await handle.close();
   }
+}
+
+async function readLastTranscriptLine(
+  profileRoot: string,
+  sessionId: string,
+): Promise<typeof TranscriptLine.Type | undefined> {
+  return (await readLastTranscriptTail(profileRoot, sessionId))?.step;
 }
 
 /**
@@ -1844,9 +1903,9 @@ async function stoppedByNotice(
   const stepAt = parseTranscriptTimestamp(lastStep?.created_at);
   if (lastStep === undefined || stepAt === undefined) return false;
   if (DateTime.toEpochMillis(stepAt) >= stoppedSecond) return false;
-  const unreadWake = await readUnreadWakingInboxMessage(profileRoot, childId).catch(
-    () => undefined,
-  );
+  const unreadWake = await readUnreadWakingInboxMessage(profileRoot, childId, {
+    sinceMs: stoppedSecond,
+  }).catch(() => undefined);
   if (unreadWake !== false) return false;
   // A wake dequeued between the two reads leaves no unread message but appends a step.
   const stepAfterInbox = await readLastTranscriptLine(profileRoot, childId).catch(() => undefined);
@@ -1927,29 +1986,81 @@ export const readAntigravityExecutedModel = Effect.fn("readAntigravityExecutedMo
 );
 
 /**
+ * Evidence token when `agy` has a high-priority wake queued in the session's inbox or already
+ * dequeued as the trailing `SYSTEM_MESSAGE` step in `transcript.jsonl` with no `PLANNER_RESPONSE`
+ * yet; `undefined` otherwise. Fails closed when records are missing, linked, or unreadable.
+ */
+export const readAntigravityPendingReplyEvidence = Effect.fn("readAntigravityPendingReplyEvidence")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly sessionId: string;
+    /** Clock millis floor: wakes older than this belong to an earlier agent process or timed-out check. */
+    readonly sinceMs?: number;
+    /** Evidence tokens already dismissed after a quiet timeout in this native session. */
+    readonly dismissedTokens?: ReadonlySet<string>;
+    /** Session-scoped cache of known non-waking historical inbox filenames. */
+    readonly knownHistoricalNames?: Set<string>;
+  }) {
+    if (!NATIVE_ID.test(input.sessionId)) return undefined;
+    const read = async (): Promise<string | undefined> => {
+      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+      if (profileRoot === undefined) return undefined;
+      const inboxWake = await readUnreadWakingInboxMessage(profileRoot, input.sessionId, {
+        ...(input.sinceMs === undefined ? {} : { sinceMs: input.sinceMs }),
+        ...(input.dismissedTokens === undefined ? {} : { dismissedTokens: input.dismissedTokens }),
+        ...(input.knownHistoricalNames === undefined
+          ? {}
+          : { knownHistoricalNames: input.knownHistoricalNames }),
+      });
+      if (typeof inboxWake === "string") {
+        return inboxWake;
+      }
+      const tail = await readLastTranscriptTail(profileRoot, input.sessionId);
+      if (tail === undefined || tail.step.type !== "SYSTEM_MESSAGE") return undefined;
+      const { step, mtimeMs } = tail;
+      const stepToken = `transcript:${step.step_index}:${step.created_at ?? ""}`;
+      if (input.dismissedTokens?.has(stepToken)) return undefined;
+      if (input.sinceMs !== undefined) {
+        if (step.created_at !== undefined) {
+          const createdAt = parseTranscriptTimestamp(step.created_at);
+          const sinceSecond = Math.floor(input.sinceMs / 1000) * 1000;
+          if (createdAt === undefined || DateTime.toEpochMillis(createdAt) < sinceSecond) {
+            return undefined;
+          }
+        } else if (mtimeMs < input.sinceMs) {
+          return undefined;
+        }
+      }
+      const isWaking =
+        step.content === undefined ||
+        step.content.includes(`priority=${HIGH_PRIORITY_MESSAGE}`) ||
+        !step.content.includes(`priority=${LOW_PRIORITY_MESSAGE}`);
+      return isWaking ? stepToken : undefined;
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => undefined));
+  },
+);
+
+/**
  * True when `agy` has a high-priority wake queued in the session's inbox or already dequeued as
  * the trailing `SYSTEM_MESSAGE` step in `transcript.jsonl` with no `PLANNER_RESPONSE` yet.
  * Fails closed when records are missing, linked, or unreadable.
  */
 export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingReply")(
-  function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
-    if (!NATIVE_ID.test(input.sessionId)) return false;
-    const read = async (): Promise<boolean> => {
-      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
-      if (profileRoot === undefined) return false;
-      if (await hasUnreadWakingInboxMessage(profileRoot, input.sessionId)) return true;
-      const lastStep = await readLastTranscriptLine(profileRoot, input.sessionId);
-      if (lastStep === undefined || lastStep.type !== "SYSTEM_MESSAGE") return false;
-      return (
-        lastStep.content === undefined ||
-        lastStep.content.includes(`priority=${HIGH_PRIORITY_MESSAGE}`) ||
-        !lastStep.content.includes(`priority=${LOW_PRIORITY_MESSAGE}`)
-      );
-    };
-    return yield* Effect.tryPromise({
-      try: read,
-      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed(() => false));
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly sessionId: string;
+    /** Clock millis floor: wakes older than this belong to an earlier agent process or timed-out check. */
+    readonly sinceMs?: number;
+    /** Evidence tokens already dismissed after a quiet timeout in this native session. */
+    readonly dismissedTokens?: ReadonlySet<string>;
+    /** Session-scoped cache of known non-waking historical inbox filenames. */
+    readonly knownHistoricalNames?: Set<string>;
+  }) {
+    return (yield* readAntigravityPendingReplyEvidence(input)) !== undefined;
   },
 );
 

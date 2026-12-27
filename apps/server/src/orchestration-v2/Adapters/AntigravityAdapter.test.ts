@@ -45,7 +45,7 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -387,6 +387,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
   const offered = yield* Queue.unbounded<void>();
   const scheduledFinalizes = yield* Queue.unbounded<Duration.Input>();
+  const unsettledReplyVerifies = yield* Queue.unbounded<number>();
   const promptSettledWithBackgroundWork = yield* Queue.unbounded<void>();
   const promptCallbacks = yield* Queue.unbounded<void>();
   const inactivityChecks = yield* Queue.unbounded<"done" | "rearm" | "retired">();
@@ -475,6 +476,8 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
         testHooks: {
           afterPromptCallback: () => Queue.offer(promptCallbacks, undefined),
           onDeferredFinalizeScheduled: (debounce) => Queue.offer(scheduledFinalizes, debounce),
+          onUnsettledReplyVerifyScheduled: (delayMillis) =>
+            Queue.offer(unsettledReplyVerifies, delayMillis),
           afterPromptSettledWithBackgroundWork: () =>
             Queue.offer(promptSettledWithBackgroundWork, undefined),
           onPromptInactivityCheck: (outcome) => Queue.offer(inactivityChecks, outcome),
@@ -519,6 +522,7 @@ const openAgyHarness = Effect.fn("openAgyHarness")(function* (options: OpenAgyOp
     offers,
     offered,
     scheduledFinalizes,
+    unsettledReplyVerifies,
     promptSettledWithBackgroundWork,
     promptCallbacks,
     inactivityChecks,
@@ -4068,6 +4072,661 @@ describe("AntigravityAdapter forwarded child tool calls", () => {
             : [],
         );
         assert.deepEqual(rootReadStatuses, ["running", "completed"]);
+      }).pipe(Effect.provide(layerSession)),
+  );
+});
+
+describe("AntigravityAdapter stale pending reply floor", () => {
+  it.effect(
+    "ignores pre-startup unread inbox wakes and advances the floor after a silent quiet-limit timeout",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-pending-floor-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+
+        // Start the session well after a pre-existing stale unread HIGH message.
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+        yield* fs.writeFileString(
+          path.join(messagesDir, "stale-old.json"),
+          JSON.stringify({
+            id: "stale-old",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            sender: `${SESSION_ID}/task-old`,
+            timestamp: "2026-12-10T10:24:56.000Z",
+          }),
+        );
+
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          runtime: {
+            onPrompt: Effect.fn("stalePendingFloor.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("ok"));
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              return END_TURN;
+            }),
+          },
+        });
+
+        // Turn 1 settles immediately despite the stale pre-startup unread inbox entry.
+        const turn1 = yield* agy.thread.turn("prompt 1");
+        assert.equal(turn1.terminal.status, "completed");
+
+        // An in-process unread HIGH message written after startup holds Turn 2 open for the quiet limit.
+        const stuckTs = "2026-12-27T09:00:01.000Z";
+        yield* TestClock.setTime(Date.parse(stuckTs));
+        yield* fs.writeFileString(
+          path.join(messagesDir, "stuck-in-process.json"),
+          JSON.stringify({
+            id: "stuck-in-process",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            sender: `${SESSION_ID}/task-stuck`,
+            timestamp: stuckTs,
+          }),
+        );
+
+        const turn2 = yield* agy.thread.startTurn("prompt 2");
+        const turn2Terminal = yield* turn2.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* TestClock.adjust("5 seconds");
+        assert.isUndefined(turn2Terminal.pollUnsafe());
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* Fiber.join(turn2Terminal)).status, "completed");
+
+        // Turn 3 must NOT re-stall on the exact same timed-out unread entry.
+        const turn3 = yield* agy.thread.turn("prompt 3");
+        assert.equal(turn3.terminal.status, "completed");
+
+        // A genuinely newer wake arriving after Turn 2's check still holds Turn 4 open.
+        const freshTs = "2026-12-27T09:05:00.000Z";
+        yield* TestClock.setTime(Date.parse(freshTs));
+        yield* fs.writeFileString(
+          path.join(messagesDir, "fresh-after-floor.json"),
+          JSON.stringify({
+            id: "fresh-after-floor",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            sender: `${SESSION_ID}/task-fresh`,
+            timestamp: freshTs,
+          }),
+        );
+        const turn4 = yield* agy.thread.startTurn("prompt 4");
+        const turn4Terminal = yield* turn4.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* TestClock.adjust("5 seconds");
+        assert.isUndefined(turn4Terminal.pollUnsafe());
+        // Mark read and emit the wake reply: Turn 4 finishes normally after the 3s debounce.
+        yield* fs.writeFileString(
+          path.join(messagesDir, "read.json"),
+          JSON.stringify({ "fresh-after-floor": true }),
+        );
+        yield* agy.send(u.msg("handled wake"));
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
+        yield* TestClock.adjust("4 seconds");
+        assert.equal((yield* Fiber.join(turn4Terminal)).status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("scopes quiet-timeout floor dismissal to the native session that timed out", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* makeAgyProfile("t3-agy-pending-session-scope-");
+      const sessionA = SESSION_ID;
+      const sessionB = "22222222-2222-4222-8222-222222222222";
+      yield* fs.makeDirectory(profile.brainDir(sessionA, "messages"), { recursive: true });
+      yield* fs.makeDirectory(profile.brainDir(sessionB, "messages"), { recursive: true });
+
+      yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+      const agy = yield* openAgyHarness({
+        profileDirectory: profile.dir,
+        initialNativeThreadId: sessionA,
+        runtime: {
+          onNewSession: () => Effect.succeed(agyStartResult(sessionB)),
+          onResumeSession: (id) => Effect.succeed(agyStartResult(id)),
+          onPrompt: Effect.fn("sessionScope.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(u.msg("ok"));
+            yield* ctrl.emitSessionUpdate(AGY_USAGE);
+            return END_TURN;
+          }),
+        },
+      });
+
+      // Post-startup unread wake in session A (09:00:01Z) and stuck wake in session B (09:00:02Z).
+      yield* fs.writeFileString(
+        path.join(profile.brainDir(sessionA, "messages"), "wake-a.json"),
+        JSON.stringify({
+          id: "wake-a",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-27T09:00:01.000Z",
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(profile.brainDir(sessionB, "messages"), "stuck-b.json"),
+        JSON.stringify({
+          id: "stuck-b",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-27T09:00:02.000Z",
+        }),
+      );
+
+      // Start session B in the same runtime process and let its stuck wake time out at 09:00:03Z.
+      const threadB = yield* agy.harness.ensureThread({
+        threadId: agy.threadId,
+        forceNewNativeThread: true,
+      });
+      assert.equal(agy.spawnCount(), 1);
+      assert.equal(threadB.currentProviderThread().nativeThreadRef?.nativeId, sessionB);
+
+      yield* TestClock.setTime(Date.parse("2026-12-27T09:00:03.000Z"));
+      const turnB = yield* threadB.startTurn("prompt B");
+      const turnBTerminal = yield* turnB.awaitTerminal().pipe(Effect.forkScoped);
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+      yield* TestClock.adjust("2 minutes");
+      assert.equal((yield* Fiber.join(turnBTerminal)).status, "completed");
+
+      // Resume session A in the same process: session B's quiet timeout must NOT suppress session A's wake.
+      yield* agy.thread.resume();
+      assert.equal(agy.spawnCount(), 1);
+      assert.equal(agy.thread.currentProviderThread().nativeThreadRef?.nativeId, sessionA);
+      const turnA = yield* agy.thread.startTurn("prompt A");
+      const turnATerminal = yield* turnA.awaitTerminal().pipe(Effect.forkScoped);
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+      yield* TestClock.adjust("5 seconds");
+      assert.isUndefined(turnATerminal.pollUnsafe());
+      yield* fs.writeFileString(
+        path.join(profile.brainDir(sessionA, "messages"), "read.json"),
+        JSON.stringify({ "wake-a": true }),
+      );
+      yield* agy.controller().emitSessionUpdate(u.msg("session A handled wake"), sessionA);
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+      yield* agy.controller().emitSessionUpdate(AGY_USAGE, sessionA);
+      assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
+      yield* TestClock.adjust("4 seconds");
+      assert.equal((yield* Fiber.join(turnATerminal)).status, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "dismisses timed-out undated and same-second transcript tails without suppressing a newer step",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-pending-transcript-");
+        const logsDir = profile.brainDir(SESSION_ID, "logs");
+        yield* fs.makeDirectory(logsDir, { recursive: true });
+        const transcriptPath = path.join(logsDir, "transcript.jsonl");
+
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.200Z"));
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          runtime: {
+            onPrompt: Effect.fn("staleTranscript.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("ok"));
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              return END_TURN;
+            }),
+          },
+        });
+
+        // Undated trailing SYSTEM_MESSAGE holds Turn 1 once, then Turn 2 completes immediately.
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: "priority=MESSAGE_PRIORITY_HIGH undated tail",
+          })}\n`,
+        );
+        const turn1 = yield* agy.thread.startTurn("prompt 1");
+        const turn1Terminal = yield* turn1.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* Fiber.join(turn1Terminal)).status, "completed");
+
+        const turn2 = yield* agy.thread.turn("prompt 2");
+        assert.equal(turn2.terminal.status, "completed");
+
+        // Same-second dated SYSTEM_MESSAGE holds Turn 3 once; Turn 4 completes immediately;
+        // a newer step_index in the exact same second still holds Turn 5.
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.500Z"));
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 6,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-27T09:00:00Z",
+            content: "priority=MESSAGE_PRIORITY_HIGH same-second tail",
+          })}\n`,
+        );
+        const turn3 = yield* agy.thread.startTurn("prompt 3");
+        const turn3Terminal = yield* turn3.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* Fiber.join(turn3Terminal)).status, "completed");
+
+        const turn4 = yield* agy.thread.turn("prompt 4");
+        assert.equal(turn4.terminal.status, "completed");
+
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 7,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-27T09:00:00Z",
+            content: "priority=MESSAGE_PRIORITY_HIGH newer same-second tail",
+          })}\n`,
+        );
+        const turn5 = yield* agy.thread.startTurn("prompt 5");
+        const turn5Terminal = yield* turn5.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* Fiber.join(turn5Terminal)).status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "retires an unsettled silent prompt after the 2-minute quiet limit on a stuck unread wake",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-silent-stuck-wake-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+        const promptHeld = yield* Deferred.make<void>();
+        const usageSent = yield* Deferred.make<void>();
+
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          agentVersion: "1.5.29",
+          runtime: {
+            onPrompt: Effect.fn("silentStuckWake.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("final reply"));
+              yield* profile.writePlannerStep(0, { status: 3 });
+              yield* fs
+                .writeFileString(
+                  path.join(messagesDir, "stuck-silent.json"),
+                  JSON.stringify({
+                    id: "stuck-silent",
+                    priority: "MESSAGE_PRIORITY_HIGH",
+                    timestamp: "2026-12-27T09:00:00.500Z",
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              yield* Deferred.succeed(usageSent, undefined);
+              yield* Deferred.await(promptHeld);
+              return END_TURN;
+            }),
+          },
+        });
+
+        const turn = yield* agy.thread.startTurn("prompt with stuck wake and open rpc");
+        const terminal = yield* turn.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Deferred.await(usageSent);
+
+        // After the 10s grace verify, pending reply holds the turn open and schedules the 2-minute quiet hold.
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 10_000);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 120_000);
+        assert.isUndefined(terminal.pollUnsafe());
+
+        // After the 2-minute quiet limit (well before the 15-minute inactivity watchdog), it retires.
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* Fiber.join(terminal)).status, "completed");
+        yield* Deferred.succeed(promptHeld, undefined);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "keeps an unsettled silent prompt quiet timeout intact despite unrelated session activity",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-silent-unrelated-activity-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+        const promptHeld = yield* Deferred.make<void>();
+        const usageSent = yield* Deferred.make<void>();
+
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          agentVersion: "1.5.29",
+          runtime: {
+            onPrompt: Effect.fn("silentUnrelatedActivity.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("final reply"));
+              yield* profile.writePlannerStep(0, { status: 3 });
+              yield* fs
+                .writeFileString(
+                  path.join(messagesDir, "stuck-silent-other.json"),
+                  JSON.stringify({
+                    id: "stuck-silent-other",
+                    priority: "MESSAGE_PRIORITY_HIGH",
+                    timestamp: "2026-12-27T09:00:00.500Z",
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              yield* Deferred.succeed(usageSent, undefined);
+              yield* Deferred.await(promptHeld);
+              return END_TURN;
+            }),
+          },
+        });
+
+        const turn = yield* agy.thread.startTurn("prompt with unrelated sibling traffic");
+        const terminal = yield* turn.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Deferred.await(usageSent);
+
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 10_000);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 120_000);
+
+        // Emit output on a completely unrelated native session midway through the 2-minute hold.
+        yield* TestClock.adjust("60 seconds");
+        yield* agy
+          .controller()
+          .emitSessionUpdate(u.msg("unrelated session chatter"), "other-native-session");
+        assert.isUndefined(terminal.pollUnsafe());
+
+        // Remaining 60 seconds still complete the 130s total hold (not 900s inactivity timeout).
+        yield* TestClock.adjust("60 seconds");
+        assert.equal((yield* Fiber.join(terminal)).status, "completed");
+        yield* Deferred.succeed(promptHeld, undefined);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "preserves the quiet deadline and floor when a late prompt RPC returns for the same stuck wake",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-late-rpc-deadline-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+        const releasePrompt = yield* Deferred.make<void>();
+        const usageSent = yield* Deferred.make<void>();
+
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          agentVersion: "1.5.29",
+          runtime: {
+            onPrompt: Effect.fn("lateRpcDeadline.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("final reply"));
+              yield* profile.writePlannerStep(0, { status: 3 });
+              yield* fs
+                .writeFileString(
+                  path.join(messagesDir, "stuck-late-rpc.json"),
+                  JSON.stringify({
+                    id: "stuck-late-rpc",
+                    priority: "MESSAGE_PRIORITY_HIGH",
+                    timestamp: "2026-12-27T09:00:00.500Z",
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              yield* Deferred.succeed(usageSent, undefined);
+              yield* Deferred.await(releasePrompt);
+              return END_TURN;
+            }),
+          },
+        });
+
+        const turn = yield* agy.thread.startTurn("prompt with late RPC settle");
+        const terminal = yield* turn.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Deferred.await(usageSent);
+
+        // At t = 10s, unsettled verify detects stuck wake and starts the 2-minute quiet hold (deadline 130s).
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 10_000);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 120_000);
+
+        // At t = 125s (5s left), the prompt RPC finally settles: it must finish at 130s, not restart 120s.
+        yield* TestClock.adjust("115 seconds");
+        yield* Deferred.succeed(releasePrompt, undefined);
+        const remainingDebounce = yield* Queue.take(agy.scheduledFinalizes);
+        assert.equal(Duration.toMillis(remainingDebounce), 5_000);
+        assert.isUndefined(terminal.pollUnsafe());
+
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* Fiber.join(terminal)).status, "completed");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "rechecks for a fresh wake after a settled quiet hold expires so it does not leak onto the next turn",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-settled-quiet-recheck-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+
+        const agy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          runtime: {
+            onPrompt: Effect.fn("settledRecheck.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("turn 1 reply"));
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              return END_TURN;
+            }),
+          },
+        });
+
+        // Stuck wake A holds Turn 1 open from t = 0s to t = 120s.
+        yield* fs.writeFileString(
+          path.join(messagesDir, "wake-a.json"),
+          JSON.stringify({
+            id: "wake-a",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            timestamp: "2026-12-27T09:00:00.000Z",
+          }),
+        );
+        const turn1 = yield* agy.thread.startTurn("turn 1");
+        const turn1Terminal = yield* turn1.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+
+        // Fresh wake B arrives at t = 119s during the quiet hold.
+        yield* TestClock.adjust("119 seconds");
+        yield* fs.writeFileString(
+          path.join(messagesDir, "wake-b.json"),
+          JSON.stringify({
+            id: "wake-b",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            timestamp: "2026-12-27T09:01:59.000Z",
+          }),
+        );
+
+        // At t = 120s, Turn 1 dismisses wake A, detects wake B, and stays open instead of closing early.
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        assert.isUndefined(turn1Terminal.pollUnsafe());
+
+        // Wake B streams its reply onto Turn 1 and completes normally.
+        yield* fs.writeFileString(
+          path.join(messagesDir, "read.json"),
+          JSON.stringify({ "wake-b": true }),
+        );
+        yield* agy.send(u.msg("wake B reply"));
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
+        yield* TestClock.adjust("4 seconds");
+        assert.equal((yield* Fiber.join(turn1Terminal)).status, "completed");
+        assert.include(agy.harness.assistantText(turn1), "wake B reply");
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "ignores previous-turn detached command progress when verifying an unsettled silent prompt",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-detached-progress-silent-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+        const turn2UsageSent = yield* Deferred.make<void>();
+        const turn2Held = yield* Deferred.make<void>();
+
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          {
+            profileDirectory: profile.dir,
+            agentVersion: "1.5.29",
+            holdsFirstPrompt: true,
+            skipInitialUsage: true,
+            onFollowUpPrompt: ({ send }) =>
+              Effect.gen(function* () {
+                yield* send(u.msg("turn 2 final reply"));
+                yield* profile.writePlannerStep(1, { status: 3 });
+                yield* fs
+                  .writeFileString(
+                    path.join(messagesDir, "stuck-turn2.json"),
+                    JSON.stringify({
+                      id: "stuck-turn2",
+                      priority: "MESSAGE_PRIORITY_HIGH",
+                      timestamp: "2026-12-27T09:00:15.000Z",
+                    }),
+                  )
+                  .pipe(Effect.orDie);
+                yield* send(AGY_USAGE);
+                yield* Deferred.succeed(turn2UsageSent, undefined);
+                yield* Deferred.await(turn2Held);
+                return END_TURN;
+              }),
+          },
+        );
+
+        // Turn 1 starts a running command, then detaches it after reply end.
+        const turn1 = yield* agy.thread.startTurn("turn 1");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        yield* profile.writePlannerStep(0, { status: 3 });
+        yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 10_000);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal((yield* turn1.awaitTerminal()).status, "completed");
+
+        // Turn 2 has a stuck unread wake on an unsettled silent prompt; progress from Turn 1's
+        // detached command must NOT defeat Turn 2's 2-minute quiet hold.
+        const turn2 = yield* agy.thread.startTurn("turn 2");
+        const turn2Terminal = yield* turn2.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Deferred.await(turn2UsageSent);
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 10_000);
+        yield* TestClock.adjust("10 seconds");
+        assert.equal(yield* Queue.take(agy.unsettledReplyVerifies), 120_000);
+
+        yield* TestClock.adjust("60 seconds");
+        yield* agy.send({
+          sessionUpdate: "tool_call_update",
+          ...agy.command,
+          status: "in_progress",
+          rawOutput: { output: "background step 50/100" },
+        });
+        assert.isUndefined(turn2Terminal.pollUnsafe());
+
+        yield* TestClock.adjust("60 seconds");
+        assert.equal((yield* Fiber.join(turn2Terminal)).status, "completed");
+        yield* Deferred.succeed(turn2Held, undefined);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "rechecks for a fresh wake after a settled replyOpen hold opened by a background command and does not loop forever on boolean hasPendingReply",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* makeAgyProfile("t3-agy-bg-replyopen-recheck-");
+        const messagesDir = profile.brainDir(SESSION_ID, "messages");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* TestClock.setTime(Date.parse("2026-12-27T09:00:00.000Z"));
+
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 500 },
+          {
+            profileDirectory: profile.dir,
+            agentVersion: "1.5.11",
+          },
+        );
+        const turn1 = yield* agy.thread.startTurn("start background command");
+        const turn1Terminal = yield* turn1.awaitTerminal().pipe(Effect.forkScoped);
+        yield* Queue.take(agy.promptSettledWithBackgroundWork);
+
+        // Background command finishes and directly opens a 2m replyOpen hold without pendingReplyQuietFloor.
+        yield* agy.send(u.cmdDone(agy.command));
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+
+        // Fresh wake arrives at 119s during the replyOpen hold; at 120s Turn 1 rechecks and holds for it.
+        yield* TestClock.adjust("119 seconds");
+        yield* fs.writeFileString(
+          path.join(messagesDir, "late-wake.json"),
+          JSON.stringify({
+            id: "late-wake",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            timestamp: "2026-12-27T09:01:59.000Z",
+          }),
+        );
+        yield* TestClock.adjust("1 second");
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        assert.isUndefined(turn1Terminal.pollUnsafe());
+
+        yield* fs.writeFileString(
+          path.join(messagesDir, "read.json"),
+          JSON.stringify({ "late-wake": true }),
+        );
+        yield* agy.send(u.msg(" handled late wake"));
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "2 minutes");
+        yield* agy.send(AGY_USAGE);
+        assert.equal(yield* Queue.take(agy.scheduledFinalizes), "3000 millis");
+        yield* TestClock.adjust("4 seconds");
+        assert.equal((yield* Fiber.join(turn1Terminal)).status, "completed");
+
+        // A boolean-only callback constantly returning true must hold once and finalize, never looping.
+        const boolAgy = yield* openAgyHarness({
+          profileDirectory: profile.dir,
+          initialNativeThreadId: SESSION_ID,
+          flavorOverrides: {
+            hasPendingReply: () => Effect.succeed(true),
+          },
+          runtime: {
+            onPrompt: Effect.fn("constBoolPending.onPrompt")(function* (_p, _o, ctrl) {
+              yield* ctrl.emitSessionUpdate(u.msg("ok"));
+              yield* ctrl.emitSessionUpdate(AGY_USAGE);
+              return END_TURN;
+            }),
+          },
+        });
+        const boolTurn = yield* boolAgy.thread.startTurn("bool probe");
+        const boolTerminal = yield* boolTurn.awaitTerminal().pipe(Effect.forkScoped);
+        assert.equal(yield* Queue.take(boolAgy.scheduledFinalizes), "2 minutes");
+        yield* TestClock.adjust("2 minutes");
+        assert.equal((yield* Fiber.join(boolTerminal)).status, "completed");
       }).pipe(Effect.provide(layerSession)),
   );
 });

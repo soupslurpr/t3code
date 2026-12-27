@@ -13,6 +13,7 @@ import {
   readAntigravityChildWork,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityPendingReply,
+  readAntigravityPendingReplyEvidence,
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
   transcriptToSubagentEntries,
@@ -905,6 +906,251 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       }),
   );
 
+  it.effect(
+    "ignores unread inbox wakes and trailing SYSTEM_MESSAGE steps recorded before sinceMs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-pending-reply-since-",
+        });
+        const write = (segments: ReadonlyArray<string>, body: string) => {
+          const file = path.join(
+            profile,
+            "antigravity-acp",
+            "brain",
+            ROOT,
+            ".system_generated",
+            ...segments,
+          );
+          return fs
+            .makeDirectory(path.dirname(file), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(file, body)));
+        };
+        const sinceMs = Date.parse("2026-12-27T09:00:00.500Z");
+        const pendingSince = (floor = sinceMs) =>
+          readAntigravityPendingReply({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            sinceMs: floor,
+          });
+
+        // Pre-restart stale unread high-priority messages and malformed timestamps do not stall turns.
+        yield* write(
+          ["messages", "stale-high.json"],
+          JSON.stringify({
+            id: "stale-high",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            sender: `${ROOT}/task-old`,
+            timestamp: "2026-12-10T10:24:56.783694275Z",
+          }),
+        );
+        yield* write(
+          ["messages", "bad-ts.json"],
+          JSON.stringify({
+            id: "bad-ts",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            sender: `${ROOT}/task-bad`,
+            timestamp: "not-a-timestamp",
+          }),
+        );
+        expect(yield* pendingSince()).toBe(false);
+        expect(
+          yield* readAntigravityPendingReply({ profileDirectory: profile, sessionId: ROOT }),
+        ).toBe(true);
+
+        // Stale trailing SYSTEM_MESSAGE from before the startup second is ignored; one in/after it counts.
+        yield* write(
+          ["logs", "transcript.jsonl"],
+          `${JSON.stringify({
+            step_index: 1,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-27T08:59:59Z",
+            content: "priority=MESSAGE_PRIORITY_HIGH stale task",
+          })}\n`,
+        );
+        expect(yield* pendingSince()).toBe(false);
+
+        yield* write(
+          ["logs", "transcript.jsonl"],
+          `${JSON.stringify({
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-27T09:00:00Z",
+            content: "priority=MESSAGE_PRIORITY_HIGH same-second startup wake",
+          })}\n`,
+        );
+        expect(yield* pendingSince()).toBe(true);
+
+        // Clear trailing SYSTEM_MESSAGE, then verify a fresh unread high-priority wake at/after sinceMs counts.
+        yield* write(
+          ["logs", "transcript.jsonl"],
+          `${JSON.stringify({
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: "2026-12-27T09:00:01Z",
+            content: "Done.",
+          })}\n`,
+        );
+        expect(yield* pendingSince()).toBe(false);
+
+        yield* write(
+          ["messages", "fresh-high.json"],
+          JSON.stringify({
+            id: "fresh-high",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            sender: `${ROOT}/task-fresh`,
+            timestamp: "2026-12-27T09:00:00.500Z",
+          }),
+        );
+        expect(yield* pendingSince()).toBe(true);
+        expect(yield* pendingSince(Date.parse("2026-12-27T09:00:00.501Z"))).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "returns evidence tokens for transcript dismissal, handles undated tails, and scales past 8192 unread entries",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-agy-pending-reply-evidence-",
+        });
+        const brainBase = path.join(profile, "antigravity-acp", "brain", ROOT, ".system_generated");
+        const messagesDir = path.join(brainBase, "messages");
+        const logsDir = path.join(brainBase, "logs");
+        yield* fs.makeDirectory(messagesDir, { recursive: true });
+        yield* fs.makeDirectory(logsDir, { recursive: true });
+        const transcriptPath = path.join(logsDir, "transcript.jsonl");
+        const sinceMs = Date.parse("2026-12-27T09:00:00.500Z");
+
+        // Same-second trailing SYSTEM_MESSAGE can be dismissed by token without blocking a new step in that second.
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-27T09:00:00Z",
+            content: "priority=MESSAGE_PRIORITY_HIGH first same-second wake",
+          })}\n`,
+        );
+        const firstToken = yield* readAntigravityPendingReplyEvidence({
+          profileDirectory: profile,
+          sessionId: ROOT,
+          sinceMs,
+        });
+        expect(firstToken).toBe("transcript:2:2026-12-27T09:00:00Z");
+        expect(
+          yield* readAntigravityPendingReplyEvidence({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            sinceMs: sinceMs + 1,
+            dismissedTokens: new Set([firstToken!]),
+          }),
+        ).toBeUndefined();
+
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 3,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            created_at: "2026-12-27T09:00:00Z",
+            content: "priority=MESSAGE_PRIORITY_HIGH newer same-second wake",
+          })}\n`,
+        );
+        expect(
+          yield* readAntigravityPendingReplyEvidence({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            sinceMs: sinceMs + 1,
+            dismissedTokens: new Set([firstToken!]),
+          }),
+        ).toBe("transcript:3:2026-12-27T09:00:00Z");
+
+        // Undated SYSTEM_MESSAGE respects transcript mtimeMs and can be dismissed by step token.
+        yield* fs.writeFileString(
+          transcriptPath,
+          `${JSON.stringify({
+            step_index: 4,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: "priority=MESSAGE_PRIORITY_HIGH undated wake",
+          })}\n`,
+        );
+        const undatedToken = yield* readAntigravityPendingReplyEvidence({
+          profileDirectory: profile,
+          sessionId: ROOT,
+          sinceMs,
+        });
+        expect(undatedToken).toBe("transcript:4:");
+        expect(
+          yield* readAntigravityPendingReplyEvidence({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            sinceMs,
+            dismissedTokens: new Set([undatedToken!]),
+          }),
+        ).toBeUndefined();
+        // Node/Effect fs.utimes interprets numeric timestamps as Unix seconds.
+        const oldTranscriptSec = Date.parse("2026-12-27T08:00:00Z") / 1000;
+        yield* fs.utimes(transcriptPath, oldTranscriptSec, oldTranscriptSec);
+        expect(
+          yield* readAntigravityPendingReplyEvidence({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            sinceMs,
+          }),
+        ).toBeUndefined();
+
+        // Past MAX_MESSAGE_FILES (8,192) unread historical entries, a fresh wake is still detected
+        // and historical filenames are cached in knownHistoricalNames.
+        const staleBody = JSON.stringify({
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-10T10:00:00.000Z",
+        });
+        yield* Effect.forEach(
+          Array.from({ length: 8_193 }, (_, i) => i),
+          (i) => fs.writeFileString(path.join(messagesDir, `old-${i}.json`), staleBody),
+          { concurrency: 64, discard: true },
+        );
+        yield* fs.writeFileString(
+          path.join(messagesDir, "zz-fresh.json"),
+          JSON.stringify({
+            id: "zz-fresh",
+            priority: "MESSAGE_PRIORITY_HIGH",
+            timestamp: "2026-12-27T09:00:01.000Z",
+          }),
+        );
+        const knownHistoricalNames = new Set<string>();
+        const freshToken = yield* readAntigravityPendingReplyEvidence({
+          profileDirectory: profile,
+          sessionId: ROOT,
+          sinceMs,
+          knownHistoricalNames,
+        });
+        expect(freshToken).toBe("inbox:zz-fresh.json");
+        expect(knownHistoricalNames.size).toBeGreaterThan(0);
+
+        yield* fs.remove(path.join(messagesDir, "zz-fresh.json"));
+        expect(
+          yield* readAntigravityPendingReplyEvidence({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            sinceMs,
+            knownHistoricalNames,
+          }),
+        ).toBeUndefined();
+        expect(knownHistoricalNames.size).toBe(8_193);
+      }),
+  );
+
   it("maps Antigravity child transcript steps into standard thinking, tool, user, assistant, and error entries", () => {
     const transcript = [
       // Step 0 launch envelope is skipped (already projected as the child thread prompt).
@@ -1398,6 +1644,50 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           });
           expect(yield* childAtWork(profile), stopped.name).toEqual(STOPPED);
         }
+      }),
+  );
+
+  it.effect(
+    "ignores a child's pre-stop unread launch message when confirming a stop notice, but stays conservative on unreadable post-stop inbox records",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const stoppedWithUnreadLaunch = yield* detachedChildProfile({
+          lastStep: {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: BEFORE_STOP,
+          },
+          unread: ["launch"],
+          parentMessages: [stopNotice("server restart")],
+        });
+        expect(yield* childAtWork(stoppedWithUnreadLaunch)).toEqual(STOPPED);
+
+        // An unreadable read.json keeps unread-wake verification unproven so the child stays at work.
+        const corruptProfile = yield* detachedChildProfile({
+          lastStep: {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: BEFORE_STOP,
+          },
+          parentMessages: [stopNotice("server restart")],
+        });
+        yield* fs.writeFileString(
+          path.join(
+            corruptProfile,
+            "antigravity-acp",
+            "brain",
+            CHILD,
+            ".system_generated",
+            "messages",
+            "read.json",
+          ),
+          "{not-json",
+        );
+        expect(yield* childAtWork(corruptProfile)).toEqual(AT_WORK);
       }),
   );
 

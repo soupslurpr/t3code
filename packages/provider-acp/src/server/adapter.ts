@@ -483,6 +483,15 @@ export interface AcpUnreadBackgroundCommand {
   readonly detail: string;
 }
 
+export interface AcpPendingReplyCheck {
+  /** Clock millis floor: wakes older than this belong to an earlier agent process or timed-out check. */
+  readonly sinceMs: number;
+  /** Evidence tokens that already timed out quietly in this native session and must not stall it again. */
+  readonly dismissedTokens?: ReadonlySet<string>;
+  /** Session-scoped cache of known non-waking historical inbox filenames, cleared on runtime restart. */
+  readonly knownHistoricalInboxFiles?: Set<string>;
+}
+
 export interface AcpAdapterFlavor {
   readonly buildAttachmentPrompt?: (input: {
     readonly text: string;
@@ -832,12 +841,13 @@ export interface AcpAdapterFlavor {
    */
   readonly replyEndsWithUsageUpdate?: boolean;
   /**
-   * True when the agent has a queued wake or in-flight reply that has not streamed yet (for
-   * example, a second background task finished while the first wake's reply was running).
-   * Checked before finalizing a settled prompt or its deferred debounce, so the turn waits
-   * through `ACP_OPEN_REPLY_QUIET_LIMIT` instead of closing early.
+   * Truthy when a queued wake or in-flight reply has not streamed yet; returning a non-empty
+   * string supplies an evidence token so a quiet timeout dismisses only that stuck entry.
    */
-  readonly hasPendingReply?: (sessionId: string) => Effect.Effect<boolean>;
+  readonly hasPendingReply?: (
+    sessionId: string,
+    check?: AcpPendingReplyCheck,
+  ) => Effect.Effect<boolean | string>;
   /** The model the agent ran the session's latest reply on, when ACP does not report it. */
   readonly executedModel?: (sessionId: string) => Effect.Effect<string | undefined>;
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -1059,6 +1069,7 @@ export interface AcpAdapterOptions {
   };
   readonly testHooks?: {
     readonly onDeferredFinalizeScheduled?: (debounce: Duration.Input) => Effect.Effect<void>;
+    readonly onUnsettledReplyVerifyScheduled?: (delayMillis: number) => Effect.Effect<void>;
     readonly onPromptInactivityCheck?: (
       outcome: "done" | "rearm" | "retired",
     ) => Effect.Effect<void>;
@@ -2191,6 +2202,16 @@ interface ActiveAcpTurn {
   unsettledReplyVerifyFiber: Fiber.Fiber<void> | undefined;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
+  /**
+   * Floor and evidence token recorded when `hasPendingReply` opened a quiet hold, applied to
+   * that native session's pending-reply state if the full quiet limit expires with no reply so a
+   * stuck unread entry or stale transcript tail cannot stall later turns.
+   */
+  pendingReplyQuietFloor: number | undefined;
+  pendingReplyQuietToken: string | undefined;
+  pendingReplyQuietDeadlineAt: number | undefined;
+  /** Per-turn activity counter incremented only for relevant updates on this turn's native session. */
+  activitySeq: number;
   /** The agent's own id for this turn's prompt, from `forkFromTurn.nativeTurnId`. */
   nativePromptId: string | undefined;
   /** Clock millis of the prompt's last progress, for `promptInactivityTimeout`. */
@@ -4244,6 +4265,95 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         };
         let runtimeScope: Scope.Closeable | undefined;
         let runtimeStartedAt = 0;
+        const MAX_PENDING_REPLY_SESSIONS = 64;
+        const MAX_DISMISSED_PENDING_REPLY_TOKENS = 256;
+        interface PendingReplySessionState {
+          sinceMs: number;
+          readonly dismissedTokens: Set<string>;
+          readonly knownHistoricalInboxFiles: Set<string>;
+        }
+        const pendingReplyStateBySession = new Map<string, PendingReplySessionState>();
+        const getOrCreatePendingReplyState = (nativeThreadId: string): PendingReplySessionState => {
+          let state = pendingReplyStateBySession.get(nativeThreadId);
+          if (state === undefined) {
+            state = {
+              sinceMs: runtimeStartedAt,
+              dismissedTokens: new Set(),
+              knownHistoricalInboxFiles: new Set(),
+            };
+            pendingReplyStateBySession.set(nativeThreadId, state);
+            if (pendingReplyStateBySession.size > MAX_PENDING_REPLY_SESSIONS) {
+              const oldest = pendingReplyStateBySession.keys().next().value;
+              if (oldest !== undefined) pendingReplyStateBySession.delete(oldest);
+            }
+          }
+          return state;
+        };
+        const getPendingReplyCheck = (nativeThreadId: string): AcpPendingReplyCheck => {
+          const state = getOrCreatePendingReplyState(nativeThreadId);
+          return {
+            sinceMs: Math.max(runtimeStartedAt, state.sinceMs),
+            ...(state.dismissedTokens.size === 0 ? {} : { dismissedTokens: state.dismissedTokens }),
+            knownHistoricalInboxFiles: state.knownHistoricalInboxFiles,
+          };
+        };
+        const dismissPendingReplyQuietTimeout = (
+          nativeThreadId: string,
+          floor: number,
+          token: string | undefined,
+        ): void => {
+          const state = getOrCreatePendingReplyState(nativeThreadId);
+          if (floor > state.sinceMs) {
+            state.sinceMs = floor;
+          }
+          if (token !== undefined) {
+            state.dismissedTokens.delete(token);
+            state.dismissedTokens.add(token);
+            if (state.dismissedTokens.size > MAX_DISMISSED_PENDING_REPLY_TOKENS) {
+              const oldest = state.dismissedTokens.values().next().value;
+              if (oldest !== undefined) state.dismissedTokens.delete(oldest);
+            }
+          }
+        };
+        const quietLimitMillis = Duration.toMillis(ACP_OPEN_REPLY_QUIET_LIMIT);
+        const clearPendingReplyQuietHold = (context: ActiveAcpTurn): void => {
+          context.pendingReplyQuietFloor = undefined;
+          context.pendingReplyQuietToken = undefined;
+          context.pendingReplyQuietDeadlineAt = undefined;
+        };
+        const armPendingReplyQuietHold = (
+          context: ActiveAcpTurn,
+          checkedAt: number,
+          token: string | undefined,
+        ): {
+          readonly floor: number;
+          readonly token: string | undefined;
+          readonly delayMillis: number;
+        } => {
+          const sameEvidence =
+            context.pendingReplyQuietFloor !== undefined &&
+            context.pendingReplyQuietDeadlineAt !== undefined &&
+            (token === undefined
+              ? context.pendingReplyQuietToken === undefined
+              : token === context.pendingReplyQuietToken);
+          if (sameEvidence) {
+            return {
+              floor: context.pendingReplyQuietFloor!,
+              token: context.pendingReplyQuietToken,
+              delayMillis: Math.max(0, context.pendingReplyQuietDeadlineAt! - checkedAt),
+            };
+          }
+          const floor = checkedAt + 1;
+          const deadlineAt = checkedAt + quietLimitMillis;
+          context.pendingReplyQuietFloor = floor;
+          context.pendingReplyQuietToken = token;
+          context.pendingReplyQuietDeadlineAt = deadlineAt;
+          return { floor, token, delayMillis: quietLimitMillis };
+        };
+        const hasPendingReplyEvidence = (result: boolean | string): boolean =>
+          result === true || (typeof result === "string" && result.length > 0);
+        const pendingReplyTokenOf = (result: boolean | string): string | undefined =>
+          typeof result === "string" && result.length > 0 ? result : undefined;
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
         // The process environment carries this thread's identity and MCP access.
@@ -8033,12 +8143,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             } else if (context.nativeThreadId === notification.sessionId) {
               if (update.sessionUpdate === "usage_update") {
                 context.replyOpen = false;
+                clearPendingReplyQuietHold(context);
                 yield* reconcileOutlivingSubagents(context);
                 yield* rearmDeferredFinalize(context);
                 yield* scheduleUnsettledReplyVerification(context);
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
                 if (!isSilentCommandProgress(context, update)) {
                   context.replyOpen = true;
+                  clearPendingReplyQuietHold(context);
                   yield* cancelUnsettledReplyVerification(context);
                 }
               }
@@ -9288,8 +9400,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 }),
             ),
           );
+        const isDetachedPreviousTurnToolUpdate = (
+          context: ActiveAcpTurn,
+          update: EffectAcpSchema.SessionUpdate,
+        ) =>
+          (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
+          !context.tools.has(update.toolCallId) &&
+          Ref.getUnsafe(detachedUnawaitedTools).has(update.toolCallId);
         // Counted before the callback permit, so silent-prompt retirement sees output still queued.
-        let promptActivitySeq = 0;
         const projectAcpRuntimeSessionUpdate = (
           handlerGeneration: number,
           rawNotification: EffectAcpSchema.SessionNotification,
@@ -9297,8 +9415,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           Effect.suspend(() => {
             if (ACP_PROMPT_ACTIVITY_UPDATES.has(rawNotification.update.sessionUpdate)) {
               const turn = Ref.getUnsafe(activeTurn);
-              if (turn === null || !isSilentCommandProgress(turn, rawNotification.update)) {
-                promptActivitySeq += 1;
+              if (
+                turn !== null &&
+                rawNotification.sessionId === turn.nativeThreadId &&
+                !isSilentCommandProgress(turn, rawNotification.update) &&
+                !isDetachedPreviousTurnToolUpdate(turn, rawNotification.update)
+              ) {
+                turn.activitySeq += 1;
               }
             }
             return runRuntimeCallbackAtGeneration(
@@ -9821,6 +9944,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           }
           runtimeScope = yield* Scope.make();
           runtimeStartedAt = yield* Clock.currentTimeMillis;
+          pendingReplyStateBySession.clear();
           runtimeThreadId = threadId;
           const mcpContext = yield* readSessionMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
@@ -9961,6 +10085,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   runtime = replacementExit.value.replacementRuntime;
                   runtimeScope = replacementScope;
                   runtimeStartedAt = replacementStartedAt;
+                  pendingReplyStateBySession.clear();
                   runtimeThreadId = threadId;
                   runtimeMcpBridge = replacementMcpBridge;
                   openAgentRequests = replacementAgentRequests;
@@ -11117,7 +11242,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           context.backgroundFinalizeGeneration += 1;
           const generation = context.backgroundFinalizeGeneration;
           const replyOpen = context.replyOpen;
-          const debounce = replyOpen ? ACP_OPEN_REPLY_QUIET_LIMIT : ACP_DEFERRED_FINALIZE_DEBOUNCE;
+          const scheduledAt =
+            replyOpen && context.pendingReplyQuietDeadlineAt !== undefined
+              ? yield* Clock.currentTimeMillis
+              : undefined;
+          const quietRemainingMillis =
+            scheduledAt !== undefined && context.pendingReplyQuietDeadlineAt !== undefined
+              ? Math.max(0, context.pendingReplyQuietDeadlineAt - scheduledAt)
+              : undefined;
+          const debounce: Duration.Input = replyOpen
+            ? quietRemainingMillis !== undefined && quietRemainingMillis < quietLimitMillis
+              ? Duration.millis(quietRemainingMillis)
+              : ACP_OPEN_REPLY_QUIET_LIMIT
+            : ACP_DEFERRED_FINALIZE_DEBOUNCE;
           yield* Effect.gen(function* () {
             yield* Effect.sleep(debounce);
             const stillCurrent = () =>
@@ -11126,17 +11263,58 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               context.backgroundFinalizeGeneration === generation &&
               !hasDeferredBackgroundWork(context);
             if (!stillCurrent()) return;
-            const pendingReply =
+            const pendingReplyCheckedAt =
               !replyOpen && flavor.hasPendingReply !== undefined
-                ? yield* flavor.hasPendingReply(context.nativeThreadId)
+                ? yield* Clock.currentTimeMillis
+                : undefined;
+            const pendingReply =
+              pendingReplyCheckedAt !== undefined && flavor.hasPendingReply !== undefined
+                ? yield* flavor.hasPendingReply(
+                    context.nativeThreadId,
+                    getPendingReplyCheck(context.nativeThreadId),
+                  )
                 : false;
             if (!stillCurrent()) return;
-            if (pendingReply) {
+            if (hasPendingReplyEvidence(pendingReply)) {
               context.replyOpen = true;
+              armPendingReplyQuietHold(
+                context,
+                pendingReplyCheckedAt!,
+                pendingReplyTokenOf(pendingReply),
+              );
               context.steerBoundary?.onReplyResumed?.();
               yield* scheduleDeferredFinalize(context);
               return;
             }
+            if (replyOpen) {
+              const hadBooleanOnlyQuietHold =
+                context.pendingReplyQuietFloor !== undefined &&
+                context.pendingReplyQuietToken === undefined;
+              if (context.pendingReplyQuietFloor !== undefined) {
+                dismissPendingReplyQuietTimeout(
+                  context.nativeThreadId,
+                  context.pendingReplyQuietFloor,
+                  context.pendingReplyQuietToken,
+                );
+                clearPendingReplyQuietHold(context);
+              }
+              if (flavor.hasPendingReply !== undefined && !hadBooleanOnlyQuietHold) {
+                const recheckedAt = yield* Clock.currentTimeMillis;
+                const nextPending = yield* flavor.hasPendingReply(
+                  context.nativeThreadId,
+                  getPendingReplyCheck(context.nativeThreadId),
+                );
+                if (!stillCurrent()) return;
+                if (hasPendingReplyEvidence(nextPending)) {
+                  context.replyOpen = true;
+                  armPendingReplyQuietHold(context, recheckedAt, pendingReplyTokenOf(nextPending));
+                  context.steerBoundary?.onReplyResumed?.();
+                  yield* scheduleDeferredFinalize(context);
+                  return;
+                }
+              }
+            }
+            clearPendingReplyQuietHold(context);
             const status = context.promptSettledStatus ?? "completed";
             yield* finalizeTurn(context, status);
           }).pipe(Effect.forkIn(sessionScope), Effect.asVoid);
@@ -11268,6 +11446,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             dispatched: Deferred.Deferred<void, never>,
             activitySeq: number,
             backgroundActivity: AcpPromptBackgroundActivity | undefined,
+            quietDismissal?: { readonly floor: number; readonly token: string | undefined },
           ) {
             const retired = yield* runRuntimeCallbackAtGeneration(
               runtimeGeneration,
@@ -11278,7 +11457,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   !context.promptSettled &&
                   !context.replyOpen &&
                   context.unsettledReplyVerifyGeneration === verifyGeneration &&
-                  promptActivitySeq === activitySeq &&
+                  context.activitySeq === activitySeq &&
                   context.promptDispatched === dispatched &&
                   pendingPromptSteersSent(context);
                 if (!stillCurrent()) return "skipped" as const;
@@ -11308,15 +11487,42 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   ),
                 );
                 if (!stillCurrent() || recorded !== "completed") return "skipped" as const;
+                let hadBooleanOnlyQuietHold = false;
+                if (
+                  quietDismissal !== undefined &&
+                  context.pendingReplyQuietFloor === quietDismissal.floor
+                ) {
+                  hadBooleanOnlyQuietHold = quietDismissal.token === undefined;
+                  dismissPendingReplyQuietTimeout(
+                    context.nativeThreadId,
+                    quietDismissal.floor,
+                    quietDismissal.token,
+                  );
+                  clearPendingReplyQuietHold(context);
+                }
+                const pendingReplyCheckedAt =
+                  flavor.hasPendingReply === undefined || hadBooleanOnlyQuietHold
+                    ? undefined
+                    : yield* Clock.currentTimeMillis;
                 // Bounded: Stop waits on this permit. A slow probe keeps the turn open.
-                const pendingReply =
-                  flavor.hasPendingReply === undefined
-                    ? false
-                    : yield* flavor.hasPendingReply(context.nativeThreadId).pipe(
-                        Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
-                        Effect.orElseSucceed(() => true),
-                      );
-                if (pendingReply) return "skipped" as const;
+                const pendingReplyResult =
+                  pendingReplyCheckedAt === undefined || flavor.hasPendingReply === undefined
+                    ? ({ _tag: "clear" } as const)
+                    : yield* flavor
+                        .hasPendingReply(
+                          context.nativeThreadId,
+                          getPendingReplyCheck(context.nativeThreadId),
+                        )
+                        .pipe(
+                          Effect.map((value) =>
+                            hasPendingReplyEvidence(value)
+                              ? ({ _tag: "pending", token: pendingReplyTokenOf(value) } as const)
+                              : ({ _tag: "clear" } as const),
+                          ),
+                          Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
+                          Effect.orElseSucceed(() => ({ _tag: "timed_out" }) as const),
+                        );
+                if (pendingReplyResult._tag === "timed_out") return "skipped" as const;
                 // A native response or agent request can land during the reads above.
                 if (!stillCurrent() || (yield* Deferred.isDone(context.promptWireSettled))) {
                   return "skipped" as const;
@@ -11324,6 +11530,20 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
+                if (pendingReplyResult._tag === "pending") {
+                  const hold = armPendingReplyQuietHold(
+                    context,
+                    pendingReplyCheckedAt!,
+                    pendingReplyResult.token,
+                  );
+                  return {
+                    _tag: "pending_reply" as const,
+                    floor: hold.floor,
+                    token: hold.token,
+                    delayMillis: hold.delayMillis,
+                  };
+                }
+                clearPendingReplyQuietHold(context);
                 if (
                   canDetachOpenPromptCommands &&
                   (context.tools.values().some(isDetachableOpenPromptCommand) ||
@@ -11355,17 +11575,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 providerSessionId: input.providerSessionId,
                 providerTurnId: context.providerTurnId,
               });
-              return;
+              return undefined;
             }
-            if (!Option.contains(retired, "recycled")) return;
-            yield* Effect.logWarning("orchestration-v2.acp-prompt-settled-after-usage", {
-              driver,
-              providerSessionId: input.providerSessionId,
-              providerTurnId: context.providerTurnId,
-            });
-            if (runtimeScope !== undefined) {
-              yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
+            if (Option.contains(retired, "recycled")) {
+              yield* Effect.logWarning("orchestration-v2.acp-prompt-settled-after-usage", {
+                driver,
+                providerSessionId: input.providerSessionId,
+                providerTurnId: context.providerTurnId,
+              });
+              if (runtimeScope !== undefined) {
+                yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
+              }
+              return undefined;
             }
+            if (Option.isSome(retired) && typeof retired.value === "object") {
+              return retired.value;
+            }
+            return undefined;
           },
         );
 
@@ -11391,22 +11617,45 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           const verifyGeneration = context.unsettledReplyVerifyGeneration;
           const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
           const dispatched = context.promptDispatched;
-          const activitySeq = promptActivitySeq;
+          const activitySeq = context.activitySeq;
           context.unsettledReplyVerifyFiber = yield* Effect.gen(function* () {
-            yield* Effect.sleep(Duration.millis(unsettledReplyVerifyGraceMillis));
-            // Read before the permit so Stop and the next turn never wait on it. This check
-            // leaves `lastBackgroundProgressTokens` to the inactivity watchdog.
-            const backgroundActivity = yield* readPromptBackgroundActivity(context.nativeThreadId);
-            yield* runtimeTransitionPermit.withPermit(
-              retireFinishedSilentPrompt(
-                context,
-                runtimeGeneration,
-                verifyGeneration,
-                dispatched,
-                activitySeq,
-                backgroundActivity,
-              ),
-            );
+            let delay: Duration.Input = Duration.millis(unsettledReplyVerifyGraceMillis);
+            let quietDismissal:
+              | { readonly floor: number; readonly token: string | undefined }
+              | undefined = undefined;
+            while (true) {
+              yield* (
+                options.testHooks?.onUnsettledReplyVerifyScheduled?.(Duration.toMillis(delay)) ??
+                Effect.void
+              );
+              yield* Effect.sleep(delay);
+              // Read before the permit so Stop and the next turn never wait on it. This check
+              // leaves `lastBackgroundProgressTokens` to the inactivity watchdog.
+              const backgroundActivity = yield* readPromptBackgroundActivity(
+                context.nativeThreadId,
+              );
+              const pending:
+                | {
+                    readonly _tag: "pending_reply";
+                    readonly floor: number;
+                    readonly token: string | undefined;
+                    readonly delayMillis: number;
+                  }
+                | undefined = yield* runtimeTransitionPermit.withPermit(
+                retireFinishedSilentPrompt(
+                  context,
+                  runtimeGeneration,
+                  verifyGeneration,
+                  dispatched,
+                  activitySeq,
+                  backgroundActivity,
+                  quietDismissal,
+                ),
+              );
+              if (pending === undefined) return;
+              delay = Duration.millis(pending.delayMillis);
+              quietDismissal = { floor: pending.floor, token: pending.token };
+            }
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -11928,7 +12177,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* reconcileOutlivingSubagents(context);
           return (
             (yield* promptInactivityPaused(context)) ||
-            (yield* flavor.hasPendingReply?.(context.nativeThreadId) ?? Effect.succeed(false)) ||
+            hasPendingReplyEvidence(
+              yield* (
+                flavor.hasPendingReply?.(
+                  context.nativeThreadId,
+                  getPendingReplyCheck(context.nativeThreadId),
+                ) ?? Effect.succeed(false)
+              ),
+            ) ||
             context.interrupted ||
             context.finalized
           );
@@ -12152,34 +12408,54 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     defersFinalizeForBackgroundWork &&
                     !context.interrupted &&
                     hasDeferredBackgroundWork(context);
-                  const pendingReply =
-                    !deferredBackgroundWork &&
+                  const pendingReplyCheckedAt =
                     defersFinalizeForBackgroundWork &&
                     status === "completed" &&
                     !context.interrupted &&
+                    flavor.hasPendingReply !== undefined &&
+                    (!deferredBackgroundWork || context.pendingPromptSteers.length > 0)
+                      ? yield* Clock.currentTimeMillis
+                      : undefined;
+                  const pendingReply =
+                    !deferredBackgroundWork &&
+                    pendingReplyCheckedAt !== undefined &&
                     flavor.hasPendingReply !== undefined
-                      ? yield* flavor.hasPendingReply(context.nativeThreadId)
+                      ? yield* flavor.hasPendingReply(
+                          context.nativeThreadId,
+                          getPendingReplyCheck(context.nativeThreadId),
+                        )
                       : false;
                   const pendingSteerReply =
-                    !pendingReply &&
+                    !hasPendingReplyEvidence(pendingReply) &&
                     deferredBackgroundWork &&
-                    status === "completed" &&
-                    !context.interrupted &&
+                    pendingReplyCheckedAt !== undefined &&
                     context.pendingPromptSteers.length > 0 &&
                     flavor.hasPendingReply !== undefined
-                      ? yield* flavor.hasPendingReply(context.nativeThreadId)
+                      ? yield* flavor.hasPendingReply(
+                          context.nativeThreadId,
+                          getPendingReplyCheck(context.nativeThreadId),
+                        )
                       : false;
+                  const hasPendingReplyNow = hasPendingReplyEvidence(pendingReply);
+                  const hasPendingSteerReplyNow = hasPendingReplyEvidence(pendingSteerReply);
                   if (context.finalized) return;
-                  if (deferredBackgroundWork || pendingReply) {
-                    if (!pendingReply && !pendingSteerReply) {
+                  if (deferredBackgroundWork || hasPendingReplyNow) {
+                    if (!hasPendingReplyNow && !hasPendingSteerReplyNow) {
                       yield* settlePendingPromptSteers(context, status);
                     }
                     yield* closeTextStreams(context);
                     yield* schedulePostSettleHoldExpiry(context);
-                    if (pendingReply || pendingSteerReply) {
+                    if (hasPendingReplyNow || hasPendingSteerReplyNow) {
                       context.replyOpen = true;
+                      armPendingReplyQuietHold(
+                        context,
+                        pendingReplyCheckedAt!,
+                        pendingReplyTokenOf(pendingReply) ?? pendingReplyTokenOf(pendingSteerReply),
+                      );
                       context.steerBoundary?.onReplyResumed?.();
-                      if (pendingReply) yield* scheduleDeferredFinalize(context);
+                      if (hasPendingReplyNow) yield* scheduleDeferredFinalize(context);
+                    } else {
+                      clearPendingReplyQuietHold(context);
                     }
                     yield* (
                       options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
@@ -12515,6 +12791,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               unsettledReplyVerifyGeneration: 0,
               unsettledReplyVerifyFiber: undefined,
               replyOpen: false,
+              pendingReplyQuietFloor: undefined,
+              pendingReplyQuietToken: undefined,
+              pendingReplyQuietDeadlineAt: undefined,
+              activitySeq: 0,
               nativePromptId: undefined,
               lastProgressAt: 0,
               lastBackgroundProgressTokens: undefined,
