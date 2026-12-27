@@ -863,4 +863,175 @@ describe("ThreadMonitor engine", () => {
         }).pipe(Effect.provide(MonitorTestkit.makeLayer({ processes })));
       }),
   );
+
+  it.effect(
+    "attaches monitor system_notice activity to the active or latest non-queued run rather than a queued tail run",
+    () =>
+      Effect.gen(function* () {
+        yield* MonitorTestkit.seedThread();
+        const monitors = yield* ThreadMonitorService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+
+        // Run 1 starts active; Run 2 is queued behind it so shell.latestRunId points at queued Run 2.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("activity-run-1"),
+          threadId: MonitorTestkit.threadId,
+          messageId: MessageId.make("activity-msg-1"),
+          text: "First turn",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("activity-run-2"),
+          threadId: MonitorTestkit.threadId,
+          messageId: MessageId.make("activity-msg-2"),
+          text: "Queued turn",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "queue_after_active" },
+        });
+
+        const { runs } = yield* projections.getThreadRecords(MonitorTestkit.threadId, ["runs"]);
+        expect(runs).toHaveLength(2);
+        const [activeRun, queuedRun] = runs as [(typeof runs)[number], (typeof runs)[number]];
+        expect(queuedRun.status).toBe("queued");
+
+        const shellWhileActive = yield* projections.getThreadShell(MonitorTestkit.threadId);
+        expect(shellWhileActive?.activeRunId).toBe(activeRun.id);
+        expect(shellWhileActive?.latestRunId).toBe(queuedRun.id);
+
+        const created = yield* monitors.create({
+          threadId: MonitorTestkit.threadId,
+          monitor: { label: "Kitchen signal", schedule: { type: "signal" } },
+        });
+        yield* monitors.signal({
+          threadId: MonitorTestkit.threadId,
+          signal: { monitorId: created.id, summary: "Ping" },
+        });
+
+        const { turnItems: activeNotices } = yield* projections.getThreadRecords(
+          MonitorTestkit.threadId,
+          ["turnItems"],
+        );
+        const startedNotice = activeNotices.find(
+          (item) => item.id === `thread-monitor:${created.id}:activity:started`,
+        );
+        const triggeredNotice = activeNotices.find(
+          (item) => item.id === `thread-monitor:${created.id}:activity:triggered`,
+        );
+        expect(startedNotice?.runId).toBe(activeRun.id);
+        expect(triggeredNotice?.runId).toBe(activeRun.id);
+
+        // Even when idle with a held/queued latestRunId, monitor activity attaches to the latest started run.
+        const now = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-activity-run-1-complete"),
+              type: "run.updated",
+              threadId: MonitorTestkit.threadId,
+              runId: activeRun.id,
+              occurredAt: now,
+              payload: {
+                ...activeRun,
+                status: "completed",
+                startedAt: activeRun.startedAt ?? now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        const shellWhileIdleQueued = yield* projections.getThreadShell(MonitorTestkit.threadId);
+        expect(shellWhileIdleQueued?.activeRunId).toBeNull();
+        expect(shellWhileIdleQueued?.latestRunId).toBe(queuedRun.id);
+
+        const second = yield* monitors.create({
+          threadId: MonitorTestkit.threadId,
+          monitor: { label: "Idle with queued tail", schedule: { type: "signal" } },
+        });
+        const { turnItems: idleNotices } = yield* projections.getThreadRecords(
+          MonitorTestkit.threadId,
+          ["turnItems"],
+        );
+        const secondNotice = idleNotices.find(
+          (item) => item.id === `thread-monitor:${second.id}:activity:started`,
+        );
+        expect(secondNotice?.runId).toBe(activeRun.id);
+
+        // Rolled-back runs must also be excluded from both the shell fast path and runs scan.
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-activity-run-2-rollback"),
+              type: "run.updated",
+              threadId: MonitorTestkit.threadId,
+              runId: queuedRun.id,
+              occurredAt: now,
+              payload: {
+                ...queuedRun,
+                status: "rolled_back",
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+        const shellAfterRollback = yield* projections.getThreadShell(MonitorTestkit.threadId);
+        expect(shellAfterRollback?.latestRunId).toBe(queuedRun.id);
+        expect(shellAfterRollback?.status).toBe("rolled_back");
+
+        const third = yield* monitors.create({
+          threadId: MonitorTestkit.threadId,
+          monitor: { label: "After rollback fast path", schedule: { type: "signal" } },
+        });
+        const { turnItems: rollbackNotices } = yield* projections.getThreadRecords(
+          MonitorTestkit.threadId,
+          ["turnItems"],
+        );
+        const thirdNotice = rollbackNotices.find(
+          (item) => item.id === `thread-monitor:${third.id}:activity:started`,
+        );
+        expect(thirdNotice?.runId).toBe(activeRun.id);
+
+        // Also test the fallback scan path: [completed, rolled_back, queued].
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-activity-run-3-queued"),
+              type: "run.created",
+              threadId: MonitorTestkit.threadId,
+              runId: RunId.make(`run:thread:${MonitorTestkit.threadId}:ordinal:3`),
+              occurredAt: now,
+              payload: {
+                ...queuedRun,
+                id: RunId.make(`run:thread:${MonitorTestkit.threadId}:ordinal:3`),
+                ordinal: 3,
+                status: "queued",
+                startedAt: null,
+                completedAt: null,
+              },
+            },
+          ],
+        });
+        const fourth = yield* monitors.create({
+          threadId: MonitorTestkit.threadId,
+          monitor: { label: "After rollback plus queued", schedule: { type: "signal" } },
+        });
+        const { turnItems: rollbackQueuedNotices } = yield* projections.getThreadRecords(
+          MonitorTestkit.threadId,
+          ["turnItems"],
+        );
+        const fourthNotice = rollbackQueuedNotices.find(
+          (item) => item.id === `thread-monitor:${fourth.id}:activity:started`,
+        );
+        expect(fourthNotice?.runId).toBe(activeRun.id);
+      }).pipe(Effect.provide(MonitorTestkit.makeLayer())),
+  );
 });

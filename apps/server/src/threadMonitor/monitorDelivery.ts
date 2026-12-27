@@ -64,11 +64,39 @@ export function makeMonitorDelivery(deps: MonitorDeliveryDeps) {
     releaseResource,
   } = deps;
 
+  const resolveActivityRunId = Effect.fn("ThreadMonitor.resolveActivityRunId")(function* (
+    threadId: ThreadId,
+  ) {
+    const thread = yield* projections.getThreadShell(threadId);
+    if (thread === null) return null;
+    if (thread.activeRunId !== null) return thread.activeRunId;
+    if (thread.latestRunId === null) return null;
+    if (thread.latestRunStartedAt != null && thread.status !== "rolled_back") {
+      return thread.latestRunId;
+    }
+    const { runs } = yield* projections.getThreadRecords(threadId, ["runs"]);
+    let latestStarted: (typeof runs)[number] | undefined;
+    let latestNonQueued: (typeof runs)[number] | undefined;
+    for (const run of runs) {
+      if (run.status === "queued" || run.status === "rolled_back") continue;
+      if (latestNonQueued === undefined || run.ordinal > latestNonQueued.ordinal) {
+        latestNonQueued = run;
+      }
+      if (
+        run.startedAt !== null &&
+        (latestStarted === undefined || run.ordinal > latestStarted.ordinal)
+      ) {
+        latestStarted = run;
+      }
+    }
+    return latestStarted?.id ?? latestNonQueued?.id ?? null;
+  });
+
   const appendActivity = Effect.fn("ThreadMonitor.appendActivity")(
     function* (monitor: ThreadMonitor, phase: string, summary: string, identity = phase) {
       const createdAt = DateTime.makeUnsafe(monitor.updatedAt);
       const identityKey = `thread-monitor:${monitor.id}:activity:${identity}`;
-      const thread = yield* projections.getThreadShell(monitor.threadId);
+      const runId = yield* resolveActivityRunId(monitor.threadId);
       yield* eventSink.write({
         events: [
           {
@@ -80,7 +108,7 @@ export function makeMonitorDelivery(deps: MonitorDeliveryDeps) {
               type: "system_notice",
               id: TurnItemId.make(identityKey),
               threadId: monitor.threadId,
-              runId: thread?.latestRunId ?? null,
+              runId,
               nodeId: null,
               providerThreadId: null,
               providerTurnId: null,
