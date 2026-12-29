@@ -4996,11 +4996,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         store.apply(
           runEvent(`event:explicit-queue-stale-update:${id}`, "run.updated", payload, now),
         );
-      yield* update("marked", { ...run, explicitQueue: true });
+      yield* update("marked", { ...run, explicitQueue: true, dequeuedAt: now });
       yield* update("completed", { ...run, status: "completed", completedAt: now });
       const updated = (yield* store.getThreadProjection(threadId)).runs[0];
       assert.equal(updated?.status, "completed");
       assert.equal(updated?.explicitQueue, true);
+      assert.deepEqual(updated?.dequeuedAt, now);
     }),
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>

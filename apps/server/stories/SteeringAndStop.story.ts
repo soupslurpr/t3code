@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  type CommandId,
   EnvironmentId,
   RuntimeRequestId,
   ScheduledTaskId,
@@ -8,6 +9,7 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { latestUnheldRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -775,41 +777,961 @@ describe("Regressions: Steering & Stop Safety", () => {
     );
   });
 
-  it.effect("[#58176] agent auto sends stop overtaking a turn queued for too long", () => {
+  it.effect("[#58176] agent auto sends stop overtaking a user turn queued for too long", () => {
     const target = Thread.ref("queued-turn-fairness");
     return story(
       Story.runningTurn(target, "first"),
-      Story.when(
-        Thread.queue(target, "next task", {
-          createdBy: "agent",
-          creationSource: "mcp",
-          senderThreadId: Thread.ref("lead"),
-          explicitQueue: true,
-        }),
-      ),
-      Story.when(Thread.send(target, "lead fix", from("lead"))),
-      Story.call(Provider.steerTurn, { threadId: target }),
-      Story.succeed(Provider.steerTurn),
+      Story.when(Thread.queue(target, "next task")),
       Story.when(Thread.send(target, "worker ping", from("worker"))),
       Story.call(Provider.steerTurn, { threadId: target }),
       Story.succeed(Provider.steerTurn),
       Story.runs(target, ["running", "queued"]),
 
       Story.advance("5 minutes"),
-      Story.when(Thread.send(target, "late ping", from("worker"))),
+      Story.when(Thread.send(target, "late ping one", from("worker"))),
+      Story.when(Thread.send(target, "late ping two", from("worker"))),
       Story.when(
         Thread.steer(target, "explicit steer", { ...from("worker"), deliveryIntent: "steer" }),
       ),
-      Story.call(Provider.steerTurn, { threadId: target }),
+      Story.call(Provider.steerTurn, { threadId: target, text: /explicit steer$/ }),
       Story.succeed(Provider.steerTurn),
-      Story.runs(target, ["running", "queued", "queued"]),
+      Story.runs(target, ["running", "queued", "queued", "queued"]),
 
       Story.emit(Provider.turnCompleted(target)),
       Story.turnStarts(target, /next task/),
+      // Once the user's queued turn starts, deflected auto sends drain into it in order.
+      Story.call(Provider.steerTurn, { threadId: target, text: /late ping one$/ }),
+      Story.succeed(Provider.steerTurn),
+      Story.call(Provider.steerTurn, { threadId: target, text: /late ping two$/ }),
+      Story.succeed(Provider.steerTurn),
       Story.emit(Provider.turnCompleted(target)),
-      Story.turnStarts(target, /late ping/),
+      Story.runs(target, ["completed", "completed", "cancelled", "cancelled"]),
     );
   });
+
+  it.effect(
+    "an agent's explicit queue does not block peer auto sends or delegated results, while repeating tasks still yield",
+    () => {
+      const inlineResults = Story.make({ name: "agent-explicit-queue-no-wedge" });
+      const target = Thread.ref("agent-explicit-queue-no-wedge");
+      const child = Thread.ref("agent-explicit-queue-child");
+      const task = {
+        createdBy: "agent",
+        creationSource: "mcp",
+        scheduledTaskId: ScheduledTaskId.make("task:agent-queue-check"),
+        deliveryIntent: "auto",
+      } as const;
+      return inlineResults(
+        Story.runningTurn(target, "coordinate"),
+        Story.when(Thread.delegate(target, "build feature", { as: child })),
+        ...Story.turnStarts(child),
+        Story.when(
+          Thread.queue(target, "non-urgent next turn", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: Thread.ref("peer"),
+            explicitQueue: true,
+          }),
+        ),
+        Story.advance("10 minutes"),
+        // Peer interactive auto sends and delegated completions still steer into the active turn.
+        Story.when(Thread.send(target, "urgent blocker", from("reviewer"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /urgent blocker$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.assistantMessage(child, "BUILD_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /BUILD_DONE/ }),
+        Story.succeed(Provider.steerTurn),
+        // Repeating scheduled tasks still yield behind any overdue queued turn.
+        Story.when(Thread.steer(target, "cron check", task)),
+        Story.runs(target, ["running", "queued", "queued"]),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /non-urgent next turn$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /cron check$/),
+      );
+    },
+  );
+
+  it.effect(
+    "cancelling an overdue user turn immediately steers deflected auto sends into the running turn in order",
+    () => {
+      const target = Thread.ref("overdue-cancel-unblocks-auto");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("5 minutes"),
+        Story.when(Thread.send(target, "worker one", from("worker"))),
+        Story.when(Thread.send(target, "lead one", from("lead"))),
+        Story.when(Thread.send(target, "worker two", from("worker"))),
+        Story.runs(target, ["running", "queued", "queued", "queued", "queued"]),
+
+        Story.when(Thread.cancelQueued(target, 0)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /worker one$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead one$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.call(Provider.steerTurn, { threadId: target, text: /worker two$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(target, ["running", "cancelled", "cancelled", "cancelled", "cancelled"]),
+
+        // Follow-up auto sends steer directly once the deflected queue has drained.
+        Story.when(Thread.send(target, "worker three", from("worker"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /worker three$/ }),
+        Story.succeed(Provider.steerTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "a newly dequeued turn gets its own steer window before older queued turns become overdue on it",
+    () => {
+      const target = Thread.ref("dequeued-turn-fresh-window");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "user one")),
+        Story.when(Thread.queue(target, "user two")),
+        Story.advance("6 minutes"),
+        // On "first", "user one" is overdue so auto sends wait.
+        Story.when(Thread.send(target, "during first", from("worker"))),
+        Story.runs(target, ["running", "queued", "queued", "queued"]),
+
+        // "first" finishes and "user one" starts; "user two" is old globally but has waited 0s on "user one".
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, "user one"),
+        Story.call(Provider.steerTurn, { threadId: target, text: /during first$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.when(Thread.send(target, "early on user one", from("worker"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /early on user one$/ }),
+        Story.succeed(Provider.steerTurn),
+
+        // After 5 minutes on "user one", "user two" becomes overdue on "user one" too.
+        Story.advance("5 minutes"),
+        Story.when(Thread.send(target, "late on user one", from("worker"))),
+        Story.runs(target, ["completed", "running", "queued", "cancelled", "queued"]),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, "user two"),
+        Story.call(Provider.steerTurn, { threadId: target, text: /late on user one$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.runs(target, ["completed", "completed", "completed", "cancelled", "cancelled"]),
+      );
+    },
+  );
+
+  it.effect(
+    "reordering a deflected auto send ahead of an overdue user turn steers it immediately",
+    () => {
+      const target = Thread.ref("reorder-past-overdue");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("6 minutes"),
+        Story.when(Thread.send(target, "alert", from("lead"))),
+        Story.runs(target, ["running", "queued", "queued"]),
+        Story.when(Thread.reorderQueued(target, 1, 0)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /alert$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(target, ["running", "queued", "cancelled"]),
+      );
+    },
+  );
+
+  it.effect(
+    "a sibling auto send joined during an in-flight steer survives a late ack into the next turn",
+    () => {
+      const target = Thread.ref("joined-sibling-late-ack");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "user one")),
+        Story.when(Thread.queue(target, "user two")),
+        Story.advance("6 minutes"),
+        Story.when(Thread.send(target, "alert", from("lead"))),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, "user one"),
+        Story.call(Provider.steerTurn, { threadId: target, text: /alert$/ }),
+        Story.when(Thread.send(target, "urgent", from("peer"))),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.succeed(Provider.steerTurn),
+        Story.turnStarts(target, "user two"),
+        Story.call(Provider.steerTurn, { threadId: target, text: /urgent$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.when(Thread.send(target, "urgent2", from("peer"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /urgent2$/ }),
+        Story.succeed(Provider.steerTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "a deflected auto send on a delegated follow-up keeps its auto-steer intent when unblocked",
+    () => {
+      const parent = Thread.ref("delegated-followup-parent");
+      const child = Thread.ref("delegated-followup-child");
+      const inlineResults = Story.make({ name: "delegated-followup-overdue" });
+      return inlineResults(
+        Story.runningTurn(parent, "delegate a review"),
+        Story.when(Thread.delegate(parent, "review diff", { as: child, completionWake: "always" })),
+        ...Story.turnStarts(child),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "DIFF_REVIEWED")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /DIFF_REVIEWED/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.when(Thread.send(child, "review the follow-up")),
+        Story.turnStarts(child, "review the follow-up"),
+        Story.when(Thread.queue(child, "next task")),
+        Story.advance("6 minutes"),
+        Story.when(Thread.send(child, "alert", { ...agent, senderThreadId: parent })),
+        Story.when(Thread.cancelQueued(child, 0)),
+        Story.call(Provider.steerTurn, { threadId: child, text: /alert$/ }),
+        Story.succeed(Provider.steerTurn),
+        // Cancelling the user's queued follow-up task also wakes the parent with its cancellation.
+        Story.turnStarts(parent, /\[cancelled\]/),
+        Story.emit(Provider.turnCompleted(parent)),
+      );
+    },
+  );
+
+  it.effect.each(["stop", "provider_error", "usage_limit"] as const)(
+    "a fresh immediate turn after %s gets its own steer window despite older queued turns",
+    (kind) => {
+      const target = Thread.ref(`fresh-turn-window-${kind}`);
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("6 minutes"),
+        ...(kind === "stop"
+          ? [Story.when(Thread.stop(target)), Story.turnInterrupts(target)]
+          : kind === "provider_error"
+            ? [
+                Story.emit(
+                  Provider.turnFailed(target, {
+                    message: "Provider failed",
+                    class: "provider_error",
+                    code: "provider_error",
+                  }),
+                ),
+              ]
+            : [
+                Story.emit(
+                  Provider.turnFailed(target, {
+                    message: "Provider failed",
+                    class: "usage_limit",
+                    code: "usage_limit",
+                    resetInMs: 60 * 60_000,
+                  }),
+                ),
+                Story.advance("61 minutes"),
+              ]),
+        Story.when(Thread.send(target, "continue")),
+        Story.turnStarts(target, "continue"),
+        Story.when(Thread.send(target, "urgent", from("peer"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /urgent$/ }),
+        Story.succeed(Provider.steerTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "crossing the five-minute boundary during deferred promotion does not strand the receipt",
+    () => {
+      const target = Thread.ref("boundary-crossing-receipt");
+      let arm = false;
+      const crossing = Story.make({
+        name: "boundary-crossing",
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: Effect.fn("test.records")(function* (tid, fields, filter) {
+            if (
+              arm &&
+              filter?.recentCommandRuns?.keepRunIds?.length === 2 &&
+              filter.recentCommandRuns.omitOlderCompletedRuns === "dispatch" &&
+              (fields as ReadonlyArray<string>).includes("subagents")
+            ) {
+              arm = false;
+              yield* TestClock.adjust("2 millis");
+            }
+            return yield* store.getThreadRecords(tid, fields, filter);
+          }),
+        }),
+      });
+      return crossing(
+        ...startingTurn(target),
+        Story.when(Thread.queue(target, "waiting user")),
+        Story.when(Thread.send(target, "alert", from("lead"))),
+        Story.advance("299999 millis"),
+        Story.projection(target, () => {
+          arm = true;
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(target)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /alert$/ }),
+        Story.succeed(Provider.steerTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "a startup-pinned sibling auto send survives a late ack into the next turn without stranding",
+    () => {
+      const target = Thread.ref("startup-pinned-sibling-late-ack");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "user one")),
+        Story.when(Thread.queue(target, "user two")),
+        Story.advance("6 minutes"),
+        Story.when(Thread.send(target, "alert", from("lead"))),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.call(Provider.startTurn, { threadId: target, text: "user one" }),
+        // Arrives while "user one" is still starting, so it is startup-pinned to "user one".
+        Story.when(Thread.send(target, "urgent", from("peer"))),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(target)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /alert$/ }),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.succeed(Provider.steerTurn),
+        Story.turnStarts(target, "user two"),
+        Story.call(Provider.steerTurn, { threadId: target, text: /urgent$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.when(Thread.send(target, "urgent2", from("peer"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /urgent2$/ }),
+        Story.succeed(Provider.steerTurn),
+      );
+    },
+  );
+
+  it.effect(
+    "an intervening turn while the queue is held after provider_error preserves deferred auto intent",
+    () => {
+      const target = Thread.ref("held-auto-survives-intervening-turn");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("6 minutes"),
+        Story.when(Thread.send(target, "alert", from("lead"))),
+        Story.emit(
+          Provider.turnFailed(target, {
+            message: "Provider failed",
+            class: "provider_error",
+            code: "provider_error",
+          }),
+        ),
+        Story.runs(target, ["failed", "queued:held", "queued:held"]),
+        // An agent message starts on the idle thread while the queue stays held; it must not
+        // strip deferred auto intent from the held run.
+        Story.when(
+          Thread.queue(target, "intervening check", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.turnStarts(target, /intervening check/),
+        Story.projection(target, (p) => {
+          assert.isTrue(p.runs[2]?.queueHeld);
+          assert.isTrue(p.runs[2]?.steerWhenReadyAuto);
+        }),
+        // Resuming the queue and cancelling the user barrier immediately steers "alert".
+        Story.when(Thread.resumeQueue(target)),
+        Story.when(Thread.cancelQueued(target, 0)),
+        Story.call(Provider.steerTurn, { threadId: target, text: /alert$/ }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.runs(target, ["failed", "cancelled", "cancelled", "completed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "explicit Send now on a held queued message during startup still steers once the turn runs",
+    () => {
+      const target = Thread.ref("explicit-send-now-held-startup");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "held user task")),
+        Story.when(Thread.stop(target)),
+        Story.turnInterrupts(target),
+        Story.runs(target, ["interrupted", "queued:held"]),
+        Story.when(
+          Thread.queue(target, "intervening check", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.call(Provider.startTurn, { threadId: target, text: /intervening check/ }),
+        Story.when(Thread.promoteQueued(target, 0)),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(target)),
+        Story.call(Provider.steerTurn, { threadId: target, text: "held user task" }),
+        Story.succeed(Provider.steerTurn),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.runs(target, ["interrupted", "cancelled", "completed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "Stop clears deferred auto intent even on runs already held from an earlier provider error",
+    () => {
+      const target = Thread.ref("stop-clears-already-held-auto");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "next task")),
+        Story.advance("6 minutes"),
+        Story.when(Thread.send(target, "alert", from("lead"))),
+        Story.emit(
+          Provider.turnFailed(target, {
+            message: "Provider failed",
+            class: "provider_error",
+            code: "provider_error",
+          }),
+        ),
+        Story.runs(target, ["failed", "queued:held", "queued:held"]),
+        Story.when(
+          Thread.queue(target, "intervening check", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.turnStarts(target, /intervening check/),
+        Story.when(Thread.stop(target)),
+        Story.turnInterrupts(target),
+        Story.projection(target, (p) => {
+          assert.isUndefined(p.runs[2]?.steerWhenReadyAuto);
+        }),
+        Story.when(Thread.resumeQueue(target)),
+        Story.turnStarts(target, "next task"),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /alert$/),
+      );
+    },
+  );
+
+  it.effect(
+    "preserves separate turn order when a same-sender sibling joins during an outlived steer RPC",
+    () => {
+      const target = Thread.ref("live-sibling-outlived-steer-failure");
+      return story(
+        ...firstDeferredSteer(target),
+        Story.when(Thread.send(target, "lead two", from("lead"))),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.fail(Provider.steerTurn, Provider.steerError("turn already completed")),
+        Story.turnStarts(target, /lead one$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead two$/),
+      );
+    },
+  );
+
+  it.effect.each(["declined", "accepted"] as const)(
+    "waits for an unsettled direct steer from the same sender before promoting a deferred auto send (%s)",
+    (outcome) => {
+      const target = Thread.ref(`unsettled-direct-steer-${outcome}`);
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "waiting user")),
+        Story.advance("4 minutes"),
+        Story.advance("59 seconds"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.advance("2 seconds"),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.when(Thread.cancelQueued(target, 0)),
+        ...(outcome === "declined"
+          ? [
+              Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /lead A$/),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /lead B$/),
+            ]
+          : [
+              Story.succeed(Provider.steerTurn),
+              Story.call(Provider.steerTurn, { threadId: target, text: /lead B$/ }),
+              Story.succeed(Provider.steerTurn),
+              Story.emit(Provider.turnCompleted(target)),
+            ]),
+      );
+    },
+  );
+
+  it.effect(
+    "deferred auto send keeps its delegated task instead of steering into a different follow-up",
+    () => {
+      const parent = Thread.ref("delegated-task-owner-parent");
+      const child = Thread.ref("delegated-task-owner-child");
+      const inlineResults = Story.make({ name: "delegated-task-owner" });
+      return inlineResults(
+        Story.runningTurn(parent, "delegate initial work"),
+        Story.when(
+          Thread.delegate(parent, "initial task", { as: child, completionWake: "always" }),
+        ),
+        ...Story.turnStarts(child),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "INITIAL_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /INITIAL_DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        // Start follow-up task A and queue follow-up task B behind it.
+        Story.when(Thread.send(child, "follow-up A")),
+        Story.turnStarts(child, "follow-up A"),
+        Story.when(Thread.queue(child, "follow-up B")),
+        Story.advance("6 minutes"),
+        // An auto send deflected behind overdue task B inherits task A.
+        Story.when(Thread.send(child, "check tests", { ...agent, senderThreadId: parent })),
+
+        // Finishing task A's first run must not settle task A yet or steer "check tests" into task B.
+        Story.emit(Provider.assistantMessage(child, "A_PART_1")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(child, "follow-up B"),
+        Story.projection(parent, (p) => {
+          const taskA = p.subagents.find((s) => s.prompt === "follow-up A");
+          assert.isDefined(taskA);
+          assert.isNull(taskA.result, "task A must wait for its queued check-tests run");
+        }),
+        Story.projection(child, (p) => {
+          const queued = p.runs.find(
+            (run) =>
+              run.status === "queued" &&
+              p.messages.find((m) => m.id === run.userMessageId)?.text.endsWith("check tests"),
+          );
+          assert.isDefined(queued, "check tests must stay queued as its own turn");
+          assert.isUndefined(queued.steerWhenReadyAuto);
+        }),
+
+        // Task B finishes on its own, then "check tests" runs and settles task A with its real answer.
+        Story.emit(Provider.assistantMessage(child, "B_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(child, /check tests$/),
+        Story.turnStarts(parent, /B_DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.emit(Provider.assistantMessage(child, "TESTS_OK")),
+        Story.emit(Provider.turnCompleted(child)),
+        Story.turnStarts(parent, /TESTS_OK/),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.projection(parent, (p) => {
+          const taskA = p.subagents.find((s) => s.prompt === "follow-up A");
+          assert.include(taskA?.result ?? "", "TESTS_OK");
+        }),
+      );
+    },
+  );
+
+  it.effect.each(["declined", "accepted"] as const)(
+    "waits for an unsettled direct steer from the same sender before a second direct auto send (%s)",
+    (outcome) => {
+      const target = Thread.ref(`two-direct-auto-${outcome}`);
+      const receipts = Story.make({
+        name: `two-direct-auto-${outcome}`,
+        providers: { codex: { driver: "codex", reportsSteerAcceptance: true } },
+      });
+      return receipts(
+        Story.runningTurn(target, "first"),
+        Story.when(
+          Thread.queue(target, "peer follow-up", {
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: Thread.ref("peer"),
+            explicitQueue: true,
+          }),
+        ),
+        Story.advance("4 minutes"),
+        Story.advance("59 seconds"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A/ }),
+        Story.advance("2 seconds"),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        ...(outcome === "declined"
+          ? [
+              Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /peer follow-up/),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /lead A/),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /lead B/),
+            ]
+          : [
+              Story.succeed(Provider.steerTurn),
+              Story.call(Provider.steerTurn, { threadId: target, text: /lead B/ }),
+              Story.succeed(Provider.steerTurn),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /peer follow-up/),
+            ]),
+      );
+    },
+  );
+
+  it.effect(
+    "holds queue startup after unexpected provider interruption until an unsettled direct steer settles",
+    () => {
+      const target = Thread.ref("unsettled-direct-steer-interrupted");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "waiting user")),
+        Story.advance("4 minutes"),
+        Story.advance("59 seconds"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.advance("2 seconds"),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.when(Thread.cancelQueued(target, 0)),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.projection(target, (p) => {
+          const runB = p.runs.find((run) =>
+            p.messages.find((m) => m.id === run.userMessageId)?.text.endsWith("lead B"),
+          );
+          assert.equal(runB?.status, "queued");
+        }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead A$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead B$/),
+      );
+    },
+  );
+
+  it.effect(
+    "keeps a new send behind an interrupted queue waiting on an unsettled direct steer",
+    () => {
+      const target = Thread.ref("direct-steer-interrupted-new-send");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.emit(Provider.turnInterrupted(target)),
+        // Before A settles, a new send C from the same sender must stay behind B.
+        Story.when(Thread.send(target, "lead C", from("lead"))),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead A$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead B$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead C$/),
+      );
+    },
+  );
+
+  it.effect(
+    "refuses to settle a thread while queue startup waits on an unsettled direct steer",
+    () => {
+      const target = Thread.ref("direct-steer-interrupted-settle");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.when(Thread.settle(target)),
+        Story.rejected("OrchestratorDispatchError", /still delivering a queued message/),
+        Story.projection(target, (p) => {
+          const runB = p.runs.find((run) =>
+            p.messages.find((m) => m.id === run.userMessageId)?.text.endsWith("lead B"),
+          );
+          assert.equal(runB?.status, "queued");
+        }),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead A$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead B$/),
+      );
+    },
+  );
+
+  it.effect(
+    "preserves the latest explicit Send now selection while waiting on an unsettled direct steer (after interruption)",
+    () => {
+      const target = Thread.ref("direct-steer-send-now-interrupted");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.emit(Provider.turnInterrupted(target)),
+        // Explicitly choose lead B before A's steer RPC declines.
+        Story.when(Thread.startQueued(target, 0)),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead B$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead A$/),
+      );
+    },
+  );
+
+  it.effect(
+    "Send now after Stop starts at once, so a second one is refused while a direct steer is unsettled",
+    () => {
+      const target = Thread.ref("direct-steer-send-now-latest");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "user one")),
+        Story.when(Thread.queue(target, "user two")),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.stop(target)),
+        Story.call(Provider.interruptTurn, { threadId: target }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.when(Thread.startQueued(target, 0)),
+        Story.when(Thread.startQueued(target, 0)),
+        Story.rejected("OrchestratorDispatchError", /only be sent now while the thread is stopped/),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, "user one"),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, "user two"),
+      );
+    },
+  );
+
+  it.effect(
+    "Send now during checkpoint capture keeps the message next, after an earlier steer that is declined",
+    () => {
+      const target = Thread.ref("direct-steer-send-now-checkpoint");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        // Completing the host leaves checkpoint capture queued behind A's steer RPC.
+        Story.emit(Provider.turnCompleted(target)),
+        Story.when(Thread.startQueued(target, 0)),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead A$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead B$/),
+      );
+    },
+  );
+  it.effect(
+    "cancelling a message chosen with Send now during checkpoint capture starts the next",
+    () => {
+      const target = Thread.ref("direct-steer-send-now-cancelled");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "user one")),
+        Story.when(Thread.queue(target, "user two")),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.when(Thread.startQueued(target, 1)),
+        Story.when(Thread.cancelQueued(target, 0)),
+        Story.succeed(Provider.steerTurn),
+        Story.turnStarts(target, "user one"),
+      );
+    },
+  );
+
+  it.effect("Send now while an earlier deferred steer settles keeps the message next", () => {
+    const target = Thread.ref("direct-steer-send-now-deferred");
+    return story(
+      Story.runningTurn(target, "first"),
+      Story.when(Thread.queue(target, "waiting user")),
+      Story.advance("4 minutes"),
+      Story.advance("59 seconds"),
+      Story.when(Thread.send(target, "lead A", from("lead"))),
+      Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+      Story.advance("2 seconds"),
+      Story.when(Thread.send(target, "lead B", from("lead"))),
+      Story.when(Thread.send(target, "peer C", from("peer"))),
+      // Cancelling the overdue user turn attaches peer C's deferred steerEffectId behind A on the turns lane.
+      Story.when(Thread.cancelQueued(target, 0)),
+      Story.emit(Provider.turnInterrupted(target)),
+      Story.when(Thread.startQueued(target, 0)),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+      // Exhaust peer C's retry backoff on the already-interrupted turn.
+      ...[100, 200, 400, 800].map((ms) => Story.advance(`${ms} millis`)),
+      Story.turnStarts(target, /lead A$/),
+      Story.emit(Provider.turnCompleted(target)),
+      Story.turnStarts(target, /lead B$/),
+    );
+  });
+
+  it.effect.each(["declined", "accepted"] as const)(
+    "queues a same-sender auto send behind an interrupted unsettled direct steer on an empty queue (%s)",
+    (outcome) => {
+      const target = Thread.ref(`empty-queue-interrupted-direct-${outcome}`);
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        ...(outcome === "declined"
+          ? [
+              Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+              Story.turnStarts(target, /lead A$/),
+              Story.emit(Provider.turnCompleted(target)),
+              Story.turnStarts(target, /lead B$/),
+            ]
+          : [Story.succeed(Provider.steerTurn), Story.turnStarts(target, /lead B$/)]),
+      );
+    },
+  );
+
+  it.effect(
+    "queues a same-sender auto send behind an interrupted unsettled direct steer after cancelling the only queued message",
+    () => {
+      const target = Thread.ref("cancelled-queue-interrupted-direct");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "waiting user")),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.when(Thread.cancelQueued(target, 0)),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead A$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead B$/),
+      );
+    },
+  );
+
+  it.effect(
+    "resuming a held queue during an active turn does not bypass a subsequent provider error hold",
+    () => {
+      const target = Thread.ref("resume-during-active-failure-hold");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "queued user")),
+        Story.when(Thread.stop(target)),
+        Story.turnInterrupts(target),
+        Story.runs(target, ["interrupted", "queued:held"]),
+        // Start an intervening turn and call queue.resume while it is still starting/running.
+        Story.when(
+          Thread.queue(target, "intervening check", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.call(Provider.startTurn, { threadId: target, text: /intervening check/ }),
+        Story.when(Thread.resumeQueue(target)),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(target)),
+        Story.emit(
+          Provider.turnFailed(target, {
+            message: "Provider failed",
+            class: "provider_error",
+            code: "provider_error",
+          }),
+        ),
+        Story.runs(target, ["interrupted", "queued:held", "failed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "replaying an old queue.resume receipt does not bypass an unsettled direct steer barrier",
+    () => {
+      const target = Thread.ref("stale-resume-replay-unsettled-steer");
+      let resumeCommandId: CommandId | undefined;
+      const resumeWithSavedId: ReturnType<typeof Thread.resumeQueue> = {
+        _tag: "CommandBuilder",
+        label: "queue.resume",
+        threadId: target,
+        build: (ctx, tid) =>
+          Effect.succeed({
+            type: "queue.resume",
+            commandId: (resumeCommandId ??= ctx.nextCommandId("resume-queue")),
+            threadId: tid,
+          }),
+      };
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.queue(target, "resumed turn")),
+        Story.when(Thread.stop(target)),
+        Story.turnInterrupts(target),
+        Story.when(resumeWithSavedId),
+        Story.turnStarts(target, "resumed turn"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.when(resumeWithSavedId),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead A$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead B$/),
+      );
+    },
+  );
+
+  it.effect(
+    "an accepted direct steer does not let a newer same-sender auto send overtake a queued message",
+    () => {
+      const target = Thread.ref("accepted-steer-no-overtake-queued");
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.when(Thread.send(target, "lead C", from("lead"))),
+        Story.succeed(Provider.steerTurn),
+        Story.turnStarts(target, /lead B$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead C$/),
+      );
+    },
+  );
+
+  it.effect.each(["start-queued", "resume-queue"] as const)(
+    "lost-reply retry of %s after unexpected interruption still starts the queued message ahead of a declined steer",
+    (kind) => {
+      const target = Thread.ref(`lost-reply-manual-start-${kind}`);
+      let savedCommand:
+        | Extract<
+            Effect.Success<ReturnType<ReturnType<typeof Thread.startQueued>["build"]>>,
+            { readonly type: "queued-run.start" }
+          >
+        | Extract<
+            Effect.Success<ReturnType<ReturnType<typeof Thread.resumeQueue>["build"]>>,
+            { readonly type: "queue.resume" }
+          >
+        | undefined;
+      const baseBuilder =
+        kind === "start-queued" ? Thread.startQueued(target, 0) : Thread.resumeQueue(target);
+      const manualStart: ReturnType<typeof Thread.resumeQueue> = {
+        _tag: "CommandBuilder",
+        label: baseBuilder.label,
+        threadId: target,
+        build: (ctx, tid) => {
+          if (savedCommand !== undefined) return Effect.succeed(savedCommand);
+          return (
+            baseBuilder.peerId === undefined
+              ? baseBuilder.build(ctx, tid)
+              : baseBuilder.build(ctx, tid, baseBuilder.peerId)
+          ).pipe(
+            Effect.tap((cmd) =>
+              Effect.sync(() => {
+                if (cmd.type === "queued-run.start" || cmd.type === "queue.resume") {
+                  savedCommand = cmd;
+                }
+              }),
+            ),
+          );
+        },
+      };
+      return story(
+        Story.runningTurn(target, "first"),
+        Story.when(Thread.send(target, "lead A", from("lead"))),
+        Story.call(Provider.steerTurn, { threadId: target, text: /lead A$/ }),
+        Story.when(Thread.send(target, "lead B", from("lead"))),
+        Story.emit(Provider.turnInterrupted(target)),
+        Story.loseReply(new RegExp(`:${kind}:`)),
+        Story.when(manualStart),
+        Story.rejected("OrchestratorDispatchError", /EventSinkWriteError/),
+        Story.when(manualStart),
+        Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+        Story.turnStarts(target, /lead B$/),
+        Story.emit(Provider.turnCompleted(target)),
+        Story.turnStarts(target, /lead A$/),
+      );
+    },
+  );
 
   // Providers without steer receipts, such as Antigravity, keep a launch notice queued.
   it.effect.each([
@@ -1035,8 +1957,10 @@ describe("Regressions: Steering & Stop Safety", () => {
         Story.runs(target, ["running", "cancelled", "queued", "queued"]),
         Story.emit(Provider.turnCompleted(target)),
         Story.turnStarts(target, "next task"),
+        Story.call(Provider.steerTurn, { threadId: target, text: /came later$/ }),
+        Story.succeed(Provider.steerTurn),
         Story.emit(Provider.turnCompleted(target)),
-        Story.turnStarts(target, /came later$/),
+        Story.runs(target, ["completed", "cancelled", "completed", "cancelled"]),
       );
     },
   );

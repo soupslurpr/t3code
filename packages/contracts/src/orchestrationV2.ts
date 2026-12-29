@@ -1014,6 +1014,8 @@ export const OrchestrationV2Run = Schema.Struct({
   /** The queue owns this message until this submission succeeds. */
   steerEffectId: Schema.optional(Schema.String),
   requestedAt: Schema.DateTimeUtc,
+  /** When a queued run left the queue to start, so later runs measure wait against this turn. */
+  dequeuedAt: Schema.optional(Schema.DateTimeUtc),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   checkpointId: Schema.NullOr(CheckpointId),
@@ -3309,6 +3311,7 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
   ...fields,
   requestedAt: Schema.DateTimeUtcFromString,
+  dequeuedAt: Schema.optional(Schema.DateTimeUtcFromString),
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   workStartedAt: Schema.optional(Schema.DateTimeUtcFromString),
